@@ -83,9 +83,21 @@ def test_the_package_module_comes_out_of_the_final_modules_and_nothing_else(tmp_
     final = yaml.safe_load(dst.read_text())["cloud_final_modules"]
     assert final == ["write_files_deferred", "puppet", ["scripts_user", "always"],
                      "ssh_authkey_fingerprints", "final_message", "power_state_change"]
+    assert "package_update_upgrade_install" not in dst.read_text()          # not even in the header
     r, dst = run_no_pkg(tmp_path, RHEL_FINAL.replace(" - package_update_upgrade_install",
                                                      " - [package_update_upgrade_install, once-per-instance]"))
-    assert r.returncode == 0 and "package_update_upgrade_install" not in dst.read_text().split("\n", 2)[2]
+    assert r.returncode == 0 and "package_update_upgrade_install" not in dst.read_text()
+
+
+def test_the_builds_guard_passes_on_what_the_script_writes_and_fails_otherwise(tmp_path):
+    # PR #297 review: the build's guard grepped the drop-in, whose header named the module.
+    r, dst = run_no_pkg(tmp_path, RHEL_FINAL)
+    guard = ["python3", str(NO_PKG), "--check", str(dst)]
+    assert r.returncode == 0 and subprocess.run(guard, capture_output=True).returncode == 0
+    dst.write_text(RHEL_FINAL)
+    assert subprocess.run(guard, capture_output=True, text=True).returncode != 0
+    dst.write_text("# nothing\n")
+    assert subprocess.run(guard, capture_output=True, text=True).returncode != 0
 
 
 @pytest.mark.parametrize("cfg", ["cloud_final_modules:\n - final_message\n", "datasource_list: [NoCloud]\n", ""])
@@ -98,6 +110,8 @@ def test_the_image_runs_it_and_the_boot_test_asks_for_an_upgrade():
     cf = (ROOT / "images" / "node-bootc" / "Containerfile").read_text()
     assert "COPY no-package-module.py /tmp/no-package-module.py" in cf
     assert "RUN python3 /tmp/no-package-module.py" in cf
+    assert "python3 /tmp/no-package-module.py --check /etc/cloud/cloud.cfg.d/91-dciab-no-package-module.cfg" in cf
+    assert "grep -q package_update_upgrade_install" not in cf
     assert cf.index("RUN python3 /tmp/no-package-module.py") > cf.index("COPY rootfs/ /")   # after 90-dciab.cfg
     boot = (ROOT / "hack" / "e2e" / "boot-node-image.sh").read_text()
     assert "package_upgrade: true" in boot                     # as Proxmox VE's data does by default
