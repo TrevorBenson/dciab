@@ -16,7 +16,7 @@ DCiaB is built by a **planner** (Claude in a cloud session: writes the code and 
 - **Never edit a released ClusterClass revision** (`charts/capi-clusterclasses/classes/rN/`). Read `docs/VERSIONING.md` first. CI enforces it.
 - **Every version lives in `bundle.lock`.** Never inline a version in a chart or script.
 - **Product docs stay product-focused.** `README.md`, `docs/` and component READMEs describe DCiaB for any site. Lab specifics and test nuances belong under `handoff/` (`LAB.md`, tasks, reports); see `handoff/README.md`.
-- **Never commit secrets, built images, ISOs or large binaries.** Node images are built from the recipe in `images/node-bootc/` and live on the hypervisor.
+- **Never commit secrets, built images, ISOs or large binaries.** Node images are built from the recipe in `images/node-bootc/` by CI on the lab runner, published to GHCR and pinned in `bundle.lock`.
 - **Before pushing, run:**
   - `python3 -m pytest -q`
   - `shellcheck` on the shell scripts CI lists in `.github/workflows/ci.yml`
@@ -24,6 +24,19 @@ DCiaB is built by a **planner** (Claude in a cloud session: writes the code and 
   - **Hosted runners** (`.github/workflows/ci.yml`): unit tests, schema and validate, chart renders, the kind e2e, the seed and services jobs. Anything that needs no real infrastructure.
   - **The self-hosted lab runner** (`runs-on: [self-hosted, dciab-lab]`): anything that needs real infrastructure. Add or extend a lab workflow: usually a reusable `workflow_call` workflow (`lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml`, or a new `lab-*.yml`) that `lab.yml` chains, or its own `workflow_dispatch` entry point. `tests/test_lab_runner.py` enforces the rules: no `pull_request`, `pull_request_target` or `workflow_run` trigger (the runner also refuses them); entry workflows set `concurrency: {group: dciab-lab, cancel-in-progress: false}`, while reusable ones set none because their caller does; third-party actions are pinned by commit SHA. Also give jobs `permissions: contents: read` and clean up what they create. Lab workflows run from `main` only, so the PR says which lab run proves it after merge.
   - **Handoff tasks** only for what CI can't do: human gates, physical media, hardware the lab doesn't have, or a one-off spike (`handoff/README.md`).
+
+## PR workflow
+
+Work is grouped into **lanes**, one area of files each. Finish and merge one lane before the next lane merges; a later lane may be built and reviewed meanwhile. Every lane or agent-built change follows these steps:
+
+1. **Build:** one branch, one commit (or a few) per issue, tests and shellcheck locally. Open **one draft PR** (more only if genuinely needed).
+2. **Internal review, once:** an agent that didn't write the code reviews the draft with the full brief.
+3. **One fix round:** fix blockers, majors and minors within the issues' own scope. Nits and out-of-scope hardening become follow-up issues (same lane and milestone); Day 1/Day 2 findings become labelled issues in their stage's milestone.
+4. **Ready for review:** bot reviewers (CodeRabbit) review once. Fix only real correctness or data-loss bugs; reply to or file the rest. If the bot is rate-limited or doesn't review, go on with the internal review alone.
+5. **One verification pass,** scoped to the fix diff: confirm each fix and check the changed lines for regressions. Findings outside that diff become issues unless they are a blocker or a data-loss major.
+6. **Merge** (squash) when verification shows no blocker or major and CI is green. A major regression gets one more fix and a check of just that diff; no open-ended re-reviews.
+
+Builders, internal reviewers and fixers run on Opus.
 
 ## Where things are
 

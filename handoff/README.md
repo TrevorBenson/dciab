@@ -22,6 +22,20 @@ handoff/
 
 Task numbers are four digits and never reused. The report uses the same `NNNN-<slug>` name as its task.
 
+## Finished and retired tasks
+
+Once a task is `done` (or replaced by CI) and its PR is merged, its durable findings belong in `LAB.md`, the product docs, an ADR or an issue. The task file, its report and any attachments are then removed from `main`, so agents searching `handoff/` only find live work. Git keeps them; the links below point at the last commit that had them. A `depends` entry naming a task listed here is satisfied.
+
+| Task | Result | PRs | Files (at 593b53a) |
+| --- | --- | --- | --- |
+| 0001 smoke test | pass | #7 | [task](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/tasks/0001-smoke-test.md), [report](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/reports/0001-smoke-test.md) |
+| 0002 Rocky 10 node template (image-builder) | pass | #8, #12 | [task](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/tasks/0002-node-template-proxmox.md), [report](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/reports/0002-node-template-proxmox.md) |
+| 0003 first Proxmox cluster | pass | #32, #45, #96 (#169) | [task](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/tasks/0003-proxmox-cluster.md), [report](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/reports/0003-proxmox-cluster.md) |
+| 0004 bootc node image bake-off | pass, bootc chosen | #17 | [task](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/tasks/0004-node-bootc-bakeoff.md), [report](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/reports/0004-node-bootc-bakeoff.md) |
+| 0006 bootc node template | pass (template 130) | #23, #30, #38, #63 | [task](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/tasks/0006-node-bootc-template.md), [report](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/reports/0006-node-bootc-template.md) |
+| 0011 lab runner VM | pass (VM 120) | #130, #140, #142, #147 (#122) | [task](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/tasks/0011-lab-runner.md), [report](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/reports/0011-lab-runner.md) |
+| 0013 tagged management VLAN | replaced by CI: the emulated lab's tagged run | #228 (#226, #223) | [task](https://github.com/TrevorBenson/dciab/blob/593b53a3761339261ec028a85421029a810bd1bb/handoff/tasks/0013-hypervisor-tagged-vlan.md) |
+
 ## A task file
 
 ```markdown
