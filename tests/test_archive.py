@@ -413,8 +413,7 @@ def test_hosted_jobs_that_pull_from_docker_hub_use_the_mirror():
             if "self-hosted" in str(job.get("runs-on")):
                 continue
             steps = job.get("steps", [])
-            # A step that only lints scripts (shellcheck build/payload.sh …) pulls nothing.
-            text = yaml.safe_dump([st for st in steps if not str(st.get("run", "")).lstrip().startswith("shellcheck")])
+            text = yaml.safe_dump(steps)
             if not pulls.search(text):
                 continue
             uses = [s.get("uses", "") for s in steps]

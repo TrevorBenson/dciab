@@ -10,7 +10,7 @@ $ python hack/fetch_crds.py      # CAPI and provider CRDs pinned in bundle.lock;
 $ python -m pytest
 ```
 
-DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, also run `shellcheck` on the shell scripts `.github/workflows/ci.yml` lists.
+DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, also run `hack/lint.sh` (shellcheck on every shell script, as CI runs it).
 
 ## What CI checks
 
@@ -63,4 +63,3 @@ DCiaB is built by two agents: a planner that writes the code and docs, and a run
 | [build/README.md](build/README.md) | The archive build: image inventory, payload, packaging and signing |
 | [docs/RELEASING.md](docs/RELEASING.md) | Cutting a release |
 | [docs/VERSIONING.md](docs/VERSIONING.md) | Release names and their SemVer versions, the config schema, class revisions, charts and pins |
-| CI review (2026-11-25): [baseline](handoff/ci-review/baseline.md), [findings](handoff/ci-review/findings.md), [recommendations](handoff/ci-review/recommendations.md) | Where PR feedback time goes, and a ranked plan to cut it and watch it |

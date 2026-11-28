@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from conftest import shellchecked
 
 ROOT = Path(__file__).resolve().parent.parent
 WF = ROOT / ".github/workflows"
@@ -72,14 +73,13 @@ def test_environments_match_what_the_lab_has():
 
 
 def test_scripts_exist_are_executable_and_shellchecked_by_ci():
-    ci = (WF / "ci.yml").read_text()
     for s in SCRIPTS:
         path = ROOT / "hack/lab" / s
         assert path.is_file(), s
         if s != "pve.sh":  # pve.sh is sourced, never run
             assert path.stat().st_mode & 0o111, s
             assert subprocess.run(["bash", "-n", str(path)]).returncode == 0
-        assert f"hack/lab/{s}" in ci, f"{s} is not in CI's shellcheck list"
+        assert f"hack/lab/{s}" in shellchecked(), f"{s} is not shellchecked by hack/lint.sh"
 
 
 def test_scripts_never_use_ssh_to_proxmox_or_put_secrets_on_command_lines():

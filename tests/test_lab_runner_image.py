@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import yaml
+from conftest import shellchecked
 
 ROOT = Path(__file__).resolve().parent.parent
 WF = ROOT / ".github/workflows/lab-runner-image.yml"
@@ -88,8 +89,7 @@ def test_fetch_script_needs_a_tag_and_oras():
 
 
 def test_ci_shellchecks_the_new_scripts():
-    ci = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert "hack/lab/runner-image-id.sh" in ci and "hack/lab/fetch-runner-disk.sh" in ci
+    assert {"hack/lab/runner-image-id.sh", "hack/lab/fetch-runner-disk.sh"} <= shellchecked()
 
 
 def test_the_published_base_is_pushed_once_per_recipe_commit():

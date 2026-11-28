@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from conftest import shellchecked
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / "hack" / "e2e" / "hypervisors"
@@ -98,10 +99,9 @@ def test_path_filters_cover_what_the_emulator_runs():
 
 
 def test_scripts_are_executable_and_shellchecked_by_ci():
-    ci = (ROOT / ".github/workflows/ci.yml").read_text()
     for name in ("setup.sh", "run.py", "patch_sushy.py"):
         assert os.access(HERE / name, os.X_OK), name
-    assert "hack/e2e/hypervisors/setup.sh" in ci
+    assert "hack/e2e/hypervisors/setup.sh" in shellchecked()
 
 
 def test_never_part_of_the_archive():

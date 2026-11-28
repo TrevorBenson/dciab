@@ -40,11 +40,23 @@ def test_task_files_follow_the_protocol():
     assert ids, "no tasks"
 
 
+def archived():
+    """Ids in handoff/ARCHIVE.md's table: finished tasks removed from main."""
+    return set(re.findall(r"^\| (\d{4}) \|", (HANDOFF / "ARCHIVE.md").read_text(), re.MULTILINE))
+
+
 def test_task_dependencies_exist():
-    ids = {front_matter(p)["id"] for p in tasks()}
+    ids = {front_matter(p)["id"] for p in tasks()} | archived()
     for path in tasks():
         for dep in front_matter(path).get("depends") or []:
             assert dep in ids, f"{path.name}: depends on unknown task {dep}"
+
+
+def test_archived_ids_are_never_reused():
+    gone = archived()
+    assert gone, "handoff/ARCHIVE.md lists no tasks"
+    for path in tasks():
+        assert front_matter(path)["id"] not in gone, f"{path.name}: id is archived; task ids are never reused"
 
 
 def test_reports_match_a_task_and_finished_tasks_have_reports():

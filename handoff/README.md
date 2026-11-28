@@ -17,7 +17,7 @@ handoff/
   tasks/NNNN-<slug>.md      one task per file, written by the planner
   reports/NNNN-<slug>.md    one report per task, written by the runner
   reports/NNNN-<slug>/      optional small attachments (trimmed logs, command output)
-  ci-review/                reviews of the CI pipeline: baseline timings, findings, recommendations
+  ARCHIVE.md                finished tasks removed from main, with links to their files in Git
 ```
 
 Task numbers are four digits and never reused. The report uses the same `NNNN-<slug>` name as its task.
@@ -54,6 +54,7 @@ may_change: [bundle.lock]   # files outside handoff/ the runner may edit, if any
 
    Then it pushes the branch, opens a PR titled `handoff NNNN: <title>`, and gives Trevor the PR link.
 6. **Planner picks it up.** Trevor tells the planner the PR number, or the planner lists open `handoff/*` PRs. The planner reads the report, merges the PR, and follows up with fix PRs and new tasks.
+7. **Planner archives it.** Once a `done` task's findings are in `LAB.md`, the product docs, an ADR, a workflow or an issue, the planner removes the task, its report and attachments in a PR and adds a row to `ARCHIVE.md`. Only live work stays in `handoff/`.
 
 **Spikes.** A task can be an exploratory spike, where the recipe itself is under test. Such a task lists the code paths the runner may edit in `may_change`. The runner records every edit and the reason for it, and the planner reviews them in the PR.
 
@@ -100,7 +101,7 @@ A finding from a lab run reaches the product docs only as a general fact. For ex
 
 ## Rules for the planner
 
-- **CI first.** A test that can run unattended belongs in CI, not in a task: hosted runners for anything without real infrastructure, and a lab workflow on the self-hosted runner (`[self-hosted, dciab-lab]`, usually chained from `lab.yml`; the rules are in `CLAUDE.md`) for anything that needs the lab. Write a task only for what CI can't do: a human gate (approving destruction, physical media, Secure Boot enrollment), hardware the lab doesn't have, or a one-off spike. A task that needs the lab should, where it can, say "dispatch lab workflow X and report its result" instead of listing manual steps.
+- **CI first** (which runner, and the lab workflow rules, are in `CLAUDE.md`). Write a task only for what CI can't do: a human gate (approving destruction, physical media, Secure Boot enrollment), hardware the lab doesn't have, or a one-off spike. Where a task needs the lab, prefer "dispatch lab workflow X and report its result" to manual steps.
 
 - Tasks only cover what exists on `main` when they're merged. Anything missing is named in the task as out of scope, not left for the runner to work out.
 - Keep tasks short: steps that can be checked, and explicit stop points. Put background in docs and link it.
