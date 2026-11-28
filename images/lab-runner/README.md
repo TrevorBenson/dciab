@@ -111,6 +111,8 @@ write_files:
     content: <token>
 ```
 
+That drive's data also asks for a package upgrade (Proxmox VE's `ciupgrade` defaults to on), which a bootc image can't do (`/usr` is read-only). The image drops cloud-init's package module, with the node image's own script (`images/node-bootc/no-package-module.py`, see "No package upgrades from cloud-init" in `images/node-bootc/README.md`), so cloud-init doesn't try (and fail).
+
 Instead of `write_files`, you can copy both files in over SSH after the first boot (`install -m 0600`) and then run `systemctl start dciab-lab-runner`. Either way, without `runner.conf` the service stays off. The root filesystem grows to fill the disk at boot (`dciab-growroot`, shared with the node image). Size it for kind plus the seed registry: 8 vCPU, 16 GiB RAM, a 100 GiB disk. It needs a NIC on every network a test reaches: the hypervisor API, and the node network that cluster VIPs live on.
 
 Lab workflows target it with `runs-on: [self-hosted, dciab-lab]`. Actions that download toolchains for Ubuntu only (`actions/setup-python` and similar) don't work here; use the image's own python3 and binaries.

@@ -312,3 +312,19 @@ def test_the_image_has_bubblewrap_so_a_staged_update_can_finalize():
 def test_old_payload_caches_are_pruned_so_the_disk_does_not_fill():
     text = (ROOT / "hack/lab/mgmt.sh").read_text()
     assert "! -name \"payload-$KEY\"" in text and "-exec rm -rf" in text
+
+
+def test_the_runner_drops_cloud_inits_package_module_with_the_node_images_script():
+    """#298: Proxmox VE's cloud-init drive asks for package_upgrade (ciupgrade defaults to on);
+    dnf can't change the read-only /usr, and cloud-init ended in status: error."""
+    cf = (HERE / "Containerfile").read_text()
+    assert "COPY images/node-bootc/no-package-module.py /tmp/no-package-module.py" in cf
+    assert "RUN python3 /tmp/no-package-module.py \\" in cf
+    assert "python3 /tmp/no-package-module.py --check /etc/cloud/cloud.cfg.d/91-dciab-no-package-module.cfg" in cf
+    # After the cloud-init package and the shared 90-dciab.cfg are in place; one script, not a copy.
+    run = cf.index("RUN python3 /tmp/no-package-module.py")
+    assert run > cf.index("cloud-init qemu-guest-agent") and run > cf.index("90-dciab.cfg /etc/cloud/cloud.cfg.d/")
+    assert not list(HERE.rglob("no-package-module*"))
+    assert (ROOT / "images/node-bootc/no-package-module.py").is_file()
+    # The runner image's tag covers the script (it hashes images/node-bootc's tree), so a change to it rebuilds the runner.
+    assert "HEAD:images/node-bootc" in (ROOT / "hack/lab/runner-image-id.sh").read_text()
