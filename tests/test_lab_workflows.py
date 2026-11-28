@@ -1,4 +1,5 @@
 """The lab CI workflows (.github/workflows/lab*.yml) and their scripts (hack/lab/)."""
+import os
 import re
 import subprocess
 import sys
@@ -126,7 +127,9 @@ def test_mgmt_run_is_also_the_token_only_end_to_end():
     assert "\n  leftovers\n}" in down[:down.index("\n}\n") + 3]
     assert "--live --output json" in script
     # Only the CAPMOX token reaches dciab: the site config carries no other Proxmox credential.
-    assert 'px["credentials"]["tokenID"] = os.environ["CAPMOX_TOKEN_ID"]' in script
+    builder = (ROOT / "hack/lab/site_config.py").read_text()
+    assert 'px["credentials"] = {"tokenID": env("CAPMOX_TOKEN_ID"), "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}' in builder
+    assert "lab_site_config mgmt " in script
 
 
 def _live_report(tmp_path, token, *, missing=None, broad=None, confirmed=True, other_error=False):
@@ -729,3 +732,85 @@ def test_runner_image_publish_stops_when_it_cannot_tell_rather_than_pushing(tmp_
     calls = (tmp_path / "calls").read_text()
     assert r.returncode == 1 and "can't tell whether ghcr.io/owner/dciab-rocky-bootc-base:" in r.stdout + r.stderr
     assert "podman push" not in calls
+
+
+# #288: one site-config builder for mgmt.sh config and template.sh dciab.
+SITE_ENV = {"PVE_URL": "https://pve.invalid:8006", "CAPMOX_TOKEN_ID": "capmox@pve!dciab", "PVE_TOKEN_ID": "pub@pve!x",
+            "PVE_TLS_FINGERPRINT": ":".join(["AB"] * 32)}
+ADMIN_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBcZ ci"
+AGE = ["age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+       "age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj"]
+
+
+def _site(tmp_path, purpose, *recipients, **env):
+    """lab_site_config from pve.sh, with an `ip` that answers as the lab runner's route does."""
+    key = tmp_path / "admin-key.pub"
+    key.write_text(ADMIN_KEY + "\n")
+    gw = yaml.safe_load((ROOT / "handoff/lab/network.yaml").read_text())["network"]["gateway"]
+    host = gw.rsplit(".", 1)[0] + ".50"
+    fake_ip = 'ip() { [[ "$*" == "-4 route get %s" ]] && echo "%s dev enp6s19 src %s uid 1000"; }\n' % (gw, gw, host)
+    script = ". hack/lab/pve.sh\n" + fake_ip + \
+        f"lab_site_config {purpose} 9005 {key} {' '.join(recipients)}\n"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **SITE_ENV, **env})
+    return r, host
+
+
+def test_one_site_config_builder_serves_both_lab_runs():
+    for script in ("mgmt.sh", "template.sh"):
+        text = (ROOT / "hack/lab" / script).read_text()
+        assert "<<'PY' >" not in text and "examples/proxmox.yaml" not in text, script
+        assert "ip -4 route get" not in text, script
+    assert "lab_site_config mgmt " in _functions_in("mgmt.sh", "config")
+    assert "lab_site_config templates " in _functions("dciab_publish")
+
+
+def test_the_site_configs_share_the_lab_and_differ_only_where_their_runs_do(tmp_path):
+    r, host = _site(tmp_path, "templates")
+    assert r.returncode == 0, r.stderr
+    tpl = yaml.safe_load(r.stdout)
+    r, _ = _site(tmp_path, "mgmt", *AGE)
+    assert r.returncode == 0, r.stderr
+    mgmt = yaml.safe_load(r.stdout)
+    n = yaml.safe_load((ROOT / "handoff/lab/network.yaml").read_text())
+    for c in (tpl, mgmt):
+        s, px = c["spec"], c["spec"]["platform"]["proxmox"]
+        assert px["templateID"] == 9005 and px["nodes"] == [n["proxmox"]["node"]] and "vlanTag" not in px
+        assert px["credentials"] == {"tokenID": "capmox@pve!dciab", "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}
+        assert s["bootstrap"]["address"] == host and s["bootstrap"]["interface"] == "enp6s19"
+        assert s["identity"]["initialAdmins"][0]["sshPublicKey"] == ADMIN_KEY
+        assert s["network"]["nodes"]["gateway"] == n["network"]["gateway"]
+        assert s["clusters"]["mgmt"]["apiVIP"] == n["clusters"]["mgmt"]["apiVIP"]
+        assert s["storage"]["block"]["provider"] == "longhorn"
+    # Only dciab templates gets the publisher token; only seed/mgmt get recipients, MGMT's size and OIDC.
+    assert tpl["spec"]["platform"]["proxmox"]["templateImport"]["credentials"]["tokenID"] == "pub@pve!x"
+    assert "templateImport" not in mgmt["spec"]["platform"]["proxmox"]
+    assert mgmt["spec"]["bootstrap"]["recipients"] == AGE
+    assert mgmt["spec"]["clusters"]["mgmt"]["workerPools"] == []
+    assert mgmt["spec"]["clusters"]["mgmt"]["controlPlane"]["replicas"] == 3
+    assert mgmt["spec"]["identity"]["provider"] == "external"
+    example = yaml.safe_load((ROOT / "examples/proxmox.yaml").read_text())["spec"]
+    assert tpl["spec"]["bootstrap"].get("recipients") == example["bootstrap"].get("recipients")
+    assert tpl["spec"]["identity"].get("provider") == example["identity"].get("provider")
+    assert tpl["spec"]["clusters"]["mgmt"].get("controlPlane") == example["clusters"]["mgmt"].get("controlPlane")
+    # Both are valid site configs.
+    for name, c in (("tpl", tpl), ("mgmt", mgmt)):
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(c, sort_keys=False))
+        v = subprocess.run([str(ROOT / "dciab"), "validate", str(path)], capture_output=True, text=True, cwd=ROOT,
+                           env={**os.environ, "DCIAB_PVE_TOKEN": "x", "DCIAB_TEMPLATE_TOKEN": "y"})
+        assert v.returncode == 0, (name, v.stdout + v.stderr)
+
+
+def test_the_site_config_builder_refuses_what_its_run_cant_use(tmp_path):
+    r, _ = _site(tmp_path, "mgmt")
+    assert r.returncode != 0 and "mgmt needs at least one --recipient" in r.stderr
+    r, _ = _site(tmp_path, "templates", "age1one")
+    assert r.returncode != 0 and "templates takes no --recipient" in r.stderr
+    r, _ = _site(tmp_path, "templates", PVE_TOKEN_ID="")
+    assert r.returncode != 0 and "PVE_TOKEN_ID is not set" in r.stderr and "Traceback" not in r.stderr
+    # No route to the lab: a message, not a config with an empty address.
+    script = f". hack/lab/pve.sh\nip() {{ :; }}\nlab_site_config templates 9005 {tmp_path}/k\n"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **SITE_ENV})
+    assert r.returncode != 0 and "no route to the lab gateway" in r.stderr and not r.stdout

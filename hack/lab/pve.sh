@@ -135,3 +135,23 @@ lab_get() {
 for k in sys.argv[2].split("."): d = d[k]
 print(d if not isinstance(d, (list, dict)) else __import__("json").dumps(d))' "${LAB_NETWORK:-handoff/lab/network.yaml}" "$1"
 }
+
+# lab_route_to_gateway src|dev: this host's address (src) or interface (dev) on its route to the
+# lab network's gateway.
+lab_route_to_gateway() {
+  ip -4 route get "$(lab_get network.gateway)" | sed -n "s/.* ${1:?src or dev} \([^ ]*\).*/\1/p" | head -1
+}
+
+# lab_site_config mgmt|templates TEMPLATE_VMID ADMIN_KEY.pub [AGE_RECIPIENT...]: prints the lab's
+# site config, with this host as the bootstrap host (hack/lab/site_config.py, the one builder
+# for mgmt.sh config and template.sh dciab). Needs PVE_URL, PVE_TLS_FINGERPRINT, CAPMOX_TOKEN_ID,
+# and PVE_TOKEN_ID for templates.
+lab_site_config() {
+  local purpose="${1:?mgmt or templates}" tpl="${2:?template VMID}" key="${3:?admin public key file}" addr iface r args=()
+  shift 3
+  addr="$(lab_route_to_gateway src)"; iface="$(lab_route_to_gateway dev)"
+  [[ -n "$addr" && -n "$iface" ]] || { echo "lab: no route to the lab gateway $(lab_get network.gateway)" >&2; return 1; }
+  for r in "$@"; do args+=(--recipient "$r"); done
+  python3 "$(dirname "${BASH_SOURCE[0]}")/site_config.py" "$purpose" --template-id "$tpl" \
+    --address "$addr" --interface "$iface" --admin-key "$(cat "$key")" "${args[@]}"
+}
