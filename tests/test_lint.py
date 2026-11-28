@@ -1,10 +1,13 @@
 """hack/lint.sh is the one shellcheck entry point, for CI and for agents."""
 
-import os
+import re
 import subprocess
 
 import yaml
 from conftest import ROOT, shellchecked
+
+# The same test as hack/lint.sh's SHEBANG, so the two cross-check each other.
+SHEBANG = re.compile(r"^#!.*[/ ](ba)?sh(\s|$)")
 
 
 def test_ci_shellcheck_job_runs_lint_sh():
@@ -13,15 +16,18 @@ def test_ci_shellcheck_job_runs_lint_sh():
     assert "hack/lint.sh" in runs
 
 
-def test_lint_sh_finds_every_tracked_shell_script():
+def test_lint_sh_finds_every_shell_script():
     files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
     listed = shellchecked()
     for f in files:
         path = ROOT / f
-        if f.endswith(".sh"):
+        if not path.is_file():
+            continue
+        first = path.read_bytes().split(b"\n", 1)[0].decode(errors="replace")
+        if f.endswith(".sh") or SHEBANG.match(first):
             assert f in listed, f
-        elif path.is_file() and os.access(path, os.X_OK):
-            first = path.read_bytes()[:64].split(b"\n", 1)[0]
-            if first.startswith(b"#!") and (first.endswith(b"/bash") or first.endswith(b" bash") or first.endswith(b"/sh")):
-                assert f in listed, f
-    assert "dciab" in listed and "hack/lint.sh" in listed
+    assert {"dciab", "hack/lint.sh", "images/pve-assistant/build.sh"} <= listed
+
+
+def test_lint_sh_ignores_python_with_a_shebang():
+    assert not any(f.endswith(".py") for f in shellchecked())

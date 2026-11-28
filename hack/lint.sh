@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# Shellcheck every tracked shell script: *.sh files and files with a sh or bash shebang.
-# CI's shellcheck job runs this; run it before pushing. Extra arguments go to shellcheck;
-# --list prints the scripts instead (the tests use it).
+# Shellcheck every shell script in the repository: *.sh files and files with a sh or bash
+# shebang, tracked or new (untracked files that .gitignore doesn't exclude).
+# CI's shellcheck job runs this; run it before pushing.
+#   hack/lint.sh [shellcheck options]   check them
+#   hack/lint.sh --list                 print them instead (the tests use this)
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+SHEBANG='^#!.*[/ ](ba)?sh([[:space:]]|$)'
 scripts=()
 while IFS= read -r -d '' f; do
   [[ -f "$f" ]] || continue
-  if [[ "$f" == *.sh ]] || head -n 1 "$f" | grep -qE '^#!.*[/ ](ba)?sh([[:space:]]|$)'; then
+  first=""
+  IFS= read -r first < "$f" || true
+  if [[ "$f" == *.sh || "$first" =~ $SHEBANG ]]; then
     scripts+=("$f")
   fi
-done < <(git ls-files -z)
+done < <(git ls-files -z --cached --others --exclude-standard)
 
 if ((${#scripts[@]} == 0)); then
   echo "lint.sh: no shell scripts found" >&2

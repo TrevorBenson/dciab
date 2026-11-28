@@ -10,7 +10,7 @@ $ python hack/fetch_crds.py      # CAPI and provider CRDs pinned in bundle.lock;
 $ python -m pytest
 ```
 
-DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, also run `shellcheck` on the shell scripts `.github/workflows/ci.yml` lists.
+DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, also run `hack/lint.sh` (shellcheck on every shell script, as CI runs it).
 
 ## What CI checks
 
