@@ -14,6 +14,8 @@ What the runner did by hand in tasks 0003, 0006 and 0007 now runs as GitHub Acti
 
 Rules every lab workflow follows (`tests/test_lab_runner.py`, `tests/test_lab_workflows.py`): `runs-on: [self-hosted, dciab-lab]`, no pull-request triggers, actions pinned by SHA, no inputs interpolated into `run:`. The **entry** workflow sets the `dciab-lab` concurrency group; reusable workflows must not repeat it (a called workflow that declares its caller's group is cancelled). Stages are separate reusable workflows because each is useful alone (publish a template without building a cluster) and because a later stage can take an existing template by name.
 
+Every Proxmox API call is bounded (`hack/lab/pve.sh`): 10 seconds to connect and 120 for the call (`PVE_CONNECT_TIMEOUT`, `PVE_MAX_TIME`), so a call that hangs fails its step instead of holding the job and its cleanup until the job's timeout. The disk upload in `template.sh publish` gets 30 minutes. When the template test fails, the clone's cloud-init state is printed before it is dropped, for any failure but a cancelled job (exit status 130 or 143).
+
 Templates are found **by name**, never by VMID (VMIDs changed on every template build). `dciab templates` names each after its disk, `dciab-node-<sha256[:12]>`; `lab-template.yml` outputs that name for the later stages.
 
 ## Environments and credentials

@@ -59,8 +59,9 @@ diagnose_test_vm() {
 drop_test_vm() {
   local rc=$?
   [[ -n "${TEST_VM:-}" ]] || return 0
-  # Not when cancelled (a signal): the runner's grace period is for cleanup.
-  (( rc == 0 || rc > 128 )) || diagnose_test_vm || true
+  # Not when cancelled (SIGINT 130, SIGTERM 143): the runner's grace period is for cleanup.
+  # Any other failure gets the diagnosis, ssh's 255 and a SIGKILLed child's 137 included.
+  (( rc == 0 || rc == 130 || rc == 143 )) || diagnose_test_vm || true
   pve POST "$Q/$TEST_VM/status/stop" >/dev/null 2>&1 || true; sleep 3
   pve DELETE "$Q/$TEST_VM?purge=1&destroy-unreferenced-disks=1" >/dev/null 2>&1 || true
   rm -rf "${WORK:-/nonexistent}"
@@ -79,7 +80,8 @@ publish() {
   vmid="$(pve_free_vmid "$(lab_get vmid.template.first)" "$(lab_get vmid.template.last)")"
   IMPORT_FILE="$name.qcow2"; file="$IMPORT_FILE"
   lab_log "upload $disk as $IMPORT:import/$file"
-  task "$(pve POST "/nodes/$PVE_NODE/storage/$IMPORT/upload" -F content=import -F "filename=@$disk;filename=$file")"
+  # The disk goes up in this one call: give it 30 minutes, not pve's 2.
+  task "$(PVE_MAX_TIME=1800 pve POST "/nodes/$PVE_NODE/storage/$IMPORT/upload" -F content=import -F "filename=@$disk;filename=$file")"
   trap drop_import EXIT
   lab_log "create VM $vmid ($name), import the disk into $STORAGE"
   task "$(pve POST "$Q" \

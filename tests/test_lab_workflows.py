@@ -408,3 +408,59 @@ agent_exec() { echo "AGENT $*" >&2; echo AGENT >>"$LOG"; [[ "${AGENT_DIES:-0}" =
     assert out.splitlines()[0].startswith("ARGS -i k") and out.splitlines()[1].startswith("TIMEOUT --kill-after=10 120 ssh -i k")
     text = (ROOT / "hack" / "lab" / "template.sh").read_text()
     assert "cloud-init status --long | head" not in text
+
+
+def _fake_curl_pve(tail: str, **env) -> str:
+    """pve() from pve.sh with a curl that prints its arguments (and valid JSON for the parser)."""
+    script = (ROOT / "hack" / "lab" / "pve.sh").read_text() + r'''
+PVE_PIN=sha256//x; PVE_URL=https://pve.invalid:8006; PVE_TOKEN_ID=t; PVE_TOKEN_SECRET=s
+curl() { printf 'ARG %s\n' "$@" >&2; echo '{"data":"ok"}'; }
+''' + tail
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **env})
+    assert r.returncode == 0, r.stderr
+    return r.stderr
+
+
+def _curl_args(err: str) -> list:
+    return [line[4:] for line in err.splitlines() if line.startswith("ARG ")]
+
+
+def test_pve_bounds_every_call_with_connect_and_total_timeouts():
+    # #254, #294: a hung API call (the agent ping, the stop, the delete) held a job and its cleanup.
+    args = _curl_args(_fake_curl_pve("pve GET /version >/dev/null\n"))
+    assert args[args.index("--connect-timeout") + 1] == "10"
+    assert args[args.index("--max-time") + 1] == "120"
+    # A long call raises its own bound; the environment can change both.
+    args = _curl_args(_fake_curl_pve("PVE_MAX_TIME=1800 pve POST /upload >/dev/null\n"))
+    assert args[args.index("--max-time") + 1] == "1800"
+    args = _curl_args(_fake_curl_pve("pve GET /version >/dev/null\n", PVE_CONNECT_TIMEOUT="3", PVE_MAX_TIME="7"))
+    assert args[args.index("--connect-timeout") + 1] == "3" and args[args.index("--max-time") + 1] == "7"
+    # The certificate read is bounded too.
+    text = (ROOT / "hack" / "lab" / "pve.sh").read_text()
+    assert 'timeout "${PVE_CONNECT_TIMEOUT:-10}" openssl s_client' in text
+
+
+def test_the_disk_upload_gets_a_longer_bound_than_other_calls():
+    # The only call that moves a disk; every other pve call returns at once (a task UPID) or polls.
+    text = (ROOT / "hack" / "lab" / "template.sh").read_text()
+    uploads = [line for line in text.splitlines() if "/upload" in line and "pve " in line]
+    assert uploads and all("PVE_MAX_TIME=1800 pve POST" in line for line in uploads)
+    assert "PVE_MAX_TIME" not in text.replace("PVE_MAX_TIME=1800 pve POST", "")
+
+
+@pytest.mark.parametrize("rc,diagnosed", [(1, True), (255, True), (137, True), (130, False), (143, False)])
+def test_lab_template_test_diagnoses_every_failure_but_a_cancellation(tmp_path, rc, diagnosed):
+    # #294: any status above 128 skipped the diagnosis, ssh's 255 and SIGKILL's 137 included.
+    log = tmp_path / "log"
+    script = r'''
+set -euo pipefail
+Q=/nodes/pve/qemu
+pve() { echo "PVE $*" >>"$LOG"; }
+sleep() { :; }
+diagnose_test_vm() { echo DIAGNOSED >>"$LOG"; }
+''' + _functions("drop_test_vm") + f'TEST_VM=9100; WORK="$(mktemp -d)"\ntrap drop_test_vm EXIT\nexit {rc}\n'
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", "LOG": str(log)})
+    out = log.read_text()
+    assert r.returncode == rc and ("DIAGNOSED" in out) is diagnosed and "PVE DELETE" in out, (rc, out)

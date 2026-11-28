@@ -5,6 +5,11 @@
 # lab-write Environments set them). Nothing here uses SSH to a Proxmox host. The server's
 # certificate is self-signed, so pve_init checks its sha256 fingerprint against
 # PVE_TLS_FINGERPRINT and then pins its public key for every call.
+#
+# Every call is bounded, so an API call that hangs fails its step instead of holding the job
+# (and its cleanup) until the job's timeout: PVE_CONNECT_TIMEOUT (seconds to connect, default
+# 10) and PVE_MAX_TIME (seconds for the whole call, default 120). A long call raises its own
+# bound, for example PVE_MAX_TIME=1800 pve POST .../upload.
 
 lab_die() { echo "lab: $*" >&2; exit 1; }
 lab_log() { echo "== $*"; }
@@ -17,7 +22,8 @@ pve_init() {
   [[ "${GITHUB_ACTIONS:-}" == true ]] && echo "::add-mask::$PVE_TOKEN_SECRET"
   PVE_URL="${PVE_URL%/}"; PVE_URL="${PVE_URL%/api2/json}"
   host="${PVE_URL#https://}"; host="${host%%/*}"
-  cert="$(openssl s_client -connect "$host" -servername "${host%%:*}" </dev/null 2>/dev/null | openssl x509)" \
+  cert="$(timeout "${PVE_CONNECT_TIMEOUT:-10}" openssl s_client -connect "$host" -servername "${host%%:*}" </dev/null 2>/dev/null \
+    | openssl x509)" \
     || lab_die "cannot read the TLS certificate of $host"
   got="$(printf '%s' "$cert" | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)"
   [[ "${got^^}" == "${PVE_TLS_FINGERPRINT^^}" ]] || lab_die "TLS fingerprint of $host is $got, expected $PVE_TLS_FINGERPRINT"
@@ -28,10 +34,12 @@ pve_init() {
 }
 
 # pve METHOD PATH [curl args...]: prints the JSON "data" of a successful call. The token is
-# handed to curl in a header file, never on the command line.
+# handed to curl in a header file, never on the command line. Bounded by PVE_CONNECT_TIMEOUT
+# and PVE_MAX_TIME (above).
 pve() {
   local method="$1" path="$2"; shift 2
   curl -sS --fail-with-body -k --pinnedpubkey "$PVE_PIN" -X "$method" \
+    --connect-timeout "${PVE_CONNECT_TIMEOUT:-10}" --max-time "${PVE_MAX_TIME:-120}" \
     -H @<(printf 'Authorization: PVEAPIToken=%s=%s\n' "$PVE_TOKEN_ID" "$PVE_TOKEN_SECRET") \
     "$@" "$PVE_URL/api2/json$path" | python3 -c 'import sys, json; d = json.load(sys.stdin).get("data"); print("" if d is None else (d if isinstance(d, str) else json.dumps(d)))'
 }
