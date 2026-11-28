@@ -55,9 +55,10 @@ Every job has root on this VM and reaches real infrastructure. The repository is
      Each holds only the hypervisor token for its purpose, as an environment secret.
 3. **Workflow rules**, checked by `tests/test_lab_runner.py` for every workflow that runs on a self-hosted runner:
    - no `pull_request`, `pull_request_target` or `workflow_run` triggers
-   - the `dciab-lab` concurrency group, with `cancel-in-progress: false`: there's one lab, with one set of fixed addresses, shared with runs by hand
+   - the `dciab-lab` concurrency group, with `cancel-in-progress: false`, on entry workflows: there's one lab, with one set of fixed addresses, shared with runs by hand. Reusable (`workflow_call`) workflows set none, because their caller holds the group
    - actions pinned by commit SHA
 4. **The VM** runs nothing else, and is cleaned between jobs.
+5. **The guest agent keeps `guest-exec` blocked** (qemu-ga's default list, unlike the node image). Allowing it would let any Proxmox token with guest-agent rights on this VM run commands as root in a VM that holds the registration token.
 
 **Secrets in jobs.** `sudo` drops the environment, so pass a secret explicitly (`sudo --preserve-env=DCIAB_PVE_TOKEN …` or `sudo env VAR="$VAR" …`). Mask derived values with `::add-mask::`, and never `tee` output that contains one into a log or file.
 

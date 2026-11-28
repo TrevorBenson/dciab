@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from conftest import shellchecked
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / "images" / "lab-runner"
@@ -234,10 +235,8 @@ def test_image_wires_up_the_service_user_and_sudoers():
 
 
 def test_ci_shellchecks_the_scripts():
-    ci = (ROOT / ".github/workflows/ci.yml").read_text()
-    line = next(line for line in ci.splitlines() if "run: shellcheck" in line).split()
     for f in (BUILD, HOOK, LOOP):
-        assert str(f.relative_to(ROOT)) in line
+        assert str(f.relative_to(ROOT)) in shellchecked()
 
 
 def test_root_grows_with_the_node_images_script():

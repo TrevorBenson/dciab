@@ -63,4 +63,3 @@ DCiaB is built by two agents: a planner that writes the code and docs, and a run
 | [build/README.md](build/README.md) | The archive build: image inventory, payload, packaging and signing |
 | [docs/RELEASING.md](docs/RELEASING.md) | Cutting a release |
 | [docs/VERSIONING.md](docs/VERSIONING.md) | Release names and their SemVer versions, the config schema, class revisions, charts and pins |
-| CI review (2026-11-25): [baseline](handoff/ci-review/baseline.md), [findings](handoff/ci-review/findings.md), [recommendations](handoff/ci-review/recommendations.md) | Where PR feedback time goes, and a ranked plan to cut it and watch it |

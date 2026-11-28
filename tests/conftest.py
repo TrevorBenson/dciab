@@ -35,6 +35,13 @@ SECRET_FILES = [
 EXAMPLES = ["vsphere", "proxmox", "proxmox-bare", "metal3-cluster"]
 
 
+@functools.cache
+def shellchecked() -> frozenset:
+    """Every script hack/lint.sh (CI's shellcheck job) checks, as repository-relative paths."""
+    out = subprocess.run([str(ROOT / "hack/lint.sh"), "--list"], cwd=ROOT, capture_output=True, text=True, check=True)
+    return frozenset(out.stdout.split())
+
+
 def make_cert(path: Path, *, ca: bool = True, pathlen=None, days: int = 3650, key_usage=None) -> Path:
     """A throwaway self-signed certificate, for checks that read certificate fields."""
     bc = "critical,CA:FALSE" if not ca else "critical,CA:TRUE" + ("" if pathlen is None else f",pathlen:{pathlen}")

@@ -16,13 +16,13 @@ DCiaB is built by a **planner** (Claude in a cloud session: writes the code and 
 - **Never edit a released ClusterClass revision** (`charts/capi-clusterclasses/classes/rN/`). Read `docs/VERSIONING.md` first. CI enforces it.
 - **Every version lives in `bundle.lock`.** Never inline a version in a chart or script.
 - **Product docs stay product-focused.** `README.md`, `docs/` and component READMEs describe DCiaB for any site. Lab specifics and test nuances belong under `handoff/` (`LAB.md`, tasks, reports); see `handoff/README.md`.
-- **Never commit secrets, built images, ISOs or large binaries.** Node images are built from the recipe in `images/node-bootc/` and live on the hypervisor.
+- **Never commit secrets, built images, ISOs or large binaries.** Node images are built from the recipe in `images/node-bootc/` by CI on the lab runner, published to GHCR and pinned in `bundle.lock`; the archive carries the disks.
 - **Before pushing, run:**
   - `python3 -m pytest -q`
-  - `shellcheck` on the shell scripts CI lists in `.github/workflows/ci.yml`
+  - `hack/lint.sh` (shellcheck on every tracked shell script, as CI runs it)
 - **Test in CI, on the right runner.** Every change adds or updates the CI that proves it, so the result is a pass or fail in GitHub Actions, not an agent session.
   - **Hosted runners** (`.github/workflows/ci.yml`): unit tests, schema and validate, chart renders, the kind e2e, the seed and services jobs. Anything that needs no real infrastructure.
-  - **The self-hosted lab runner** (`runs-on: [self-hosted, dciab-lab]`): anything that needs real infrastructure. Add or extend a lab workflow: usually a reusable `workflow_call` workflow (`lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml`, or a new `lab-*.yml`) that `lab.yml` chains, or its own `workflow_dispatch` entry point. `tests/test_lab_runner.py` enforces the rules: no `pull_request`, `pull_request_target` or `workflow_run` trigger (the runner also refuses them); entry workflows set `concurrency: {group: dciab-lab, cancel-in-progress: false}`, while reusable ones set none because their caller does; third-party actions are pinned by commit SHA. Also give jobs `permissions: contents: read` and clean up what they create. Lab workflows run from `main` only, so the PR says which lab run proves it after merge.
+  - **The self-hosted lab runner** (`runs-on: [self-hosted, dciab-lab]`): anything that needs real infrastructure. Usually a reusable `lab-*.yml` that `lab.yml` chains. `tests/test_lab_runner.py` enforces the trigger, concurrency and pinning rules ([images/lab-runner/README.md](images/lab-runner/README.md) explains them); also give jobs `permissions: contents: read` and clean up what they create. Lab workflows run from `main` only, so the PR says which lab run proves it after merge.
   - **Handoff tasks** only for what CI can't do: human gates, physical media, hardware the lab doesn't have, or a one-off spike (`handoff/README.md`).
 
 ## Where things are
@@ -35,6 +35,11 @@ DCiaB is built by a **planner** (Claude in a cloud session: writes the code and 
 | `charts/capi-cluster/` | One cluster: Cluster topology + node IP pools |
 | `images/node-bootc/` | Node image, the chosen recipe: Rocky 10 bootc (RESF SIG recipe) with CRI-O; disks for Proxmox and others |
 | `images/lab-runner/` | Self-hosted Actions runner for infrastructure tests (test tooling, never in the archive) |
-| `hack/` | Checks and the kind e2e test (`hack/e2e/run.sh`) |
-| `handoff/` | Planner ↔ runner tasks and reports |
+| `dciab`, `lib/` | The CLI and its steps (`lib/dciab_*` per command, `lib/steps/` shell steps) |
+| `addons/` | Cluster add-ons (Cilium, CSI, Longhorn, vSphere CPI) |
+| `build/` | The archive build (`build/README.md`) |
+| `tests/` | pytest suite; many tests enforce the rules above |
+| `hack/` | Lint (`hack/lint.sh`), checks, the kind e2e (`hack/e2e/run.sh`) and lab scripts (`hack/lab/`) |
+| `.github/workflows/` | `ci.yml` (hosted), `lab*.yml` (self-hosted lab runner), archive and release |
+| `handoff/` | Planner ↔ runner tasks and reports; finished ones in `handoff/ARCHIVE.md` |
 | `docs/` | Components (what a site runs), roadmap, versioning, ADRs |
