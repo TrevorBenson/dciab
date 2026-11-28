@@ -307,8 +307,10 @@ pve_vmid_by_name n; pve_vmid_by_name m; echo "[$(pve_vmid_by_name none)]"'''
 def test_pve_vmid_by_name_reads_the_nodes_not_the_lagging_cluster_resources():
     # Lab run 46166604667: a template made seconds earlier was in /cluster/resources without its name.
     text = (ROOT / "hack" / "lab" / "pve.sh").read_text()
-    body = text[text.index("pve_vmid_by_name() {"):text.index("\n}\n", text.index("pve_vmid_by_name() {"))]
-    assert "/cluster/resources" not in body and '"/nodes/$node/qemu"' in body
+    for fn in ("pve_vms", "pve_vmid_by_name", "pve_vms_named"):
+        body = text[text.index(f"\n{fn}() {{"):text.index("\n}\n", text.index(f"\n{fn}() {{"))]
+        assert "/cluster/resources" not in body, fn
+    assert '"/nodes/$node/qemu"' in text[text.index("\npve_vms() {"):]
     script = text + r'''
 pve() {
   case "$2" in
@@ -464,3 +466,112 @@ diagnose_test_vm() { echo DIAGNOSED >>"$LOG"; }
                        env={"PATH": "/usr/bin:/bin", "LOG": str(log)})
     out = log.read_text()
     assert r.returncode == rc and ("DIAGNOSED" in out) is diagnosed and "PVE DELETE" in out, (rc, out)
+
+
+def _functions_in(script: str, *names: str) -> str:
+    text = (ROOT / "hack" / "lab" / script).read_text()
+    out = []
+    for name in names:
+        start = text.index(f"\n{name}() {{") + 1
+        out.append(text[start:text.index("\n}\n", start) + 3])
+    return "".join(out)
+
+
+# The nodes' own lists hold mgmt-a (9101), lab01-x (9201) and lab01-y (9202); /cluster/resources
+# lags: it has none of their names (lab run 46166604667).
+NODE_LISTS = (ROOT / "hack" / "lab" / "pve.sh").read_text() + r'''
+pve() {
+  case "$1 $2" in
+    "GET /nodes") echo '[{"node":"pve","status":"online"},{"node":"pve2","status":"online"}]';;
+    "GET /nodes/pve/qemu") [[ "${FAIL:-}" != pve ]] || return 22
+      if [[ "${GONE:-0}" == 1 ]]; then echo '[{"vmid":100,"name":"other"}]'; return 0; fi
+      echo '[{"vmid":9202,"name":"lab01-y"},{"vmid":9101,"name":"mgmt-a","template":0},{"vmid":9201,"name":"lab01-x"},{"vmid":9300}]';;
+    "GET /nodes/pve2/qemu") echo '[{"vmid":9401,"name":"mgmt-b"}]';;
+    "GET /cluster/resources?type=vm") echo '[{"vmid":9101},{"vmid":9201},{"vmid":9202}]';;
+    "GET /nodes/pve/storage/local/content?content=iso") echo '[]';;
+    *) echo "unexpected $*" >&2; return 22;;
+  esac
+}
+'''
+
+
+def _run_lab(script: str, **env):
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                          env={"PATH": "/usr/bin:/bin", **env})
+
+
+def test_pve_vms_named_reads_the_nodes_own_lists():
+    # #296: teardown checks matched names in the lagging /cluster/resources.
+    out = _bash("set -euo pipefail\n" + NODE_LISTS + 'pve_vms_named lab01- pve; echo "--"; pve_vms_named mgmt-; '
+                'echo "--"; pve_vms_named mgmt- pve; echo "--"; echo "[$(pve_vms_named nope pve)]"')
+    assert out.split("--") == ["9201\n9202\n", "\n9101\n9401\n", "\n9101\n", "\n[]\n"]
+    r = _run_lab("set -euo pipefail\n" + NODE_LISTS + 'left="$(pve_vms_named lab01- pve)" || exit 7\necho "left=$left"', FAIL="pve")
+    assert r.returncode == 7 and "can't list the VMs on pve" in r.stderr and "left=" not in r.stdout
+
+
+def test_pve_wait_vms_gone_retries_a_failed_read_and_never_takes_it_as_gone():
+    fake_clock = 'T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }\n'
+    lib = "set -euo pipefail\n" + NODE_LISTS + fake_clock
+    assert _run_lab(lib + "pve_wait_vms_gone lab01- pve 60", GONE="1").returncode == 0
+    r = _run_lab(lib + "pve_wait_vms_gone lab01- pve 60")
+    assert r.returncode == 1 and "after 60s, lab01-* on pve: VMs 9201 9202 are left" in r.stderr
+    r = _run_lab(lib + "pve_wait_vms_gone lab01- pve 60", FAIL="pve")
+    assert r.returncode == 1 and "the VM list can't be read" in r.stderr
+    # A read that fails once, then shows nothing left: still gone.
+    # (The count is kept in a file: each read runs in a subshell.)
+    r = _run_lab(lib + 'eval "orig_$(declare -f pve)"\nN="$(mktemp)"\n'
+                 'pve() { if [[ "$2" == /nodes/pve/qemu ]]; then echo x >>"$N"; (( $(wc -l <"$N") > 1 )) || return 22; fi; orig_pve "$@"; }\n'
+                 "pve_wait_vms_gone lab01- pve 60", GONE="1")
+    assert r.returncode == 0, r.stderr
+
+
+def test_cluster_down_fails_when_lab01_vms_are_left_or_cannot_be_seen(tmp_path):
+    # #296: a lagging /cluster/resources row without its name let the wait end while VMs remained,
+    # and a failed list read as "nothing left".
+    fakes = "set -euo pipefail\n" + NODE_LISTS + r'''
+NAME=lab01 NS=cluster-lab01 KIND=dciab-ci
+T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
+lab_die() { echo "lab: $*" >&2; exit 1; }
+lab_get() { echo pve; }
+helm() { :; }
+sudo() { echo "SUDO $*" >>"$LOG"; }
+pve_init() { [[ "${INIT_FAILS:-0}" == 0 ]] || lab_die "cannot read the TLS certificate"; }
+''' + _functions_in("cluster.sh", "down") + "down\n"
+    for case, env, ok in [("gone", {"GONE": "1"}, True), ("left", {}, False), ("unreadable", {"FAIL": "pve"}, False),
+                          ("no API", {"INIT_FAILS": "1"}, False)]:
+        log = tmp_path / case.replace(" ", "-")
+        log.touch()
+        r = _run_lab(fakes, LOG=str(log), **env)
+        assert (r.returncode == 0) is ok, (case, r.stderr)
+        assert "kind delete cluster --name dciab-ci" in log.read_text(), case    # cleanup always runs
+        if not ok:
+            assert "can't confirm that lab01's VMs are gone from pve" in r.stderr, (case, r.stderr)
+
+
+def test_mgmt_leftovers_reads_the_nodes_own_lists():
+    fakes = "set -euo pipefail\n" + NODE_LISTS + r'''
+T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
+lab_die() { echo "lab: $*" >&2; exit 1; }
+lab_get() { echo pve; }
+pve_init() { :; }
+''' + _functions_in("mgmt.sh", "leftovers") + "leftovers\n"
+    r = _run_lab(fakes)      # /cluster/resources has no names: the old check passed here
+    assert r.returncode == 1 and "MGMT VMs are still on Proxmox: 9101" in r.stderr, r.stderr
+    r = _run_lab(fakes, FAIL="pve")
+    assert r.returncode == 1 and "can't tell whether MGMT VMs are left" in r.stderr, r.stderr
+    r = _run_lab(fakes, GONE="1")
+    assert r.returncode == 0 and "no MGMT VMs and no orphaned user-data ISOs left" in r.stdout, r.stderr
+    text = (ROOT / "hack" / "lab" / "mgmt.sh").read_text()
+    for fn in ("down", "leftovers"):
+        assert "/cluster/resources" not in _functions_in("mgmt.sh", fn), fn
+    assert "/cluster/resources" not in _functions_in("cluster.sh", "down")
+    assert "pve_init 2>/dev/null &&" not in text
+
+
+@pytest.mark.parametrize("script", ["cluster.sh", "mgmt.sh"])
+def test_the_template_is_looked_up_on_the_lab_node_only(script):
+    # #296 (comment): a node that refuses its list failed the lookup, and a same-named template
+    # on another node could be picked.
+    text = (ROOT / "hack" / "lab" / script).read_text()
+    lookups = re.findall(r"pve_vmid_by_name [^)]*\)", text)
+    assert lookups and all(call.endswith('"$PVE_NODE")') for call in lookups), lookups

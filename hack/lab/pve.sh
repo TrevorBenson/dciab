@@ -70,28 +70,63 @@ pve_free_vmid() {
   lab_die "no free VMID between $1 and $2"
 }
 
-# pve_vmid_by_name NAME [NODE]: prints the VMID of the template or VM called NAME (on NODE, else on
-# any online node), or nothing; fails when it can't tell (a node list or a VM list fails). Names
-# needn't be unique: a template comes before a VM, then the lowest VMID. From each online node's
-# own VM list, which reads the VMs' configs: /cluster/resources lags, and a VM made seconds ago
-# can be listed there without its name (lab run 46166604667: "no template called ...").
-pve_vmid_by_name() {
-  local want="${1:?name}" nodes node list vms=""
-  if [[ -n "${2:-}" ]]; then
-    nodes="$2"
+# pve_vms [NODE]: prints one JSON array of every VM and template on NODE, else on every online
+# node, from each node's own VM list, which reads the VMs' configs: /cluster/resources lags, and
+# a VM made seconds ago can be listed there without its name (lab run 46166604667: "no template
+# called ..."). Fails when it can't tell (the node list or a VM list fails): one missing list
+# makes "no such VM" unknowable, and callers delete, create or pass a teardown check on that
+# answer. Explicit returns: errexit is off inside callers' $(...).
+pve_vms() {
+  local nodes node list vms=""
+  if [[ -n "${1:-}" ]]; then
+    nodes="$1"
   else
     nodes="$(pve GET /nodes | jq -r '.[] | select(.status == "online") | .node')" \
       || { echo "lab: can't list the Proxmox nodes" >&2; return 1; }
     [[ -n "$nodes" ]] || { echo "lab: no online Proxmox node visible to this token" >&2; return 1; }
   fi
-  # Every node must answer: one missing list makes "no such VM" unknowable, and callers delete
-  # or create on that answer. Explicit returns: errexit is off inside callers' $(...).
   for node in $nodes; do
     list="$(pve GET "/nodes/$node/qemu")" || { echo "lab: can't list the VMs on $node" >&2; return 1; }
     vms+="$list"$'\n'
   done
-  jq -rs --arg n "$want" 'add // [] | [.[] | select(.name == $n)]
+  jq -cs 'add // []' <<<"$vms" || { echo "lab: can't read the VM lists" >&2; return 1; }
+}
+
+# pve_vmid_by_name NAME [NODE]: prints the VMID of the template or VM called NAME (on NODE, else on
+# any online node), or nothing; fails when it can't tell (pve_vms). Names needn't be unique: a
+# template comes before a VM, then the lowest VMID.
+pve_vmid_by_name() {
+  local want="${1:?name}" vms
+  vms="$(pve_vms "${2:-}")" || return 1
+  jq -r --arg n "$want" '[.[] | select(.name == $n)]
     | sort_by(((.template // 0) | tonumber) != 1, (.vmid | tonumber)) | first | .vmid // empty' <<<"$vms"
+}
+
+# pve_vms_named PREFIX [NODE]: prints the VMID of every VM or template whose name starts with
+# PREFIX (on NODE, else on any online node), lowest first, one per line, or nothing; fails when
+# it can't tell (pve_vms), so a teardown check never reads a failed list as "nothing left".
+pve_vms_named() {
+  local prefix="${1:?prefix}" vms
+  vms="$(pve_vms "${2:-}")" || return 1
+  jq -r --arg p "$prefix" '[.[] | select((.name // "") | startswith($p)) | .vmid | tonumber] | sort | .[]' <<<"$vms"
+}
+
+# pve_wait_vms_gone PREFIX NODE SECONDS: waits until no VM whose name starts with PREFIX is left
+# on NODE. Fails after SECONDS, naming what is left, or saying the lists couldn't be read (a
+# failed read is retried, never taken as "gone").
+pve_wait_vms_gone() {
+  local prefix="${1:?prefix}" node="${2:?node}" limit="${3:?seconds}" start left
+  start="$(date +%s)"
+  while :; do
+    if left="$(pve_vms_named "$prefix" "$node")"; then
+      [[ -n "$left" ]] || return 0
+      left="VMs $(tr '\n' ' ' <<<"$left")are left"
+    else
+      left="the VM list can't be read"
+    fi
+    (( $(date +%s) - start < limit )) || { echo "lab: after ${limit}s, $prefix* on $node: $left" >&2; return 1; }
+    sleep 10
+  done
 }
 
 # lab_get KEY.PATH: reads handoff/lab/network.yaml (for example lab_get network.gateway).

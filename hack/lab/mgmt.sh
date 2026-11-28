@@ -58,8 +58,8 @@ payload() {
 config() {
   local tpl_name="${1:?template name}" tpl addr iface
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  tpl="$(pve_vmid_by_name "$tpl_name")" || lab_die "can't look up $tpl_name"
-  [[ -n "$tpl" ]] || lab_die "no template called $tpl_name"
+  tpl="$(pve_vmid_by_name "$tpl_name" "$PVE_NODE")" || lab_die "can't look up $tpl_name"
+  [[ -n "$tpl" ]] || lab_die "no template called $tpl_name on $PVE_NODE"
   addr="$(ip -4 route get "$(lab_get network.gateway)" | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
   iface="$(ip -4 route get "$(lab_get network.gateway)" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
   "$PAYLOAD/bin/age-keygen" -o "$LAB_DIR/age1.key" 2>/dev/null; "$PAYLOAD/bin/age-keygen" -o "$LAB_DIR/age2.key" 2>/dev/null
@@ -262,10 +262,9 @@ down() {
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"
   if sk mgmt -n cluster-mgmt get cluster mgmt >/dev/null 2>&1; then sk mgmt -n cluster-mgmt delete cluster mgmt --wait=false
   elif sk bootstrap -n cluster-mgmt get cluster mgmt >/dev/null 2>&1; then sk bootstrap -n cluster-mgmt delete cluster mgmt --wait=false; fi
-  pve_init 2>/dev/null && for _ in $(seq 1 90); do
-    pve GET "/cluster/resources?type=vm" | jq -e 'any(.[]; (.name // "") | startswith("mgmt-"))' >/dev/null || break
-    sleep 10
-  done
+  # Wait for MGMT's VMs to go; leftovers (below) decides. A subshell: pve_init's lab_die must
+  # not skip the rest of the cleanup.
+  ( pve_init && pve_wait_vms_gone mgmt- "$PVE_NODE" 900 ) || true
   sudo env KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name dciab-bootstrap || true
   for n in $(sudo podman ps -a --format '{{.Names}}' | grep -E '^dciab' || true); do sudo podman rm -f "$n"; done
   for p in $(sudo podman pod ps --format '{{.Name}}' | grep -E '^dciab' || true); do sudo podman pod rm -f "$p"; done
@@ -276,17 +275,18 @@ down() {
 
 # After down: MGMT's VMs are gone and CAPMOX deleted every bootstrap ISO it uploaded
 # (local:iso/user-data-<vmid>.iso) with its machine, so none is left for a VM that no longer exists.
+# Both from the node's own lists (pve_vms): /cluster/resources lags, and a row without its name
+# yet could pass the check while a VM remains. A list that can't be read fails the check.
 leftovers() {
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  local vms isos orphans start
-  vms="$(pve GET "/cluster/resources?type=vm")"
-  ! jq -e 'any(.[]; (.name // "") | startswith("mgmt-"))' <<<"$vms" >/dev/null \
-    || lab_die "MGMT VMs are still on Proxmox: $(jq -r '[.[] | select((.name // "") | startswith("mgmt-")) | .vmid] | join(", ")' <<<"$vms")"
+  local left vms isos orphans start
+  left="$(pve_vms_named mgmt- "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell whether MGMT VMs are left"
+  [[ -z "$left" ]] || lab_die "MGMT VMs are still on Proxmox: $(paste -sd, <<<"$left" | sed 's/,/, /g')"
   # CAPMOX may delete a VM before its ISO: give the ISO deletes 3 minutes to settle.
   start="$(date +%s)"
   while :; do
-    vms="$(pve GET "/cluster/resources?type=vm")"
-    isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")"
+    vms="$(pve_vms "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell which ISOs are orphaned"
+    isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")" || lab_die "can't list the ISOs on $PVE_NODE's local storage"
     orphans="$(jq -r --argjson vms "$vms" '[$vms[].vmid | tostring] as $ids
       | .[] | .volid | select(test("^local:iso/user-data-[0-9]+\\.iso$"))
       | select((capture("user-data-(?<id>[0-9]+)").id) as $id | $ids | index($id) | not)' <<<"$isos")"
