@@ -9,6 +9,11 @@ name: lab node image
 # or a dispatch of main. A change to the recipe is checked before merging by building it
 # locally (images/node-bootc/build.sh) and by node-image-boot.yml / lab-template.yml.
 #
+# Every GHCR read and push uses a fresh login of this job's own (hack/lab/ghcr.sh), never a
+# saved one: a login an earlier job left behind holds an expired token, and GHCR refuses it
+# even for a public package (#299). A read that fails for any reason but "no such tag" fails
+# the step with the registry's message instead of reading the tag as absent.
+#
 # The tag is <kubernetes version>-<id> (hack/lab/node-image-id.sh): it changes when the image
 # would. After the first publish of a tag, pin what the job summary prints in bundle.lock
 # (nodeImages.published.image and .disks.proxmox), and make the packages public so the archive
@@ -52,13 +57,20 @@ jobs:
         id: published
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          . hack/lab/ghcr.sh
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           image="ghcr.io/$owner/dciab-node:$TAG" disk="ghcr.io/$owner/dciab-node-disk:$TAG-proxmox"
-          have_image=false have_disk=false
-          skopeo inspect --raw "docker://$image" >/dev/null 2>&1 && have_image=true
-          oras manifest fetch "$disk" >/dev/null 2>&1 && have_disk=true
+          # A fresh login of this job's own, never a saved one (#299), and a read that fails for
+          # any reason but "no such tag" fails this step with the registry's message.
+          ghcr_login
+          have_image=false have_disk=false rc=0
+          ghcr_has image "$image" && have_image=true || rc=$?
+          (( rc < 2 )) || { echo "::error::can't tell whether $image is published (above)"; exit 1; }
+          rc=0; ghcr_has artifact "$disk" && have_disk=true || rc=$?
+          (( rc < 2 )) || { echo "::error::can't tell whether $disk is published (above)"; exit 1; }
           if [[ "$have_image" == true && "$have_disk" == true ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "Already published: $TAG (nothing to build)" >> "$GITHUB_STEP_SUMMARY"
@@ -92,18 +104,25 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           image="ghcr.io/$owner/dciab-node:$TAG"
           disk="ghcr.io/$owner/dciab-node-disk:$TAG-proxmox"
-          echo "$GH_TOKEN" | sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          . hack/lab/ghcr.sh
+          ghcr_login   # the job's own auth file, for every read and push below
+          auth="$(ghcr_auth)"
           # Neither half existed when the run started (the "Already published?" step fails a
-          # half-published tag); refuse if one appeared since, rather than pair two builds.
-          if skopeo inspect --raw "docker://$image" >/dev/null 2>&1 || oras manifest fetch "$disk" >/dev/null 2>&1; then
-            echo "::error::$TAG appeared on GHCR during this run; not publishing over it"; exit 1
-          fi
-          sudo podman push --digestfile "$RUNNER_TEMP/image.digest" "localhost/dciab-node:$K8S" "docker://$image"
+          # half-published tag); refuse if one appeared since, rather than pair two builds, and
+          # refuse when that can't be told.
+          for kind_ref in "image $image" "artifact $disk"; do
+            rc=0; ghcr_has "${kind_ref% *}" "${kind_ref#* }" || rc=$?
+            case $rc in
+              0) echo "::error::${kind_ref#* } appeared on GHCR during this run; not publishing over it"; exit 1 ;;
+              1) ;;
+              *) echo "::error::can't tell whether ${kind_ref#* } is published (above); not publishing"; exit 1 ;;
+            esac
+          done
+          sudo podman push --authfile "$auth" --digestfile "$RUNNER_TEMP/image.digest" "localhost/dciab-node:$K8S" "docker://$image"
           image_digest="$(cat "$RUNNER_TEMP/image.digest")"
           out=images/node-bootc/output/qcow2
           sha="$(cut -d' ' -f1 "$out/disk.qcow2.sha256sum")"
-          (cd "$out" && oras push --artifact-type application/vnd.dciab.node.disk \
+          (cd "$out" && oras push --registry-config "$auth" --artifact-type application/vnd.dciab.node.disk \
             --annotation "io.dciab.disk.sha256=$sha" \
             "$disk" disk.qcow2:application/x-qemu-disk disk.qcow2.sha256sum:text/plain) | tee "$RUNNER_TEMP/disk.out"
           disk_digest="$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/disk.out")"
@@ -121,5 +140,6 @@ jobs:
       - name: Clean up
         if: always()
         run: |
+          . hack/lab/ghcr.sh && ghcr_logout || true
           sudo rm -rf images/node-bootc/output images/node-bootc/build || true
           sudo podman image prune -f >/dev/null || true

@@ -73,8 +73,17 @@ jobs:
           image="ghcr.io/$owner/dciab-lab-runner:$TAG"
           disk="ghcr.io/$owner/dciab-lab-runner-disk:$TAG"
           oras=oras   # in the runner image (/usr/bin)
-          echo "$GH_TOKEN" | sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          echo "$GH_TOKEN" | "$oras" login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # A fresh login of this job's own for every read and push, never a saved one (#299);
+          # a read that fails for any reason but "no such tag" stops the publish (exit status 2
+          # from ghcr_has), so a published tag is never taken as absent and pushed over.
+          . hack/lab/ghcr.sh
+          ghcr_login
+          auth="$(ghcr_auth)"
+          published() {
+            local rc=0; ghcr_has "$1" "$2" || rc=$?
+            (( rc < 2 )) || { echo "::error::can't tell whether $2 is published (above); not publishing"; exit 1; }
+            return "$rc"
+          }
           # The Rocky bootc base (the SIG recipe), once per recipe commit and manifest. Hosted
           # runners can't build it, but they can pull it: pin the digest as
           # nodeImages.bootc.baseImage and every other build (and pull request job) uses it.
@@ -84,26 +93,26 @@ jobs:
           if ! sudo podman image exists "localhost/dciab-rocky-bootc-base:$manifest"; then
             # nodeImages.bootc.baseImage is pinned: this build pulled the base, it built none.
             base_note="base: pinned in bundle.lock, nothing to publish"
-          elif ! skopeo inspect --raw "docker://$base" >/dev/null 2>&1; then
-            sudo podman push --digestfile "$RUNNER_TEMP/base.digest" "localhost/dciab-rocky-bootc-base:$manifest" "docker://$base"
+          elif ! published image "$base"; then
+            sudo podman push --authfile "$auth" --digestfile "$RUNNER_TEMP/base.digest" "localhost/dciab-rocky-bootc-base:$manifest" "docker://$base"
             base_note="base: \`$base@$(cat "$RUNNER_TEMP/base.digest")\` (pin as nodeImages.bootc.baseImage)"
           fi
           echo "- $base_note" >> "$GITHUB_STEP_SUMMARY"
           # A tag is published once per artifact: bundle.lock pins its digests, so a published
           # tag is never overwritten. Each artifact is checked on its own, so a run that
           # stopped after the image still pushes the disk.
-          if skopeo inspect --raw "docker://$image" >/dev/null 2>&1; then
-            image_digest="$(skopeo inspect --format '{{.Digest}}' "docker://$image")"
+          if published image "$image"; then
+            image_digest="$(skopeo inspect --authfile "$auth" --format '{{.Digest}}' "docker://$image")"
             echo "image already published: $TAG"
           else
-            sudo podman push --digestfile "$RUNNER_TEMP/image.digest" "localhost/dciab-lab-runner:$(<VERSION)" "docker://$image"
+            sudo podman push --authfile "$auth" --digestfile "$RUNNER_TEMP/image.digest" "localhost/dciab-lab-runner:$(<VERSION)" "docker://$image"
             image_digest="$(cat "$RUNNER_TEMP/image.digest")"
           fi
-          if "$oras" manifest fetch "$disk" >/dev/null 2>&1; then
-            disk_digest="$("$oras" manifest fetch --descriptor "$disk" | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])')"
+          if published artifact "$disk"; then
+            disk_digest="$("$oras" manifest fetch --registry-config "$auth" --descriptor "$disk" | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])')"
             echo "disk already published: $TAG"
           else
-            (cd images/lab-runner/output/qcow2 && "$oras" push --artifact-type application/vnd.dciab.lab-runner.disk \
+            (cd images/lab-runner/output/qcow2 && "$oras" push --registry-config "$auth" --artifact-type application/vnd.dciab.lab-runner.disk \
               "$disk" disk.qcow2:application/x-qemu-disk disk.qcow2.sha256:text/plain) | tee "$RUNNER_TEMP/disk.out"
             disk_digest="$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/disk.out")"
           fi
@@ -114,3 +123,6 @@ jobs:
             echo "- pin both in bundle.lock (labRunner.image, labRunner.disk), and make the packages public so the lab can pull without a login"
             echo "- fetch: \`hack/lab/fetch-runner-disk.sh $TAG\`"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up
+        if: always()
+        run: . hack/lab/ghcr.sh && ghcr_logout || true

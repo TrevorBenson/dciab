@@ -575,3 +575,157 @@ def test_the_template_is_looked_up_on_the_lab_node_only(script):
     text = (ROOT / "hack" / "lab" / script).read_text()
     lookups = re.findall(r"pve_vmid_by_name [^)]*\)", text)
     assert lookups and all(call.endswith('"$PVE_NODE")') for call in lookups), lookups
+
+
+# #299: lab node image's "Already published?" read a published tag as half published. skopeo's
+# read failed (its output was thrown away) while oras read the disk; a saved login with an
+# expired GITHUB_TOKEN is the likely cause. The stubs answer as GHCR does through each tool.
+GHCR_STUBS = {
+    "skopeo": r'''#!/bin/bash
+echo "skopeo $*" >>"$CALLS"
+case "$1" in
+  login) cat >/dev/null; for a; do [[ "$prev" == --authfile ]] && echo '{"auths":{"ghcr.io":{"auth":"x"}}}' >"$a"; prev="$a"; done; exit 0;;
+  inspect) case "${SKOPEO:-ok}" in
+      ok) echo '{}';;
+      absent) echo "time=x level=fatal msg=\"Error parsing image name ${@: -1}: reading manifest in ghcr.io/o/dciab-node: manifest unknown\"" >&2; exit 1;;
+      stale) echo "level=fatal msg=\"Error parsing image name ${@: -1}: unable to retrieve auth token: invalid username/password: unauthorized: authentication required\"" >&2; exit 1;;
+    esac;;
+esac
+''',
+    "oras": r'''#!/bin/bash
+echo "oras $*" >>"$CALLS"
+case "${ORAS:-ok}" in
+  ok) echo '{}';;
+  absent) echo "Error: ${@: -1}: not found" >&2; exit 1;;
+  stale) echo "Error: failed to fetch ${@: -1}: GET \"https://ghcr.io/token\": response status code 403: denied: denied" >&2; exit 1;;
+esac
+''',
+    "sudo": '#!/bin/bash\necho "sudo $*" >>"$CALLS"\n',
+}
+
+
+def _ghcr_env(tmp_path, **env):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in GHCR_STUBS.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    (tmp_path / "calls").touch()
+    (tmp_path / "out").touch()
+    (tmp_path / "summary").touch()
+    return {"PATH": f"{bin_dir}:/usr/bin:/bin", "CALLS": str(tmp_path / "calls"), "RUNNER_TEMP": str(tmp_path),
+            "GH_TOKEN": "tok", "GITHUB_ACTOR": "ci", "GITHUB_REPOSITORY_OWNER": "Owner",
+            "GITHUB_OUTPUT": str(tmp_path / "out"), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), **env}
+
+
+def _step(workflow, job, name):
+    return next(s for s in load(workflow)["jobs"][job]["steps"] if s.get("name") == name)
+
+
+@pytest.mark.parametrize("skopeo,oras,rc,expect", [
+    ("ok", "ok", 0, "skip=true"),
+    ("absent", "absent", 0, "skip=false"),
+    ("absent", "ok", 1, "is half published (image: false, disk: true)"),
+    ("stale", "ok", 1, "can't tell whether ghcr.io/owner/dciab-node:T is published"),   # #299's run
+    ("ok", "stale", 1, "can't tell whether ghcr.io/owner/dciab-node-disk:T-proxmox is published"),
+])
+def test_node_image_already_published_tells_absent_from_cant_read(tmp_path, skopeo, oras, rc, expect):
+    run = _step("lab-node-image.yml", "image", "Already published?")["run"]
+    env = _ghcr_env(tmp_path, TAG="T", SKOPEO=skopeo, ORAS=oras)
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT, env=env)
+    out = r.stdout + r.stderr + (tmp_path / "out").read_text()
+    assert r.returncode == rc and expect in out, out
+    if skopeo == "stale":
+        assert "unauthorized: authentication required" in r.stderr and "half published" not in out
+    calls = (tmp_path / "calls").read_text()
+    auth = str(tmp_path / "ghcr-auth.json")
+    # The job's own fresh login, read by both tools: never a saved one.
+    assert f"skopeo login --authfile {auth} -u ci --password-stdin ghcr.io" in calls
+    assert f"skopeo inspect --raw --authfile {auth} docker://ghcr.io/owner/dciab-node:T" in calls
+    if skopeo != "stale":
+        assert f"oras manifest fetch --registry-config {auth} ghcr.io/owner/dciab-node-disk:T-proxmox" in calls
+    assert "tok" not in calls                                  # the token goes on stdin
+
+
+def test_ghcr_has_never_takes_a_failed_read_or_a_tag_for_absent(tmp_path):
+    lib = (ROOT / "hack/lab/ghcr.sh").read_text()
+
+    def has(kind, ref, **env):
+        r = subprocess.run(["bash", "-c", lib + f'ghcr_login\nghcr_has {kind} "{ref}"'], capture_output=True, text=True,
+                           cwd=ROOT, env=_ghcr_env(tmp_path, **env))
+        return r.returncode, r.stderr
+
+    assert has("image", "ghcr.io/o/i:t")[0] == 0
+    assert has("image", "ghcr.io/o/i:t", SKOPEO="absent")[0] == 1
+    assert has("artifact", "ghcr.io/o/d:t", ORAS="absent")[0] == 1
+    rc, err = has("image", "ghcr.io/o/i:t", SKOPEO="stale")
+    assert rc == 2 and "can't tell whether ghcr.io/o/i:t is on GHCR" in err and "unauthorized" in err
+    assert has("artifact", "ghcr.io/o/d:t", ORAS="stale")[0] == 2
+    # A tag that holds a word of an "absent" message still needs the registry to say it.
+    assert has("image", "ghcr.io/o/i:v1-manifest-unknown-not-found", SKOPEO="stale")[0] == 2
+    # Without this job's login, no read happens at all.
+    (tmp_path / "ghcr-auth.json").unlink()
+    r = subprocess.run(["bash", "-c", lib + 'ghcr_has image ghcr.io/o/i:t'], capture_output=True, text=True,
+                       cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert r.returncode == 2 and "run ghcr_login first" in r.stderr
+
+
+def test_ghcr_login_is_private_to_the_job_and_cleanup_removes_it(tmp_path):
+    lib = (ROOT / "hack/lab/ghcr.sh").read_text()
+    auth = tmp_path / "ghcr-auth.json"
+    subprocess.run(["bash", "-c", lib + "ghcr_login"], check=True, cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert auth.stat().st_mode & 0o077 == 0
+    subprocess.run(["bash", "-c", lib + "ghcr_logout"], check=True, cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert not auth.exists() and "sudo -n podman logout ghcr.io" in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.parametrize("workflow", ["lab-node-image.yml", "lab-runner-image.yml"])
+def test_publish_workflows_use_the_jobs_own_login_and_clean_it_up(workflow):
+    job = load(workflow)["jobs"]["image"]
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    for saved_login in ("podman login", "oras login", '"$oras" login', ">/dev/null 2>&1; then"):
+        assert saved_login not in runs, saved_login
+    assert ". hack/lab/ghcr.sh" in runs and "ghcr_login" in runs
+    for line in runs.splitlines():
+        if "podman push" in line:
+            assert '--authfile "$auth"' in line, line
+        if "oras" in line and ("push" in line or "manifest fetch" in line):
+            assert '--registry-config "$auth"' in line, line
+        if line.strip().startswith("skopeo inspect") or "$(skopeo inspect" in line:
+            assert '--authfile "$auth"' in line, line
+    cleanup = job["steps"][-1]
+    assert cleanup["name"] == "Clean up" and cleanup["if"] == "always()" and "ghcr_logout" in cleanup["run"]
+    # Every step that reads or writes GHCR has this job's token.
+    for step in job["steps"]:
+        if "ghcr_login" in step.get("run", ""):
+            assert step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}", step["name"]
+
+
+def test_ghcr_sh_is_shellchecked_by_ci():
+    assert "hack/lab/ghcr.sh" in (WF / "ci.yml").read_text().split("run: shellcheck", 1)[1].splitlines()[0]
+
+
+@pytest.mark.parametrize("skopeo,oras,expect,pushed", [
+    ("ok", "absent", "appeared on GHCR during this run", False),
+    ("absent", "ok", "appeared on GHCR during this run", False),
+    ("stale", "absent", "can't tell whether ghcr.io/owner/dciab-node:T is published", False),
+    ("absent", "stale", "can't tell whether ghcr.io/owner/dciab-node-disk:T-proxmox is published", False),
+    ("absent", "absent", "", True),
+])
+def test_node_image_publish_rechecks_with_the_same_rules(tmp_path, skopeo, oras, expect, pushed):
+    run = _step("lab-node-image.yml", "image", "Publish (main only; each tag once)")["run"]
+    env = _ghcr_env(tmp_path, TAG="T", K8S="v1", SKOPEO=skopeo, ORAS=oras)
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT, env=env)
+    calls = (tmp_path / "calls").read_text()
+    assert expect in r.stdout + r.stderr, r.stdout + r.stderr
+    assert ("sudo podman push --authfile" in calls) is pushed, calls
+
+
+def test_runner_image_publish_stops_when_it_cannot_tell_rather_than_pushing(tmp_path):
+    # #299's pattern in lab-runner-image.yml: a failed read meant "not published", then a push.
+    run = _step("lab-runner-image.yml", "image", "Publish (main only; each tag once)")["run"]
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT,
+                       env=_ghcr_env(tmp_path, TAG="T", SKOPEO="stale"))
+    calls = (tmp_path / "calls").read_text()
+    assert r.returncode == 1 and "can't tell whether ghcr.io/owner/dciab-rocky-bootc-base:" in r.stdout + r.stderr
+    assert "podman push" not in calls
