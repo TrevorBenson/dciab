@@ -33,7 +33,7 @@ PROVIDERS = ("authentik", "external")
 DEFAULT_PROVIDER = "authentik"
 TIERS = ("mgmt", "infra", "workload")
 # Every consumer DCiaB can wire to the identity provider (ADR 0008, decision 9). The
-# hypervisors usually belong to the site, so they are opt-in (resolved question 6).
+# hypervisors usually belong to the site, so they are opt-in (ADR 0008, decision 3).
 CONSUMERS = ("kubernetes", "argocd", "forgejo", "grafana", "netbox", "openbao", "awx", "terrakube",
              "opensearch", "openvox", "proxmox", "vcenter")
 OPT_IN = ("proxmox", "vcenter")
