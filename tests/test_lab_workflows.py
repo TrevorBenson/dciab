@@ -720,7 +720,7 @@ def test_roots_saved_login_is_forgotten_before_root_pulls_anything(workflow, tmp
 
 
 def test_ghcr_sh_is_shellchecked_by_ci():
-    assert "hack/lab/ghcr.sh" in (WF / "ci.yml").read_text().split("run: shellcheck", 1)[1].splitlines()[0]
+    assert "hack/lab/ghcr.sh" in shellchecked()          # hack/lint.sh, CI's one shellcheck entry point
 
 
 @pytest.mark.parametrize("skopeo,oras,expect,pushed", [
