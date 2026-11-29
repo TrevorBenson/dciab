@@ -46,7 +46,7 @@ Mechanics: [the ClusterClasses](../../charts/capi-clusterclasses/README.md#what-
 
 ### 3. One topology label, set from the start
 
-Every node carries `topology.kubernetes.io/zone=<failure domain name>`, and nothing in DCiaB uses another key. The label must be there before anything schedules, because Longhorn and the scheduler place replicas from it.
+Nodes carry `topology.kubernetes.io/zone=<failure domain name>`, set as the table shows, and nothing in DCiaB uses another key. The label must be there before anything schedules, because Longhorn and the scheduler place replicas from it.
 
 | Platform | Control plane nodes | Worker nodes |
 | --- | --- | --- |

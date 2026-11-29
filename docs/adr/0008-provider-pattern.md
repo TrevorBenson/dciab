@@ -156,7 +156,7 @@ Each consumer wires to identity, secrets through ESO, a TLS issuer, a storage cl
 The schema enforces one `provider` per block with only its sub-block. `validate` adds what the schema can't:
 
 - **Tier order** (decision 2), including ADR 0009's backup targets. DCiaB's Authentik never serves MGMT's or INFRA's API.
-- **No double replication.** Longhorn with several replicas on replicated storage is a warning offline, since `validate` can't know the storage type. With `--live` it reads the type (Proxmox `rbd` or `cephfs`, vSphere `vsan`) and errors.
+- **No double replication.** Longhorn with several replicas on replicated storage is a warning, since `validate` can't know the storage type offline.
 - **Platform fit.** `vsphere-csi` and `proxmox-csi` only on their own platform, and Longhorn on a data disk.
 - **Block storage fields.** `block.provider` for INFRA, with an error that names the usual choice, and each provider's fields.
 - **The four classes** on every cluster with block storage.
@@ -167,7 +167,7 @@ The schema enforces one `provider` per block with only its sub-block. `validate`
 For services not built yet:
 
 - **Tier order.** An error when an override gives MGMT `seaweedfs`, or `netbox` with `mode: platform`.
-- **Block storage.** `vendor-csi` names a driver pinned in `bundle.lock`. Each cluster has exactly one default StorageClass.
+- **Block storage.** `vendor-csi` names a driver pinned in `bundle.lock`. Each cluster has exactly one default StorageClass. With `--live`, Longhorn with several replicas on replicated storage (Proxmox `rbd` or `cephfs`, vSphere `vsan`) is an error.
 - **Object storage.** COSI only with `seaweedfs` or `rook-ceph`, and a bucket per consumer with `external`.
 - **DNS.** With `external.mode: delegated`, `network.domain` is the delegated zone or inside it, and `--live` checks that the parent zone's NS records point at DCiaB's DNS. With `records`, the zone is `network.domain` or a parent of it; `rfc2136` needs a TSIG key, and `webhook` a provider pinned in `bundle.lock`.
 - **IPAM.** A site NetBox's URL, token and CA, with the config's ranges still required.

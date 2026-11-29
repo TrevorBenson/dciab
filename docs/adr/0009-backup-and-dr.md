@@ -30,7 +30,7 @@ The rule: every item in the critical set has a copy that isn't on DCiaB's own ha
 | Workload clusters | The object provider, or the site target | Recommended; the tenant decides |
 | Recovery bundle (decision 10) | The site target | Required, plus an offline copy the site keeps |
 
-**The critical set** is what a rebuild can't recreate from the archive, the config and Git: etcd snapshots of MGMT and INFRA, CAPI exports, OpenBao snapshots, CloudNativePG base backups and WAL, Forgejo repositories, Terrakube state, and the recovery bundle. Everything else (logs, metrics, workload data) is backed up on site, and off site where the site asks.
+**The critical set** is what a rebuild can't recreate from the archive, the config and Git: etcd snapshots of MGMT and INFRA, CAPI exports, OpenBao snapshots, CloudNativePG base backups and WAL, Forgejo repositories, Terrakube state, and the recovery bundle. Everything else that is backed up stays on site, and goes off site where the site asks (decision 7 says what that covers).
 
 ### 2. etcd snapshots on every cluster
 
