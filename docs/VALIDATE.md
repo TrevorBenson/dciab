@@ -41,6 +41,20 @@ Exit codes: `0` valid (warnings allowed), `1` not valid, `2` could not run. `--o
 - **Secrets**: referenced files exist, aren't empty, and aren't readable by others; referenced environment variables are set.
 - **A bare site's Proxmox VE API** ([below](#before-the-hypervisors-are-installed)): `tlsFingerprint` is required unless `platform.proxmox.url` names a host `spec.hypervisors` installs; the CAPMOX token may be pending. `platform.proxmox.templateImport` (the token `dciab templates` uses) isn't CAPMOX's token.
 - **Day 0** (`spec.hypervisors`, `spec.time`): the hypervisor type matches the platform, host addresses fit the address plan, MACs and BMCs are unique across all servers, Proxmox hosts are in `platform.proxmox.nodes`, and the ESXi ISO matches `bundle.lock`. With `time.servedBy: dciab`, `time.servers` (when given) is exactly the DNS service IPs, and a site that serves its own clock gets a warning (one time source); with `servedBy: site`, `time.servers` are the site's and none is a DNS service IP.
+- **Providers** (`spec.storage`, `spec.identity`): [below](#providers).
+
+## Providers
+
+Each core service names a `provider`, DCiaB's own or the site's ([ADR 0008](adr/0008-provider-pattern.md)). The schema requires the chosen provider's settings block and forbids the others. Identity's checks are in [IDENTITY.md](IDENTITY.md#what-dciab-validate-checks). For block storage (`spec.storage.block`, [CONFIG.md](CONFIG.md#blockstorage)):
+
+- **A provider for INFRA.** `block.provider` is required and has no default; when it's missing, the error names the platform's usual choice (`vsphere-csi` on vSphere, `proxmox-csi` on Proxmox, `longhorn` on bare metal). The old form, `spec.storage.longhorn`, is a warning that prints the new form.
+- **Each tier's settings.** Each tier that gets block storage (INFRA; MGMT and workload clusters only through `overrides.mgmt` and `overrides.workload`) needs the settings block of its provider, and an override can't carry another provider's settings. Without `overrides.mgmt`, a note says MGMT keeps no volumes.
+- **Providers not installed yet.** `ceph-csi` and `vendor-csi` are accepted so the config can be written: an error for MGMT, a warning for the other tiers.
+- **Platform fit.** `vsphere-csi` only on `vsphere`-class clusters, `proxmox-csi` only on `proxmox`-class clusters. The Proxmox CSI plugin's token isn't CAPMOX's. With node-local storage (`proxmoxCSI.shared: false`) on a site with several failure domains, the cluster needs worker nodes ([addons/csi](../addons/csi/README.md#proxmox-csi-plugin)).
+- **Longhorn.** One replica is a warning (a volume is lost with its node), and so are more replicas than nodes holding Longhorn data. More than one replica on a vSphere datastore, or on Proxmox storage other than `local*`, is a warning: if that storage replicates, every write is replicated twice, so use the array's driver instead. Longhorn on Proxmox VMs is a warning, because it shares the root disk with etcd. On vSphere, the nodes Longhorn runs on need `dataDiskGiB`. MGMT's Longhorn backs up only to the site target.
+- **Data disks.** `dataDiskGiB` is only for Longhorn: on Proxmox it is an error (CAPMOX can't give a machine a second disk yet), on a tier with another provider or none it is a warning, and it must differ from `diskGiB`, since the node finds the disk by its size.
+
+With `--live`, the Proxmox CSI plugin's token is checked: its privileges ([PROXMOX.md](PROXMOX.md#the-proxmox-csi-plugins-token)), its storage on every node, and that `proxmoxCSI.shared` matches the storage's `shared` flag.
 
 ## Before the hypervisors are installed
 
