@@ -21,7 +21,7 @@ Each core service is a block under `spec` with a `provider` key and one sub-bloc
 | Service | Built-in provider | Site-provided providers | Default |
 | --- | --- | --- | --- |
 | Identity (`spec.identity`) | `authentik` | `external` (OIDC, plus LDAP for hosts) | `authentik` |
-| Block storage (`spec.storage.block`) | `longhorn` | `vsphere-csi`, `proxmox-csi`, `ceph-csi`, `vendor-csi`, `existing` | none: required for INFRA; MGMT keeps no volumes unless `overrides.mgmt` asks (decision 4a); optional and not enforced for workload clusters (decision 4) |
+| Block storage (`spec.storage.block`) | `longhorn` | `vsphere-csi`, `proxmox-csi`, `ceph-csi`, `vendor-csi`, `existing` | none (decision 4) |
 | Object storage (`spec.storage.object`) | `seaweedfs` | `rook-ceph`, `external` | `seaweedfs` |
 | DNS (`spec.dns`) | `powerdns` | `external` | `powerdns` |
 | IPAM (`spec.ipam`) | `in-cluster` | `netbox` (DCiaB's or the site's) | `in-cluster` |
@@ -34,7 +34,7 @@ The built-in provider is the default, so a config that names none gets today's b
 
 ### 2. Tiers can override, but only downwards
 
-Each service block takes an `overrides` map keyed by tier (`mgmt`, `infra`, `workload`), merged over the block for that tier's clusters. Block storage's `mgmt` and `workload` overrides stand alone instead, because neither tier inherits INFRA's block storage (decisions 4 and 4a). Overrides for one workload cluster at a time come after r1; tier overrides cover the r1 cases.
+Each service block takes an `overrides` map keyed by tier (`mgmt`, `infra`, `workload`), merged over the block for that tier's clusters. Block storage's `mgmt` and `workload` overrides stand alone instead, because neither tier inherits INFRA's block storage (decisions 4 and 4a). Overrides for one workload cluster at a time come after `r1`; tier overrides cover the `r1` cases.
 
 The tiers are created in order: site → bootstrap → MGMT → INFRA → workload. **A tier may use providers that run on itself, on the site, or on an earlier tier. Its creation and its recovery may depend only on the site and earlier tiers.** So:
 
@@ -73,7 +73,7 @@ OIDC is the one protocol DCiaB services consume. LDAP is served only for hosts a
 | Proxmox VE | `Administrator` on `/` | `PVEVMAdmin` on DCiaB pools | `PVEAuditor` |
 | vCenter | Administrator | a DCiaB operator role | Read-only |
 
-**The hypervisors are opt-in** (`proxmox` or `vcenter` in `identity.consumers`), because they usually belong to the site; otherwise DCiaB documents the settings and leaves them alone. vCenter federates only to AD FS, Okta, Entra ID and PingFederate, not Authentik or generic OIDC: if the site's IdP is one of those, vCenter federates to it directly (documented, not configured by DCiaB); otherwise it uses an LDAP identity source. CAPV and the vSphere CSI driver keep their own service accounts. Proxmox VE has OpenID Connect realms; where its version can't sync groups from a claim, roles go to users.
+**The hypervisors are opt-in** (`proxmox` or `vcenter` in `identity.consumers`), because they usually belong to the site; otherwise DCiaB documents the settings and leaves them alone. vCenter federates only to AD FS, Okta, Entra ID and PingFederate, not Authentik or generic OIDC: if the site's IdP is one of those, vCenter federates to it directly (documented, not configured by DCiaB); otherwise it uses an LDAP identity source (Authentik's LDAP outpost, or `external.ldap`). CAPV and the vSphere CSI driver keep their own service accounts. Proxmox VE has OpenID Connect realms; where its version can't sync groups from a claim, roles go to users.
 
 ### 4. Block storage: use the site's array when there is one
 
@@ -96,7 +96,7 @@ OIDC is the one protocol DCiaB services consume. LDAP is served only for hosts a
 - **`vsphere-csi`**: pinned with the vSphere CPI that CAPV clusters need anyway; `vsphere`-class clusters only.
 - **`proxmox-csi`**: volumes as VM disks through the Proxmox API, on any Proxmox storage. It needs only a privilege-separated API token of its own (next to CAPMOX's in `lib/dciab_validate/proxmox_privs.py`): no Ceph key, no storage network. `proxmox`-class clusters only.
 - **`ceph-csi`**: RBD (and CephFS) against a site Ceph cluster when the site supplies a client key, for Ceph features the Proxmox API doesn't expose or Metal3 next to Ceph. DCiaB runs only the driver. Not the usual choice on Proxmox with Ceph: it needs a key from the hypervisors and works only with Ceph.
-- **`vendor-csi`**: a SAN or NAS through its vendor's driver. iSCSI has no standard API to create LUNs, so a generic iSCSI driver can't provision, snapshot or resize. r1 pins a small, tested set in `bundle.lock`; a signed site-built overlay archive for other drivers comes later, as it needs its own signing and verification.
+- **`vendor-csi`**: a SAN or NAS through its vendor's driver. iSCSI has no standard API to create LUNs, so a generic iSCSI driver can't provision, snapshot or resize. `r1` pins a small, tested set in `bundle.lock`; a signed site-built overlay archive for other drivers comes later, as it needs its own signing and verification.
 - **`existing`**: the cluster already has a CSI driver; DCiaB uses the named StorageClass and installs nothing.
 
 Each provider produces a **`replicated`** StorageClass, the cluster default, and **`replicated-retain`** (`reclaimPolicy: Retain`) for platform data, so deleting a PVC by mistake doesn't delete the data. Decision 5 adds `local` and `local-retain`. ADRs 0009 and 0010 use these four names.
@@ -117,7 +117,7 @@ Each provider produces a **`replicated`** StorageClass, the cluster default, and
 
 ### 5. A local class for services that replicate themselves
 
-CloudNativePG, OpenSearch, OpenBao (Raft) and SeaweedFS volume servers keep their own copies, so on a replicated class they double-replicate. Every cluster DCiaB gives block storage also has **`local-retain`** (`reclaimPolicy: Retain`) for such platform data and **`local`** (`Delete`) for scratch. One answer per provider in r1:
+CloudNativePG, OpenSearch, OpenBao (Raft) and SeaweedFS volume servers keep their own copies, so on a replicated class they double-replicate. Every cluster DCiaB gives block storage also has **`local-retain`** (`reclaimPolicy: Retain`) for such platform data and **`local`** (`Delete`) for scratch. One answer per provider in `r1`:
 
 | Block provider | `local` and `local-retain` |
 | --- | --- |
@@ -141,7 +141,7 @@ On an array, the array's copy is the one extra copy decision 4 allows, and that 
 
 **IPAM.** `in-cluster` (default, built): the config's ranges become CAPI in-cluster IPAM pools on MGMT. `netbox` (DCiaB's on INFRA, or the site's): NetBox is the source of truth, but CAPI still allocates from in-cluster pools on MGMT, written from NetBox's prefixes through the IaC path ([ADR 0006](0006-iac-path.md)) with allocations recorded back. A live NetBox CAPI IPAM provider would make MGMT depend on INFRA (decision 2), and is only an early alpha. Day 0 always uses the config's ranges, which must sit inside NetBox's prefixes once it takes over.
 
-**Secrets.** `openbao` (default) is ADR 0005. `external` is a site **Vault-API-compatible** store (Vault or OpenBao), and only that in r1, because ADR 0005 needs per-cluster Kubernetes and JWT auth mounts, the PKI engine for the cert-manager and SPIRE intermediates, and dynamic database credentials. The site gives the address, a CA bundle, a mount prefix DCiaB may own, and a token or auth role; bootstrap secrets move there (ADR 0005, decision 5); unseal and recovery stay the site's. Other ESO providers can be extra, read-only `SecretStore`s for tenants, not the platform store. A hybrid mode (any ESO provider for secrets, OpenBao kept for PKI and SPIRE) comes next.
+**Secrets.** `openbao` (default) is ADR 0005. `external` is a site **Vault-API-compatible** store (Vault or OpenBao), and only that in `r1`, because ADR 0005 needs per-cluster Kubernetes and JWT auth mounts, the PKI engine for the cert-manager and SPIRE intermediates, and dynamic database credentials. The site gives the address, a CA bundle, a mount prefix DCiaB may own, and a token or auth role; bootstrap secrets move there (ADR 0005, decision 5); unseal and recovery stay the site's. Other ESO providers can be extra, read-only `SecretStore`s for tenants, not the platform store. A hybrid mode (any ESO provider for secrets, OpenBao kept for PKI and SPIRE) comes next.
 
 ### 8. The config shape
 
@@ -153,7 +153,27 @@ Each consumer wires to identity, secrets through ESO, a TLS issuer, a storage cl
 
 ### 10. What `dciab validate` checks
 
-The schema enforces one `provider` per block with only its sub-block. `validate` adds what the schema can't: the tier order (decision 2, including backup targets per ADR 0009); no Longhorn with several replicas on replicated storage (a warning offline, since it can't know the storage type; with `--live`, an error once it reads the type: Proxmox `rbd` or `cephfs`, vSphere `vsan`); platform fit (`vsphere-csi` and `proxmox-csi` on their own platform, Longhorn on a data disk); `block.provider` for INFRA, naming the usual choice, and each provider's fields; the four classes on every cluster with block storage; COSI only with `seaweedfs` or `rook-ceph`, and a bucket per consumer with `external`; identity's clients, issuers and roles; DNS zones and TSIG keys; a site NetBox's URL, token and CA, with the config's ranges still required; an `https` Vault API for `secrets: external`; overrides keyed by tier only (a cluster name is an error in r1); and the existing rules for every secret reference. What is built: [VALIDATE.md](../VALIDATE.md#providers), [IDENTITY.md](../IDENTITY.md#what-dciab-validate-checks).
+The schema enforces one `provider` per block with only its sub-block. `validate` adds what the schema can't:
+
+- **Tier order** (decision 2), including ADR 0009's backup targets. DCiaB's Authentik never serves MGMT's or INFRA's API.
+- **No double replication.** Longhorn with several replicas on replicated storage is a warning offline, since `validate` can't know the storage type. With `--live` it reads the type (Proxmox `rbd` or `cephfs`, vSphere `vsan`) and errors.
+- **Platform fit.** `vsphere-csi` and `proxmox-csi` only on their own platform, and Longhorn on a data disk.
+- **Block storage fields.** `block.provider` for INFRA, with an error that names the usual choice, and each provider's fields.
+- **The four classes** on every cluster with block storage.
+- **Identity's** clients, issuers and roles.
+- **Overrides** keyed by tier only: a cluster name is an error in `r1`.
+- **Secret references** follow the existing rules.
+
+For services not built yet:
+
+- **Tier order.** An error when an override gives MGMT `seaweedfs`, or `netbox` with `mode: platform`.
+- **Block storage.** `vendor-csi` names a driver pinned in `bundle.lock`. Each cluster has exactly one default StorageClass.
+- **Object storage.** COSI only with `seaweedfs` or `rook-ceph`, and a bucket per consumer with `external`.
+- **DNS.** With `external.mode: delegated`, `network.domain` is the delegated zone or inside it, and `--live` checks that the parent zone's NS records point at DCiaB's DNS. With `records`, the zone is `network.domain` or a parent of it; `rfc2136` needs a TSIG key, and `webhook` a provider pinned in `bundle.lock`.
+- **IPAM.** A site NetBox's URL, token and CA, with the config's ranges still required.
+- **Secrets.** `secrets: external` is an `https` Vault API, with a CA bundle unless the platform CA covers its address. `--live` checks that `/v1/sys/health` answers.
+
+Built checks: [VALIDATE.md](../VALIDATE.md#providers), [IDENTITY.md](../IDENTITY.md#what-dciab-validate-checks).
 
 ## Alternatives considered
 
@@ -162,8 +182,8 @@ The schema enforces one `provider` per block with only its sub-block. `validate`
 - **One `providers:` map at the top of `spec`.** It separates each choice from its settings; the `spec.pki` shape is already understood.
 - **Authentik always, federating any site IdP.** The default, but some sites won't run a second IdP in front of their own, and Authentik would be a login dependency for nothing.
 - **Rook-Ceph as the one storage system.** Ceph's weight on every site, small ones included. It stays an option.
-- **OpenEBS in r1.** Mayastor needs reserved cores and huge pages (a node image and class change); Local PV LVM adds a provider where r1 already has a `local` answer (decision 5). Future work, Local PV LVM first.
-- **ceph-csi as the default on Proxmox with Ceph**, **a generic iSCSI driver**, **a site-built driver overlay in r1**: see decision 4.
+- **OpenEBS in `r1`.** Mayastor needs reserved cores and huge pages (a node image and class change); Local PV LVM adds a provider where `r1` already has a `local` answer (decision 5). Future work, Local PV LVM first.
+- **ceph-csi as the default on Proxmox with Ceph**, **a generic iSCSI driver**, **a site-built driver overlay in `r1`**: see decision 4.
 - **Garage or MinIO instead of SeaweedFS.** Garage (AGPLv3) has no erasure coding and no COSI driver. MinIO's community repository was archived on 2026-04-25 with no new binaries, and its COSI driver is deprecated; a site running MinIO uses it as `external`.
 - **A live NetBox CAPI IPAM provider.** Alpha, and MGMT would depend on INFRA (decision 7).
 

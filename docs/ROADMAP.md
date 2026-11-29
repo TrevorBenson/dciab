@@ -141,7 +141,7 @@ Runs in parallel once an ESXi lab is available; otherwise it moves to `r1beta`.
 
 - [x] *Built early:* backups, first part ([BACKUP.md](BACKUP.md), ADR 0009): `spec.backup` (site and off-site targets, tiers, schedules and retention) with `validate`'s tier rule; Longhorn recurring snapshots and backups on MGMT
 - [x] *Built early:* backups, MGMT: hourly etcd snapshots and daily CAPI exports (CronJobs), CAPI exports before and after the move, all age-encrypted to the recipients and a backup key; `dciab status` shows the last success of each; restore runbook. The backup image (`images/backup`) is built by CI, pinned once published
-- [ ] Backups, next: the off-site copier and removable exports; `validate --live` target checks; INFRA and workload clusters' backups; snapshots before control plane changes; restore drills in CI
+- [ ] Backups, next: the off-site copier and removable exports, with `dciab status`'s reminder when the last export is old; `validate --live` target checks; INFRA and workload clusters' backups, Forgejo's push mirror (`gitMirror`) and the recovery bundle; snapshots before control plane changes; restore drills in CI and before each release
 - [ ] Hypervisor root-password material moves from the bootstrap state folder into OpenBao (or the site's Vault)
 
 ### Upgrades and operations

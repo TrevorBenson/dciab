@@ -61,10 +61,11 @@ DCiaB uses OpenBao's documented snapshot CronJob (`openbao-snapshot-agent`, Kube
 - **Every hour**, kept 14 days on the site target and 90 days off site. OpenBao's barrier already encrypts a snapshot, so it isn't age-encrypted again; it is useless without the unseal or recovery keys ([ADR 0005](0005-secrets.md), decision 6).
 - **The target is the site target, not SeaweedFS.** Restoring OpenBao is the first step in recovering INFRA, before SeaweedFS can be trusted. This amends ADR 0005 ([below](#amendment-to-adr-0005-2026-11-23)).
 - **The target's credentials never live only in OpenBao.** They come from the config's `{file: ...}` or `{env: ...}` reference and DCiaB applies them as a Kubernetes Secret directly, not through External Secrets Operator (same amendment), with a copy in the recovery bundle. A restore therefore needs only the archive, the config, the recovery bundle and the key holders.
+- **A restore** is `bao operator raft snapshot restore -force` onto a new OpenBao, with `-force` because its keys differ. It is then unsealed with the original unseal keys, or the original auto-unseal key, which the site backs up under its own procedures.
 
 ### 4a. Sites that provide only NFS: an S3 shim on MGMT
 
-A site still provides S3 or NFS. Longhorn, the etcd snapshot job, the CAPI export and the copier can write to NFS; OpenBao's snapshot agent and CloudNativePG's Barman Cloud plugin need S3. So when the site target is NFS, DCiaB runs an **S3 shim on MGMT**: a single-instance SeaweedFS (already in the stack and pinned) with all its data and metadata on the site's NFS export, which OpenBao and CloudNativePG use as their site target. MGMT comes before INFRA, so ADR 0008's tier order holds and the primary copy stays off INFRA.
+A site still provides S3 or NFS. Longhorn, the etcd snapshot job, the CAPI export and the copier can write to NFS; OpenBao's snapshot agent and CloudNativePG's Barman Cloud plugin need S3. So when the site target is NFS, DCiaB runs an **S3 shim on MGMT**: a single-instance SeaweedFS (`weed server` with its filer, already in the stack and pinned) with all its data and metadata on the site's NFS export, which OpenBao and CloudNativePG use as their site target. MGMT comes before INFRA, so ADR 0008's tier order holds and the primary copy stays off INFRA.
 
 - Its credentials are applied like the site target's (decision 4) and kept in the recovery bundle.
 - Everything is on the export, so a new shim (on a rebuilt MGMT, or a bootstrap host) serves the same objects during a restore.
@@ -75,7 +76,10 @@ A site still provides S3 or NFS. Longhorn, the etcd snapshot job, the CAPI expor
 
 CloudNativePG deprecated its in-tree Barman Cloud support in 1.26 and removes it in 1.32, so DCiaB starts on the **Barman Cloud plugin**: one `ObjectStore` per database cluster on the tier's primary target, continuous WAL archiving, and a daily base backup. Retention is 14 days on the `ObjectStore`, which is also the point-in-time recovery window; 30 days off site.
 
-**Restores go to a new Cluster**, which archives to a new `serverName`, so a restore never overwrites the cluster it came from or its WAL. This covers every CloudNativePG database (Authentik, Forgejo, NetBox, Artifact Keeper, OpenVoxDB, Terrakube, AWX, SeaweedFS's filer). Postgres volumes get no volume backups: those are only crash-consistent, with no point-in-time recovery.
+- Each Cluster lists the plugin in its `plugins` with `isWALArchiver: true`, and its `ObjectStore` has its own `serverName`.
+- A `ScheduledBackup` with `method: plugin` takes the daily base backup.
+
+**Restores go to a new Cluster**, bootstrapped from the `ObjectStore` with a target time for point-in-time recovery. It archives to a new `serverName`, so a restore never overwrites the cluster it came from or its WAL. This covers every CloudNativePG database (Authentik, Forgejo, NetBox, Artifact Keeper, OpenVoxDB, Terrakube, AWX, SeaweedFS's filer). Postgres volumes get no volume backups: those are only crash-consistent, with no point-in-time recovery.
 
 ### 6. Block storage: Longhorn jobs, and retain classes for platform data
 
@@ -84,7 +88,7 @@ On Longhorn, backups come only from RecurringJobs, to the tier's primary target.
 - `replicated` (the default, `reclaimPolicy: Delete`): Longhorn's `default` group, snapshotted and backed up on MGMT and INFRA. On workload clusters a tenant opts a volume in.
 - `replicated-retain` (`Retain`), for platform services with no backup of their own (Forgejo repositories, AWX projects, the OpenVox CA and code): snapshots and backups.
 - `local-retain` (one replica, `strict-local`, `Retain`), for platform data that keeps its own copies and backs itself up (CloudNativePG, OpenBao, OpenSearch, SeaweedFS volume servers): snapshots only, so nothing is backed up twice. Where there is no local class these services use `replicated-retain` with the same snapshot-only jobs.
-- `local` (one replica, `Delete`), for scratch data: a group with no jobs.
+- `local` (one replica, `Delete`), for scratch data: the `scratch` group, with no jobs.
 
 Groups and schedules are in [BACKUP.md](../BACKUP.md#longhorn). Retain classes, and **Argo CD never pruning platform PVCs**, mean no platform data is lost with its PVC or its application.
 
@@ -92,14 +96,12 @@ The other block providers (vSphere CSI, the Proxmox CSI driver, ceph-csi, the ve
 
 ### 7. The other stateful services
 
-- **SeaweedFS** is a backup store, so its buckets aren't backed up as a whole: the critical ones are copied off site (decision 8), and its filer metadata is on CloudNativePG. Replication is `010` (another rack) with two or more failure domains, `001` (another server) otherwise; erasure coding (10+4) only for warm backup buckets and only with at least four volume servers, so losing one server costs at most four shards.
-- **OpenSearch**: daily snapshots to the object provider, 14 kept; audit and security indices also off site.
-- **Prometheus**: nothing; metrics rebuild. Long-term storage is a later decision.
-- **Forgejo**: its database, its repository volume on `replicated-retain`, and a weekly portable dump off site. With `gitMirror`, platform repositories are also push-mirrored to the site's Git service: a copy that needs no restore, and the first step if the site takes Git over.
+- **SeaweedFS** is a backup store, so its buckets aren't backed up as a whole: the critical ones are copied off site (decision 8), and its filer metadata is on CloudNativePG. Replication is `010` (another rack) with two or more failure domains, `001` (another server) otherwise; erasure coding (10+4) only for warm backup buckets and only with at least four volume servers, so losing one server costs at most four shards. Erasure coding converts full, quiet volumes, which are read-only after it.
+- **OpenSearch**: a snapshot repository on the object provider and a Snapshot Management policy: daily snapshots, 14 kept. Audit and security indices also go off site.
+- **Prometheus**: nothing; metrics rebuild. Local retention is sized for 15 days. Long-term storage is a later decision.
+- **Forgejo**: its database, and its repository and LFS volume on `replicated-retain` (decision 6). A weekly `forgejo dump` to the object provider is a portable copy: 4 kept, and copied off site. Restores are checked with `git fsck`. With `gitMirror`, platform repositories are also push-mirrored to the site's Git service on every push: a copy that needs no restore, and the first step if the site takes Git over.
 - **Terrakube**: its database, and its state bucket, versioned for 30 days ([ADR 0006](0006-iac-path.md)) and copied off site.
-- **Zot and Artifact Keeper**: only what the site pushed; everything DCiaB ships is in the archive.
-
-How each is set up is in [BACKUP.md](../BACKUP.md#how-the-planned-pieces-will-work).
+- **Zot and Artifact Keeper**: only what the site pushed; everything DCiaB ships is in the archive. Their storage is on the object provider, kept 30 days, and copied off site when the site asks.
 
 **The archive is the cold-start source for images.** After a full site loss, a bootstrap host serves the archive's images as `dciab seed` does on Day 0, so nothing needs INFRA's registry. The site keeps the archive of its current bundle version (the USB stick and one copy).
 
@@ -107,19 +109,27 @@ How each is set up is in [BACKUP.md](../BACKUP.md#how-the-planned-pieces-will-wo
 
 Producers write once, to their primary target. A **copier** CronJob per tier copies the critical prefixes to the off-site target every hour with **rclone** (pinned in `bundle.lock`), because one tool covers S3 and NFS.
 
-- It copies and never syncs deletions; its off-site credentials can write but not delete. Retention is enforced by the off-site store, with object lock or versioning where it has them, which an NFS target can't give. One store keeps one retention, so `offsite.retentionDays` must be at least the largest off-site number in this ADR (90 days, OpenBao's).
-- Its credentials, read credentials included, come from the config, are applied directly and are in the recovery bundle.
+- It copies (`rclone copy`, never `sync`), so deletions don't reach the off-site target. Its off-site credentials can write but not delete. Retention is enforced by the off-site store, with object lock or versioning where it has them, which an NFS target can't give. One store keeps one retention, so `offsite.retentionDays` must be at least the largest off-site number in this ADR (90 days, OpenBao's).
+- Its credentials come from the config, are applied directly and are in the recovery bundle. Its read credentials are for restores.
 - The off-site copy lags by up to an hour; for CloudNativePG that is the off-site recovery point.
 - `mode: site-replicated`: the site's S3 already replicates off site, and no copier runs.
-- `mode: removable`: a site with no second location carries an encrypted export away (`dciab backup export`, every 7 days by default), because carried-away media is still a copy off the site. `dciab status` warns when the last one is too old. The off-site recovery point is then the last export.
+- `mode: removable`: a site with no second location carries an encrypted export away (`dciab backup export`, every 7 days by default), because carried-away media is still a copy off the site. The off-site recovery point is then the last export.
+  - `dciab backup export <path>` writes the newest copy of the critical set and the recovery bundle to the disk, as one archive age-encrypted to the recipients and the backup key.
+  - The time of the last export is recorded on the site target, and `dciab status` warns when it is older than `everyDays`.
 
 ### 9. `spec.backup`: one place for targets, schedules and retention
 
 Every backup setting is under `spec.backup`, following ADR 0008's provider pattern: targets are named (`site`, `offsite`), each tier names the target it uses, and the object provider is referred to, not configured again. MGMT's tier is fixed to `site`. Defaults cover every schedule and retention, and any can be changed. The fields are in [CONFIG.md](../CONFIG.md#specbackup); settings for services not built yet (OpenBao, CloudNativePG, OpenSearch, the copier, `gitMirror`) join the schema with their code. A config without `spec.backup` falls back to its Longhorn `backupTarget`, with a warning ([the old form](../BACKUP.md#the-old-form)). What `validate` checks is in [BACKUP.md](../BACKUP.md#what-dciab-validate-checks).
 
+The services not built yet have planned defaults; they join `spec.backup.schedules` with their code. OpenBao's snapshot runs at 15 minutes past every hour, and the copier at 45 minutes past. CloudNativePG's base backup runs at 03:00 UTC, and OpenSearch's snapshot at 04:00 UTC. What each keeps is in decisions 4, 5 and 7.
+
 ### 10. The recovery bundle: bootstrap state, and who can open it
 
 The bootstrap host isn't a backup location: its state can be lost, and it is retired after `finalize`. Everything a rebuild needs that isn't in the archive, the config or Git goes into a **recovery bundle** on the site target, copied off site, with an offline copy the site keeps: the encrypted platform CA key, the sealed hypervisor root passwords and break-glass kubeconfigs, OpenBao's unseal or recovery shares (each still encrypted to its holder), the target credentials (the shim's too), the backup key's private half, the newest CAPI export's location, the bundle version, a sha256 manifest and a canary per recipient. It holds only encrypted files.
+
+- `dciab` writes it to the site target after `seed`, after `move` and at `finalize`, and whenever its contents change.
+- No plaintext leaves the bootstrap host.
+- The copier takes it off site, and the site keeps its offline copy with the archive.
 
 **The backup key** is an age key pair that DCiaB generates unless the config gives its public half, and which must not be one of the recipients. Everything this ADR age-encrypts goes to it and to every recipient. Its private half is sealed to the recipients and kept in the bundle, and at the platform step also in OpenBao's platform KV mount, readable only by the platform admins and the restore roles. So on-call staff restore with OpenBao's help, and recipients are needed only when OpenBao itself is lost. Replacing it means a new pair; the old private half is kept until the last backup encrypted to it expires.
 
@@ -132,7 +142,30 @@ The bootstrap host isn't a backup location: its state can be lost, and it is ret
 
 ### 11. Restores are drilled, not assumed
 
-A backup counts only once a restore from it has passed. Restores are drilled in CI (kind) on every pull request that touches backup code and nightly, as release-gate drills on the reference platforms for what needs real disks, hypervisors or quorum holders (including MGMT rebuilt from nothing, an NFS-only site, and a full cold start in the `r1` gate), and at the site by a weekly restore canary and people's quarterly and yearly drills. The list is in [BACKUP.md](../BACKUP.md#restore-drills).
+A backup counts only once a restore from it has passed.
+
+**In CI (kind),** with SeaweedFS in the kind cluster as the S3 target:
+
+| Drill | Passes when | When |
+| --- | --- | --- |
+| etcd snapshot job | The snapshot decrypts with a test recipient identity and with the test backup key, restores with `etcdutl` into a standalone etcd, and a marker key reads back | Every pull request that touches backup code |
+| CAPI export and import | The e2e management cluster's objects export with `--to-directory`, import into a second kind cluster with `--from-directory`, and `hack/e2e/verify.py` passes there | Every pull request that touches backup code |
+| CloudNativePG | A base backup and WAL go to the `ObjectStore`, a new Cluster recovers to a target time, and the rows written before it are there and those after aren't | Nightly |
+| OpenBao | A raft snapshot from the snapshot agent restores into a new OpenBao, which unseals with the original keys and reads a known secret | Nightly |
+| Recovery bundle | The bundle's manifest checks out and each canary decrypts with its test identity | Every pull request that touches backup code |
+
+**As release-gate drills on the reference platforms** (vSphere and Proxmox), because they need real disks, hypervisors or quorum holders:
+
+| Drill | When |
+| --- | --- |
+| Longhorn: back up a volume, restore it to a new PVC, compare checksums | With the first Longhorn RecurringJobs, then before each release |
+| MGMT etcd restore on all members | Before each release; a person approves, as it stops MGMT |
+| MGMT rebuilt from the archive, the config, the recovery bundle and the newest CAPI export | Before each release, and in the `r1` gate |
+| OpenBao restore with a Shamir quorum | With the platform step, then before each release |
+| An NFS-only site target: OpenBao and CloudNativePG back up through the S3 shim, and restore from a new shim on the same export | Before each release |
+| Full-site cold start: every host powered off, then brought back in the documented order | The `r1` gate |
+
+**At a site,** an in-cluster restore canary restores the newest CloudNativePG backup and one Longhorn backup to a scratch namespace every week, checks them and deletes them. A failed canary is an alert. People drill an OpenBao restore every quarter and a cold start every year.
 
 Every backup job and the copier export the time of their last success. Alertmanager alerts when that is older than twice the schedule ([ADR 0007](0007-detection-to-response.md), decision 4), and `dciab status` shows the age of the newest backup of each kind.
 
