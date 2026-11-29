@@ -222,3 +222,53 @@ What ADR 0009 decides that DCiaB doesn't do yet:
 - INFRA's backups (etcd, its services), Forgejo's push mirror (`gitMirror`) and the recovery bundle.
 - Workload clusters' etcd snapshot jobs (the schema and `validate` are ready).
 - A snapshot before every control plane change (an upgrade, a class revision change), and the restore drills in CI and at release.
+
+### How the planned pieces will work
+
+ADR 0009 decides these; this is how they are to be set up.
+
+- **OpenBao.** OpenBao's snapshot CronJob (`openbao-snapshot-agent`, from its Helm chart), with the Kubernetes auth method and a role whose policy only reads `sys/storage/raft/snapshot`, uploads a snapshot to the site target every hour (through the S3 shim on an NFS site). A restore is `bao operator raft snapshot restore -force` onto a new OpenBao (`-force` because its keys differ), then an unseal with the original unseal keys, or the original auto-unseal key, which the site backs up under its own procedures.
+- **CloudNativePG.** Each database cluster lists the Barman Cloud plugin in its `plugins` with `isWALArchiver: true`, against its own `ObjectStore` (its own `serverName`), which holds the retention policy. A `ScheduledBackup` with `method: plugin` takes the daily base backup. A restore bootstraps a new Cluster from the `ObjectStore`, with a target time for point-in-time recovery, and archives to a new `serverName`.
+- **The S3 shim.** One `weed server` with its filer on MGMT, its data and metadata on the site's NFS export.
+- **OpenSearch.** A snapshot repository on the object provider and a Snapshot Management policy.
+- **Forgejo.** The repository and LFS volume is backed up every day (14 kept). A weekly `forgejo dump` goes to the object provider (4 kept, and off site). Restores are checked with `git fsck`. With `gitMirror`, platform repositories are push-mirrored on every push.
+- **SeaweedFS.** Erasure coding converts full, quiet volumes, which are read-only after it.
+- **The copier.** Every hour, `rclone copy` (never `sync`) of the critical prefixes from each tier's primary target to the off-site target, with credentials that can write but not delete. Its read credentials are for restores.
+- **Removable exports.** `dciab backup export <path>` writes the newest copy of the critical set and the recovery bundle to a disk the site carries away, as one archive age-encrypted to the recipients and the backup key. The time of the last export is recorded on the site target, and `dciab status` warns when it is older than `everyDays`.
+- **The recovery bundle.** `dciab` writes it to the site target after `seed`, after `move` and at `finalize`, and whenever its contents change. It holds only encrypted files: no plaintext leaves the bootstrap host. The copier takes it off site, and the site keeps an offline copy with the archive.
+
+Their default schedules, which join `spec.backup.schedules` with their code:
+
+```yaml
+openbao:     {cron: "15 * * * *",  keep: {days: 14}}
+postgres:    {baseBackup: "0 3 * * *", retention: 14d}
+opensearch:  {cron: "0 4 * * *",   retain: 14}
+copier:      {cron: "45 * * * *"}
+```
+
+## Restore drills
+
+A backup counts only once a restore from it has passed (ADR 0009, decision 11). None of these drills is built yet.
+
+**In CI (kind),** with SeaweedFS in the kind cluster as the S3 target:
+
+| Drill | Passes when | When |
+| --- | --- | --- |
+| etcd snapshot job | The snapshot decrypts with a test recipient identity and with the test backup key, restores with `etcdutl` into a standalone etcd, and a marker key reads back | Every pull request that touches backup code |
+| CAPI export and import | The e2e management cluster's objects export with `--to-directory`, import into a second kind cluster with `--from-directory`, and `hack/e2e/verify.py` passes there | Every pull request that touches backup code |
+| CloudNativePG | A base backup and WAL go to the `ObjectStore`, a new Cluster recovers to a target time, and the rows written before it are there and those after aren't | Nightly |
+| OpenBao | A raft snapshot from the snapshot agent restores into a new OpenBao, which unseals with the original keys and reads a known secret | Nightly |
+| Recovery bundle | The bundle's manifest checks out and each canary decrypts with its test identity | Every pull request that touches backup code |
+
+**On the reference platforms** (vSphere and Proxmox), as release-gate drills, because they need real disks, hypervisors or quorum holders:
+
+| Drill | When |
+| --- | --- |
+| Longhorn: back up a volume, restore it to a new PVC, compare checksums | With the first Longhorn RecurringJobs, then before each release |
+| MGMT etcd restore on all members | Before each release; a person approves, as it stops MGMT |
+| MGMT rebuilt from the archive, the config, the recovery bundle and the newest CAPI export | Before each release, and in the `r1` gate |
+| OpenBao restore with a Shamir quorum | With the platform step, then before each release |
+| An NFS-only site target: OpenBao and CloudNativePG back up through the S3 shim, and restore from a new shim on the same export | Before each release |
+| Full-site cold start: every host powered off, then brought back in the documented order | The `r1` gate |
+
+**At a site,** an in-cluster restore canary restores the newest CloudNativePG backup and one Longhorn backup to a scratch namespace every week, checks them and deletes them; a failed canary is an alert. People drill an OpenBao restore every quarter and a cold start every year.
