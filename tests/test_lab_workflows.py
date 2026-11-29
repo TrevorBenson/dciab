@@ -835,3 +835,23 @@ def test_the_site_config_builder_refuses_what_its_run_cant_use(tmp_path):
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
                        env={"PATH": "/usr/bin:/bin", **SITE_ENV})
     assert r.returncode != 0 and "no route to the lab gateway" in r.stderr and not r.stdout
+
+
+# cluster.sh builds lab01's values by hand, so they drifted from the chart's schema when it
+# began requiring podSecurity and nodes.mirroredRegistries (#320, lab run 46201870636). The
+# values must pass the schema the same way dciab cluster-values output does, on a hosted runner.
+def test_lab_cluster_values_pass_the_chart_schema(tmp_path):
+    import json
+    import jsonschema
+    ca = tmp_path / "ca.crt"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nMIIBdummy\n-----END CERTIFICATE-----\n")
+    out = _bash(f'ROOT="{ROOT}"\n' + _functions_in("cluster.sh", "lab_values")
+                + f'lab_values 9000 "ssh-ed25519 AAAAtest lab" "{ca}"\n')
+    values = yaml.safe_load(out)
+    chart = ROOT / "charts" / "capi-cluster"
+    defaults = yaml.safe_load((chart / "values.yaml").read_text()) or {}
+    jsonschema.validate({**defaults, **values}, json.loads((chart / "values.schema.json").read_text()))
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    assert values["kubernetesVersion"] == lock["kubernetes"]["version"]
+    assert values["nodes"]["mirroredRegistries"] == lock["mirroredRegistries"]
+    assert values["proxmox"]["templateID"] == 9000

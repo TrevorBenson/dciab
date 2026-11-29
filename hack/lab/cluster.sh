@@ -34,6 +34,34 @@ kind_up() {
   DCIAB_E2E_MANAGEMENT_ONLY=1 "$ROOT/hack/e2e/run.sh"
 }
 
+# lab_values TEMPLATE_VMID SSH_PUBLIC_KEY CA_FILE: prints lab01's capi-cluster values. What
+# dciab cluster-values derives (the Kubernetes version, mirrored registries, Pod Security
+# exemptions) comes from the same place it does (bundle.lock, lib/dciab_cluster), so the lab
+# values meet the chart's schema as it changes (#320).
+lab_values() {
+  TPL="${1:?template VMID}" PUB="${2:?ssh public key}" CA="${3:?CA file}" PYTHONPATH="$ROOT/lib" python3 - <<'PY'
+import os, yaml
+from dciab_cluster.values import POD_SECURITY_EXEMPT, load_lock
+lock = load_lock()
+n = yaml.safe_load(open(os.environ.get("LAB_NETWORK", "handoff/lab/network.yaml")))
+c, net, px = n["clusters"]["lab01"], n["network"], n["proxmox"]
+machine = {"cpu": 2, "memoryGiB": 4, "diskGiB": 25}
+print(yaml.safe_dump({
+    "name": "lab01", "class": "proxmox", "kubernetesVersion": lock["kubernetes"]["version"],
+    "apiVIP": c["apiVIP"], "podCIDR": c["podCIDR"], "serviceCIDR": c["serviceCIDR"],
+    "nodes": {"registryMirror": "mirror.invalid", "mirroredRegistries": list(lock["mirroredRegistries"]),
+              "trustBundle": open(os.environ["CA"]).read(),
+              "ntpServers": net["ntp"], "sshAuthorizedKeys": [os.environ["PUB"]], "dnsServers": net["dns"]},
+    "podSecurity": {"exemptNamespaces": list(POD_SECURITY_EXEMPT)},
+    "network": {"nodeIPRange": c["nodeIPRange"], "prefix": net["prefix"], "gateway": net["gateway"]},
+    "controlPlane": {"replicas": 3, "machine": machine},
+    "workerPools": [{"name": "general", "replicas": 1, "machine": machine}],
+    "proxmox": {"allowedNodes": [px["node"]], "templateNode": px["node"], "templateID": int(os.environ["TPL"]),
+                "storage": px["storage"], "bridge": px["bridge"]},
+}, sort_keys=False))
+PY
+}
+
 values() {
   local tpl_name="${1:?template name}" tpl pub
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
@@ -43,23 +71,7 @@ values() {
   pub="$(cat "$LAB_DIR/node-key.pub")"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=DCiaB lab CA" \
     -keyout "$LAB_DIR/ca.key" -out "$LAB_DIR/ca.crt" 2>/dev/null
-  TPL="$tpl" PUB="$pub" CA="$LAB_DIR/ca.crt" python3 - <<'PY' > "$LAB_DIR/$NAME-values.yaml"
-import os, yaml
-n = yaml.safe_load(open(os.environ.get("LAB_NETWORK", "handoff/lab/network.yaml")))
-c, net, px = n["clusters"]["lab01"], n["network"], n["proxmox"]
-machine = {"cpu": 2, "memoryGiB": 4, "diskGiB": 25}
-print(yaml.safe_dump({
-    "name": "lab01", "class": "proxmox", "kubernetesVersion": "v1.36.6",
-    "apiVIP": c["apiVIP"], "podCIDR": c["podCIDR"], "serviceCIDR": c["serviceCIDR"],
-    "nodes": {"registryMirror": "mirror.invalid", "trustBundle": open(os.environ["CA"]).read(),
-              "ntpServers": net["ntp"], "sshAuthorizedKeys": [os.environ["PUB"]], "dnsServers": net["dns"]},
-    "network": {"nodeIPRange": c["nodeIPRange"], "prefix": net["prefix"], "gateway": net["gateway"]},
-    "controlPlane": {"replicas": 3, "machine": machine},
-    "workerPools": [{"name": "general", "replicas": 1, "machine": machine}],
-    "proxmox": {"allowedNodes": [px["node"]], "templateNode": px["node"], "templateID": int(os.environ["TPL"]),
-                "storage": px["storage"], "bridge": px["bridge"]},
-}, sort_keys=False))
-PY
+  lab_values "$tpl" "$pub" "$LAB_DIR/ca.crt" > "$LAB_DIR/$NAME-values.yaml"
   helm lint "$ROOT/charts/capi-cluster" -f "$LAB_DIR/$NAME-values.yaml"
   kubectl create namespace "$NS"
   : "${CAPMOX_TOKEN_ID:?}" "${CAPMOX_TOKEN_SECRET:?}"
