@@ -569,6 +569,17 @@ pve_init() { [[ "${INIT_FAILS:-0}" == 0 ]] || lab_die "cannot read the TLS certi
         if not ok:
             assert "CAPI didn't delete lab01's VMs from pve" in r.stderr, (case, r.stderr)
 
+    # An ISO the sweep couldn't delete is named: once its VM is gone nothing ties it to lab01.
+    iso = fakes.replace('''"GET /nodes/pve/storage/local/content?content=iso") echo '[]';;''',
+                        '''"GET /nodes/pve/storage/local/content?content=iso") echo '[{"volid":"local:iso/user-data-9202.iso"},{"volid":"local:iso/user-data-77.iso"}]';;''')
+    assert iso != fakes
+    log = tmp_path / "iso"
+    log.touch()
+    r = _run_lab(iso.replace("down\n", "") + 'pve_wait_vms_gone() { :; }\nsweep\n',
+                 LOG=str(log), JANITOR_TOKEN_ID="j", JANITOR_TOKEN_SECRET="s")
+    assert r.returncode == 1 and "delete these by hand, their VMs are gone: local:iso/user-data-9202.iso" in r.stderr, r.stderr
+    assert "user-data-77" not in r.stderr
+
 
 # #322: build waited for every Machine before the cilium step, but nodes are NotReady without a
 # CNI and the health check replaces them after 5 minutes. Like dciab mgmt, build waits for the
@@ -579,6 +590,9 @@ def test_cluster_build_waits_for_the_control_plane_and_cilium_for_the_machines()
     cilium = _functions_in("cluster.sh", "cilium")
     steps = [cilium.index(s) for s in ("addons/cilium/install.sh", "addons/kubelet-csr-approver/install.sh", "all_running")]
     assert steps == sorted(steps)
+    assert "curl -fsk" in build      # a 503 from /readyz isn't ready
+    waits = _functions_in("cluster.sh", "all_running")
+    assert 'start="$(now)"' in waits and "T0" not in waits      # its own deadline
     mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
     assert "ControlPlaneInitialized" in mgmt and "kubelet-csr-approver/install.sh" in mgmt
 

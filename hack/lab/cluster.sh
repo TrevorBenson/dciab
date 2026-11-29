@@ -98,7 +98,7 @@ build() {
     grep -q '^TopologyReconciled=True' <<<"$conds" && have topology
     [[ "$(kubectl -n "$NS" get proxmoxmachines --no-headers 2>/dev/null | wc -l)" -ge 1 ]] && have proxmoxmachine
     grep -q '^ControlPlaneInitialized=True' <<<"$conds" && have control-plane-initialized
-    if [[ "$seen" == *"|control-plane-initialized|"* ]] && curl -sk -m 3 "https://$(vip):6443/readyz" >/dev/null 2>&1; then
+    if [[ "$seen" == *"|control-plane-initialized|"* ]] && curl -fsk -m 3 "https://$(vip):6443/readyz" >/dev/null 2>&1; then
       have api-vip; break
     fi
     sleep 15
@@ -108,9 +108,11 @@ build() {
 }
 
 # Waits until all 4 of lab01's Machines (3 control plane, 1 worker) are Running.
+# Its own deadline: the add-on installs before it have their own.
 all_running() {
-  local total running
-  while (( $(now) - T0 < MGMT_LIMIT )); do
+  local total running start
+  start="$(now)"
+  while (( $(now) - start < MGMT_LIMIT )); do
     total="$(kubectl -n "$NS" get machines --no-headers 2>/dev/null | wc -l)"
     running="$(kubectl -n "$NS" get machines --no-headers 2>/dev/null | grep -c Running || true)"
     if (( total >= 4 && running == total )); then note "milestone: all-running"; return 0; fi
@@ -190,16 +192,23 @@ sweep() {
   : "${JANITOR_TOKEN_ID:?the janitor token (lab-write)}" "${JANITOR_TOKEN_SECRET:?the janitor token (lab-write)}"
   local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  local ids id Q="/nodes/$PVE_NODE/qemu"
+  local ids id isos left Q="/nodes/$PVE_NODE/qemu"
   ids="$(pve_vms_named "$NAME-" "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE"
   for id in $ids; do
     echo "sweep: destroying VM $id ($NAME-*) on $PVE_NODE"
     # A stopped VM refuses stop: that's fine, the delete below is what has to work.
     ( pve_wait "$(pve POST "$Q/$id/status/stop" | tr -d '"')" 120 ) >/dev/null 2>&1 || true
     pve_wait "$(pve DELETE "$Q/$id?purge=1&destroy-unreferenced-disks=1" | tr -d '"')" 300
+    # CAPMOX may have deleted it already: the check below is what decides.
     pve DELETE "/nodes/$PVE_NODE/storage/local/content/local:iso/user-data-$id.iso" >/dev/null 2>&1 || true
   done
   pve_wait_vms_gone "$NAME-" "$PVE_NODE" 60
+  [[ -n "$ids" ]] || return 0
+  # Once the VM is gone nothing ties its ISO to lab01 any more, so a failed delete is reported now.
+  isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")" || lab_die "can't list the ISOs on $PVE_NODE's local storage"
+  left="$(jq -r --arg ids "$ids" '($ids | split("\n") | map("local:iso/user-data-" + . + ".iso")) as $want
+    | .[] | .volid | select(. as $v | $want | index($v))' <<<"$isos")"
+  [[ -z "$left" ]] || lab_die "sweep: delete these by hand, their VMs are gone: $(tr '\n' ' ' <<<"$left")"
 }
 
 # Deletes the Cluster (the chart keeps it on uninstall, so uninstalling alone leaves the VMs),
