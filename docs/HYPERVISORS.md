@@ -157,5 +157,5 @@ The installer ISO and the answer files travel over plain HTTP from the bootstrap
 
 ## Not done yet
 
-- **Joining a Proxmox VE cluster** and shared storage across hosts.
+- **Joining a Proxmox VE cluster** and shared storage across hosts. Until then the installed hosts are one failure domain: CAPMOX uses only the template's host (`platform.proxmox.nodes: [<template node>]`), because a clone on its local storage can't go to another host. Every MGMT, INFRA and workload VM runs there, losing it stops the platform, and restore is from backups. The config says so with `failureDomains.notHighlyAvailable` ([ADR 0010](adr/0010-failure-domains.md), decision 7).
 - **ESXi.**

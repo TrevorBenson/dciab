@@ -21,7 +21,7 @@ Steps that change the host run as root. `services`, `hypervisors`, `templates`, 
 
 ### `dciab status <config> [--state DIR] [--output text|json]`
 
-Where the bootstrap stands, read-only: the Day 0 pod, the platform CA and registry certificate, the seed registry, the bootstrap cluster, and where MGMT's Cluster lives. Run it as root: the state folder is root-only, and without root it can't read it. Exit code `0` when every check that applies is ok, `1` otherwise.
+Where the bootstrap stands, read-only: the Day 0 pod, the platform CA and registry certificate, the seed registry, the bootstrap cluster, and where MGMT's Cluster lives. On Proxmox it also lists the PVE node of each MGMT control plane machine and notes when one holds more than one etcd member: `r1` doesn't spread the Proxmox control plane (ADR 0010). Run it as root: the state folder is root-only, and without root it can't read it. Exit code `0` when every check that applies is ok, `1` otherwise.
 
 ### `dciab cluster-values <config> <cluster> [--state DIR] [--trust-bundle FILE] [-o FILE]`
 
