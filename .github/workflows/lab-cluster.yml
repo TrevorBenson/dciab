@@ -39,6 +39,8 @@ jobs:
       - name: Values, secrets and CA
         env:
           TEMPLATE_NAME: ${{ inputs.template-name }}
+          JANITOR_TOKEN_ID: ${{ secrets.JANITOR_TOKEN_ID }}
+          JANITOR_TOKEN_SECRET: ${{ secrets.JANITOR_TOKEN_SECRET }}
         run: hack/lab/cluster.sh values "$TEMPLATE_NAME"
       - name: Build lab01
         run: hack/lab/cluster.sh build
@@ -50,4 +52,7 @@ jobs:
         run: hack/lab/cluster.sh replace
       - name: Clean up
         if: always()
+        env:
+          JANITOR_TOKEN_ID: ${{ secrets.JANITOR_TOKEN_ID }}
+          JANITOR_TOKEN_SECRET: ${{ secrets.JANITOR_TOKEN_SECRET }}
         run: hack/lab/cluster.sh down

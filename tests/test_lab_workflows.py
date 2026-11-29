@@ -89,7 +89,9 @@ def test_scripts_never_use_ssh_to_proxmox_or_put_secrets_on_command_lines():
         assert not re.search(r"ssh[^\n]*root@", text) and "qm " not in re.sub(r"#.*", "", text), s
         for line in text.splitlines():
             if "PVE_TOKEN_SECRET" in line and not line.lstrip().startswith("#"):
-                assert "printf" in line or ":?" in line or "add-mask" in line or "export" in line, f"{s}: {line}"
+                # A local copy of another variable (sweep's janitor token) puts nothing on a command line.
+                local_copy = re.fullmatch(r'\s*local( [A-Z_]+="\$[A-Z_]+")+', line)
+                assert "printf" in line or ":?" in line or "add-mask" in line or "export" in line or local_copy, f"{s}: {line}"
     # The seed's token reaches root through the environment.
     assert "--preserve-env=DCIAB_PVE_TOKEN" in (ROOT / "hack/lab/mgmt.sh").read_text()
 
@@ -530,25 +532,69 @@ def test_pve_wait_vms_gone_retries_a_failed_read_and_never_takes_it_as_gone():
 
 def test_cluster_down_fails_when_lab01_vms_are_left_or_cannot_be_seen(tmp_path):
     # #296: a lagging /cluster/resources row without its name let the wait end while VMs remained,
-    # and a failed list read as "nothing left".
+    # and a failed list read as "nothing left". #322: the chart keeps the Cluster on uninstall,
+    # so down deletes it first, and sweeps lab01's VMs (only lab01's) when CAPI didn't.
     fakes = "set -euo pipefail\n" + NODE_LISTS + r'''
+eval "orig_$(declare -f pve)"
+pve() { case "$1" in POST|DELETE) echo "PVE $1 $2" >>"$LOG"; echo '"UPID:x"';; *) orig_pve "$@";; esac; }
+pve_wait() { :; }
 NAME=lab01 NS=cluster-lab01 KIND=dciab-ci
 T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
 lab_die() { echo "lab: $*" >&2; exit 1; }
 lab_get() { echo pve; }
-helm() { :; }
+kubectl() { echo "KUBECTL $*" >>"$LOG"; }
+helm() { echo "HELM $*" >>"$LOG"; }
 sudo() { echo "SUDO $*" >>"$LOG"; }
 pve_init() { [[ "${INIT_FAILS:-0}" == 0 ]] || lab_die "cannot read the TLS certificate"; }
-''' + _functions_in("cluster.sh", "down") + "down\n"
+''' + _functions_in("cluster.sh", "sweep", "down") + "down\n"
     for case, env, ok in [("gone", {"GONE": "1"}, True), ("left", {}, False), ("unreadable", {"FAIL": "pve"}, False),
                           ("no API", {"INIT_FAILS": "1"}, False)]:
         log = tmp_path / case.replace(" ", "-")
         log.touch()
-        r = _run_lab(fakes, LOG=str(log), **env)
+        r = _run_lab(fakes, LOG=str(log), JANITOR_TOKEN_ID="j", JANITOR_TOKEN_SECRET="s", **env)
         assert (r.returncode == 0) is ok, (case, r.stderr)
-        assert "kind delete cluster --name dciab-ci" in log.read_text(), case    # cleanup always runs
+        lines = log.read_text().splitlines()
+        assert "SUDO env KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name dciab-ci" in lines, case
+        deleted = [i for i, l in enumerate(lines) if l.startswith("KUBECTL -n cluster-lab01 delete cluster lab01")]
+        uninstalled = [i for i, l in enumerate(lines) if l.startswith("HELM -n cluster-lab01 uninstall lab01")]
+        assert deleted and uninstalled and deleted[0] < uninstalled[0], (case, lines)
+        destroyed = [l for l in lines if l.startswith("PVE DELETE")]
+        if case == "left":
+            assert destroyed == ["PVE DELETE /nodes/pve/qemu/9201?purge=1&destroy-unreferenced-disks=1",
+                                 "PVE DELETE /nodes/pve/storage/local/content/local:iso/user-data-9201.iso",
+                                 "PVE DELETE /nodes/pve/qemu/9202?purge=1&destroy-unreferenced-disks=1",
+                                 "PVE DELETE /nodes/pve/storage/local/content/local:iso/user-data-9202.iso"], lines
+        else:
+            assert not destroyed, (case, lines)
         if not ok:
-            assert "can't confirm that lab01's VMs are gone from pve" in r.stderr, (case, r.stderr)
+            assert "CAPI didn't delete lab01's VMs from pve" in r.stderr, (case, r.stderr)
+
+
+# #322: build waited for every Machine before the cilium step, but nodes are NotReady without a
+# CNI and the health check replaces them after 5 minutes. Like dciab mgmt, build waits for the
+# first control plane node; cilium installs the CNI and kubelet-csr-approver, then waits.
+def test_cluster_build_waits_for_the_control_plane_and_cilium_for_the_machines():
+    build = _functions_in("cluster.sh", "build")
+    assert "ControlPlaneInitialized=True" in build and "get machines" not in build
+    cilium = _functions_in("cluster.sh", "cilium")
+    steps = [cilium.index(s) for s in ("addons/cilium/install.sh", "addons/kubelet-csr-approver/install.sh", "all_running")]
+    assert steps == sorted(steps)
+    mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
+    assert "ControlPlaneInitialized" in mgmt and "kubelet-csr-approver/install.sh" in mgmt
+
+
+def test_cluster_values_sweeps_before_it_builds():
+    values = _functions_in("cluster.sh", "values")
+    assert values.index("sweep") < values.index("lab_values")
+
+
+def test_sweep_destroys_as_the_janitor_token():
+    sweep = _functions_in("cluster.sh", "sweep")
+    assert 'local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"' in sweep
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "lab-cluster.yml").read_text())
+    steps = {s.get("name"): s for s in wf["jobs"]["cluster"]["steps"]}
+    for name in ("Values, secrets and CA", "Clean up"):
+        assert steps[name]["env"]["JANITOR_TOKEN_ID"] == "${{ secrets.JANITOR_TOKEN_ID }}", name
 
 
 def test_mgmt_leftovers_reads_the_nodes_own_lists():

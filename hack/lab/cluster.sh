@@ -3,16 +3,19 @@
 # per step so a workflow shows each result and time:
 #
 #   hack/lab/cluster.sh kind                     a throwaway kind management cluster
-#   hack/lab/cluster.sh values TEMPLATE_NAME     the cluster's values, secrets and CA
-#   hack/lab/cluster.sh build                    helm install; wait for the milestones
-#   hack/lab/cluster.sh cilium                   addons/cilium/install.sh
+#   hack/lab/cluster.sh values TEMPLATE_NAME     sweep; the cluster's values, secrets and CA
+#   hack/lab/cluster.sh build                    helm install; wait for the first control plane node
+#   hack/lab/cluster.sh cilium                   Cilium and kubelet-csr-approver; wait for every Machine
 #   hack/lab/cluster.sh checks                   kube-proxy replacement, CIDRs, services, VIP, nodes
 #   hack/lab/cluster.sh replace                  replace a worker, then a control plane node
-#   hack/lab/cluster.sh down                     uninstall, wait for the VMs to go, delete kind; fails
-#                                                if a lab01 VM is left (or the VM list can't be read)
+#   hack/lab/cluster.sh down                     delete the Cluster, uninstall, wait for the VMs to go,
+#                                                delete kind; fails if a lab01 VM had to be swept (or
+#                                                the VM list can't be read)
+#   hack/lab/cluster.sh sweep                    destroy any lab01-* VM left on Proxmox
 #
-# Environment: PVE_* (hack/lab/pve.sh: only to look at VMs), CAPMOX_TOKEN_ID and
-# CAPMOX_TOKEN_SECRET (the credentials Secret CAPMOX uses), handoff/lab/network.yaml.
+# Environment: PVE_* (hack/lab/pve.sh: to look at VMs), JANITOR_TOKEN_ID and
+# JANITOR_TOKEN_SECRET (for sweep, values and down), CAPMOX_TOKEN_ID and CAPMOX_TOKEN_SECRET (the
+# credentials Secret CAPMOX uses), handoff/lab/network.yaml.
 # State lives in $LAB_DIR (default ~/.dciab-ci); nothing is written to the repository.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -67,6 +70,7 @@ values() {
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
   tpl="$(pve_vmid_by_name "$tpl_name" "$PVE_NODE")" || lab_die "can't look up $tpl_name"
   [[ -n "$tpl" ]] || lab_die "no template called $tpl_name on $PVE_NODE"
+  sweep   # lab01 VMs a run that died left behind would hold its addresses
   ssh-keygen -q -t ed25519 -N '' -f "$LAB_DIR/node-key" <<<y >/dev/null 2>&1 || true
   pub="$(cat "$LAB_DIR/node-key.pub")"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=DCiaB lab CA" \
@@ -85,19 +89,34 @@ build() {
   helm upgrade --install "$NAME" "$ROOT/charts/capi-cluster" -n "$NS" -f "$LAB_DIR/$NAME-values.yaml"
   local seen=""
   have() { case "$seen" in *"|$1|"*) ;; *) seen="$seen|$1|"; note "milestone: $1" ;; esac; }
+  # Like dciab mgmt: wait for the first control plane node and the API at the VIP, not for
+  # every Machine. Nodes stay NotReady until the cilium step gives them a CNI, and the health
+  # check replaces a node NotReady for 5 minutes, so waiting for them here never ends (#322).
+  local conds
   while (( $(now) - T0 < MGMT_LIMIT )); do
-    kubectl -n "$NS" get cluster "$NAME" -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\n"}{end}' 2>/dev/null \
-      | grep -q '^TopologyReconciled=True' && have topology
+    conds="$(kubectl -n "$NS" get cluster "$NAME" -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\n"}{end}' 2>/dev/null || true)"
+    grep -q '^TopologyReconciled=True' <<<"$conds" && have topology
     [[ "$(kubectl -n "$NS" get proxmoxmachines --no-headers 2>/dev/null | wc -l)" -ge 1 ]] && have proxmoxmachine
-    curl -sk -m 3 "https://$(vip):6443/readyz" >/dev/null 2>&1 && have api-vip
-    local total running
-    total="$(kubectl -n "$NS" get machines --no-headers 2>/dev/null | wc -l)"
-    running="$(kubectl -n "$NS" get machines --no-headers 2>/dev/null | grep -c Running || true)"
-    if (( total >= 4 && running == total )); then have all-running; break; fi
+    grep -q '^ControlPlaneInitialized=True' <<<"$conds" && have control-plane-initialized
+    if [[ "$seen" == *"|control-plane-initialized|"* ]] && curl -sk -m 3 "https://$(vip):6443/readyz" >/dev/null 2>&1; then
+      have api-vip; break
+    fi
     sleep 15
   done
-  [[ "$seen" == *"|all-running|"* ]] || { diagnostics; lab_die "not all Machines Running after ${MGMT_LIMIT}s (milestones:$seen)"; }
+  [[ "$seen" == *"|api-vip|"* ]] || { diagnostics; lab_die "no initialized control plane at the VIP after ${MGMT_LIMIT}s (milestones:$seen)"; }
   kubectl -n "$NS" get secret "$NAME-kubeconfig" -o jsonpath='{.data.value}' | base64 -d > "$WK"; chmod 600 "$WK"
+}
+
+# Waits until all 4 of lab01's Machines (3 control plane, 1 worker) are Running.
+all_running() {
+  local total running
+  while (( $(now) - T0 < MGMT_LIMIT )); do
+    total="$(kubectl -n "$NS" get machines --no-headers 2>/dev/null | wc -l)"
+    running="$(kubectl -n "$NS" get machines --no-headers 2>/dev/null | grep -c Running || true)"
+    if (( total >= 4 && running == total )); then note "milestone: all-running"; return 0; fi
+    sleep 15
+  done
+  diagnostics; lab_die "not all Machines Running after ${MGMT_LIMIT}s"
 }
 
 diagnostics() {
@@ -106,7 +125,16 @@ diagnostics() {
   kubectl -n capi-system logs deploy/capi-controller-manager --tail=100 || true
 }
 
-cilium() { "$ROOT/addons/cilium/install.sh" "$LAB_DIR/$NAME-values.yaml" "$WK"; wk wait node --all --for=condition=Ready --timeout=10m; }
+# Like dciab mgmt's cilium step: the CNI, then kubelet-csr-approver (the class turns on
+# serverTLSBootstrap, so exec and logs need approved kubelet serving certificates), then every
+# Machine. cilium's install.sh waits for the nodes the values ask for to be Ready.
+cilium() {
+  T0="$(now)"
+  "$ROOT/addons/cilium/install.sh" "$LAB_DIR/$NAME-values.yaml" "$WK"
+  "$ROOT/addons/kubelet-csr-approver/install.sh" "$LAB_DIR/$NAME-values.yaml" "$WK"
+  all_running
+  wk wait node --all --for=condition=Ready --timeout=10m
+}
 
 checks() {
   wk -n kube-system get ds kube-proxy 2>&1 | grep -q NotFound
@@ -154,21 +182,44 @@ replace() {
   wk get nodes
 }
 
-# Removes everything, then fails if lab01's VMs are still on Proxmox, or if that can't be told
+# sweep: destroys every VM named lab01-* on the Proxmox node, and the bootstrap ISOs CAPMOX
+# made for them. Only for what CAPI didn't delete: before a build (a run that died left them)
+# and after down's wait. Only lab01's own names: no other job uses them (the dciab-lab group).
+# As the lab's janitor token (handoff/LAB.md), the identity for removing leftover CI VMs.
+sweep() {
+  : "${JANITOR_TOKEN_ID:?the janitor token (lab-write)}" "${JANITOR_TOKEN_SECRET:?the janitor token (lab-write)}"
+  local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"
+  export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
+  local ids id Q="/nodes/$PVE_NODE/qemu"
+  ids="$(pve_vms_named "$NAME-" "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE"
+  for id in $ids; do
+    echo "sweep: destroying VM $id ($NAME-*) on $PVE_NODE"
+    # A stopped VM refuses stop: that's fine, the delete below is what has to work.
+    ( pve_wait "$(pve POST "$Q/$id/status/stop" | tr -d '"')" 120 ) >/dev/null 2>&1 || true
+    pve_wait "$(pve DELETE "$Q/$id?purge=1&destroy-unreferenced-disks=1" | tr -d '"')" 300
+    pve DELETE "/nodes/$PVE_NODE/storage/local/content/local:iso/user-data-$id.iso" >/dev/null 2>&1 || true
+  done
+  pve_wait_vms_gone "$NAME-" "$PVE_NODE" 60
+}
+
+# Deletes the Cluster (the chart keeps it on uninstall, so uninstalling alone leaves the VMs),
+# uninstalls, and deletes kind. Fails if lab01's VMs had to be swept, or if that can't be told
 # (from the node's own VM list: /cluster/resources lags and can list a VM without its name).
 down() {
   local gone=0
+  kubectl -n "$NS" delete cluster "$NAME" --wait --timeout 15m 2>&1 || true
   helm -n "$NS" uninstall "$NAME" --wait --timeout 10m 2>&1 || true
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"
   # A subshell: pve_init's lab_die must not skip deleting the kind cluster.
   ( pve_init && pve_wait_vms_gone "$NAME-" "$PVE_NODE" 600 ) && gone=1
+  (( gone )) || ( sweep ) || true
   sudo env KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name "$KIND" || true
-  (( gone )) || lab_die "can't confirm that $NAME's VMs are gone from $PVE_NODE (above)"
+  (( gone )) || lab_die "CAPI didn't delete $NAME's VMs from $PVE_NODE (above; swept)"
   echo "no $NAME VMs left on $PVE_NODE"
 }
 
 case "${1:-}" in
-  kind) kind_up ;; values) shift; values "$@" ;; build) build ;; cilium) cilium ;; checks) checks ;;
+  kind) kind_up ;; values) shift; values "$@" ;; build) build ;; cilium) cilium ;; checks) checks ;; sweep) sweep ;;
   replace) replace ;; down) down ;;
-  *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
