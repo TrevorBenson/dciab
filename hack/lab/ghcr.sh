@@ -11,7 +11,8 @@
 #   ghcr_has image|artifact REF
 #                           0: REF is published; 1: it isn't (no such tag or package);
 #                           2: can't tell (any other failure), with the registry's message
-#   ghcr_logout             remove this job's auth file and any ghcr.io login root saved
+#   ghcr_forget_root        drop any ghcr.io login root saved (run before root pulls anything)
+#   ghcr_logout             remove this job's auth file, and root's saved login
 
 ghcr_auth() { echo "${GHCR_AUTH:-${RUNNER_TEMP:?RUNNER_TEMP is not set}/ghcr-auth.json}"; }
 
@@ -44,10 +45,15 @@ ghcr_has() {
   return 2
 }
 
+# Root's saved login (sudo podman login in runs before #299, in /run/containers/0/auth.json,
+# which outlives the job). podman logout says "not logged in" when there is none: that's fine.
+ghcr_forget_root() {
+  sudo -n podman logout ghcr.io >/dev/null 2>&1 || true
+}
+
 ghcr_logout() {
   local auth
   auth="$(ghcr_auth)" || return 0
   rm -f "$auth"
-  # Root's login from runs before #299 (sudo podman login): /run outlives the job.
-  sudo -n podman logout ghcr.io >/dev/null 2>&1 || true
+  ghcr_forget_root
 }

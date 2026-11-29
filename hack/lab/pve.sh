@@ -149,7 +149,8 @@ lab_route_to_gateway() {
 lab_site_config() {
   local purpose="${1:?mgmt or templates}" tpl="${2:?template VMID}" key="${3:?admin public key file}" addr iface r args=()
   shift 3
-  addr="$(lab_route_to_gateway src)"; iface="$(lab_route_to_gateway dev)"
+  # || true: when ip itself fails (no route at all), the message below says what's wrong.
+  addr="$(lab_route_to_gateway src)" || true; iface="$(lab_route_to_gateway dev)" || true
   [[ -n "$addr" && -n "$iface" ]] || { echo "lab: no route to the lab gateway $(lab_get network.gateway)" >&2; return 1; }
   for r in "$@"; do args+=(--recipient "$r"); done
   python3 "$(dirname "${BASH_SOURCE[0]}")/site_config.py" "$purpose" --template-id "$tpl" \

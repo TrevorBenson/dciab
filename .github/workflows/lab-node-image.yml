@@ -53,6 +53,10 @@ jobs:
           echo "tag=$(hack/lab/node-image-id.sh)" >> "$GITHUB_OUTPUT"
           echo "k8s=$(python3 -c 'import yaml;print(yaml.safe_load(open("bundle.lock"))["kubernetes"]["version"])')" >> "$GITHUB_OUTPUT"
           df -h /
+      - name: Forget root's saved GHCR login
+        # Before anything pulls as root (the build's base image): a login left by an earlier job
+        # holds an expired GITHUB_TOKEN, which GHCR refuses even for a public package (#299).
+        run: . hack/lab/ghcr.sh && ghcr_forget_root
       - name: Already published?
         id: published
         env:

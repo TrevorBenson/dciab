@@ -50,6 +50,10 @@ jobs:
         run: |
           echo "tag=$(hack/lab/runner-image-id.sh)" >> "$GITHUB_OUTPUT"
           df -h /
+      - name: Forget root's saved GHCR login
+        # Before anything pulls as root (the build's base image): a login left by an earlier job
+        # holds an expired GITHUB_TOKEN, which GHCR refuses even for a public package (#299).
+        run: . hack/lab/ghcr.sh && ghcr_forget_root
       - name: Base image (the SIG recipe, minimal manifest)
         run: sudo images/node-bootc/build.sh --base-only
       - name: Lab runner image and qcow2 disk

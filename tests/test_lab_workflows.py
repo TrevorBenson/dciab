@@ -704,6 +704,21 @@ def test_publish_workflows_use_the_jobs_own_login_and_clean_it_up(workflow):
             assert step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}", step["name"]
 
 
+@pytest.mark.parametrize("workflow", ["lab-node-image.yml", "lab-runner-image.yml"])
+def test_roots_saved_login_is_forgotten_before_root_pulls_anything(workflow, tmp_path):
+    # PR #317 review: root pulled the build's base image from GHCR with its stale saved login,
+    # which was only removed in the cleanup at the end.
+    steps = load(workflow)["jobs"]["image"]["steps"]
+    names = [s.get("name") for s in steps]
+    forget = names.index("Forget root's saved GHCR login")
+    assert "ghcr_forget_root" in steps[forget]["run"]
+    first_root = next(i for i, s in enumerate(steps) if "sudo " in s.get("run", "") and i != forget)
+    assert forget < first_root, names
+    lib = (ROOT / "hack/lab/ghcr.sh").read_text()
+    subprocess.run(["bash", "-c", lib + "ghcr_forget_root"], check=True, cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert "sudo -n podman logout ghcr.io" in (tmp_path / "calls").read_text()
+
+
 def test_ghcr_sh_is_shellchecked_by_ci():
     assert "hack/lab/ghcr.sh" in (WF / "ci.yml").read_text().split("run: shellcheck", 1)[1].splitlines()[0]
 
@@ -811,6 +826,12 @@ def test_the_site_config_builder_refuses_what_its_run_cant_use(tmp_path):
     assert r.returncode != 0 and "PVE_TOKEN_ID is not set" in r.stderr and "Traceback" not in r.stderr
     # No route to the lab: a message, not a config with an empty address.
     script = f". hack/lab/pve.sh\nip() {{ :; }}\nlab_site_config templates 9005 {tmp_path}/k\n"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **SITE_ENV})
+    assert r.returncode != 0 and "no route to the lab gateway" in r.stderr and not r.stdout
+    # PR #317 review: when ip itself fails (no route at all), errexit ended the script on ip's error.
+    script = ("set -euo pipefail\n. hack/lab/pve.sh\nip() { echo 'RTNETLINK answers: Network is unreachable' >&2; return 2; }\n"
+              f"lab_site_config templates 9005 {tmp_path}/k\n")
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
                        env={"PATH": "/usr/bin:/bin", **SITE_ENV})
     assert r.returncode != 0 and "no route to the lab gateway" in r.stderr and not r.stdout
