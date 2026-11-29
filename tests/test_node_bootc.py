@@ -115,3 +115,37 @@ def test_the_image_runs_it_and_the_boot_test_asks_for_an_upgrade():
     assert cf.index("RUN python3 /tmp/no-package-module.py") > cf.index("COPY rootfs/ /")   # after 90-dciab.cfg
     boot = (ROOT / "hack" / "e2e" / "boot-node-image.sh").read_text()
     assert "package_upgrade: true" in boot                     # as Proxmox VE's data does by default
+
+
+@pytest.mark.parametrize("args", [
+    ["--check"],                        # no path
+    ["--check", "a.cfg", "b.cfg"],      # extra arguments
+    ["--bogus"],
+    ["a.cfg", "b.cfg", "c.cfg"],
+])
+def test_a_malformed_command_line_gets_a_usage_message_not_a_traceback(args):
+    # #298 (nit from #297's verification).
+    r = subprocess.run(["python3", str(NO_PKG), *args], capture_output=True, text=True)
+    assert r.returncode != 0 and r.stderr.startswith("usage: no-package-module.py") and "Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("content", ["- just\n- a list\n", "a string\n", "key: [unclosed\n"])
+@pytest.mark.parametrize("mode", ["write", "check"])
+def test_a_file_that_isnt_a_mapping_gets_a_message_not_a_traceback(tmp_path, content, mode):
+    cfg = tmp_path / "f.cfg"
+    cfg.write_text(content)
+    args = [str(cfg), str(tmp_path / "out.cfg")] if mode == "write" else ["--check", str(cfg)]
+    r = subprocess.run(["python3", str(NO_PKG), *args], capture_output=True, text=True)
+    assert r.returncode != 0 and "Traceback" not in r.stderr, r.stderr
+    assert r.stderr.startswith(f"no-package-module: {cfg}") and len(r.stderr.strip().splitlines()) == 1, r.stderr
+    assert not (tmp_path / "out.cfg").exists()
+
+
+def test_a_missing_or_unwritable_file_gets_a_message_not_a_traceback(tmp_path):
+    for args in ([str(tmp_path / "none.cfg"), str(tmp_path / "out.cfg")], ["--check", str(tmp_path / "none.cfg")]):
+        r = subprocess.run(["python3", str(NO_PKG), *args], capture_output=True, text=True)
+        assert r.returncode != 0 and "can't read" in r.stderr and "Traceback" not in r.stderr
+    src = tmp_path / "cloud.cfg"
+    src.write_text(RHEL_FINAL)
+    r = subprocess.run(["python3", str(NO_PKG), str(src), str(tmp_path / "no-dir" / "out.cfg")], capture_output=True, text=True)
+    assert r.returncode != 0 and "can't write" in r.stderr and "Traceback" not in r.stderr

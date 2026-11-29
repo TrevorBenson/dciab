@@ -5,6 +5,11 @@
 # lab-write Environments set them). Nothing here uses SSH to a Proxmox host. The server's
 # certificate is self-signed, so pve_init checks its sha256 fingerprint against
 # PVE_TLS_FINGERPRINT and then pins its public key for every call.
+#
+# Every call is bounded, so an API call that hangs fails its step instead of holding the job
+# (and its cleanup) until the job's timeout: PVE_CONNECT_TIMEOUT (seconds to connect, default
+# 10) and PVE_MAX_TIME (seconds for the whole call, default 120). A long call raises its own
+# bound, for example PVE_MAX_TIME=1800 pve POST .../upload.
 
 lab_die() { echo "lab: $*" >&2; exit 1; }
 lab_log() { echo "== $*"; }
@@ -17,7 +22,8 @@ pve_init() {
   [[ "${GITHUB_ACTIONS:-}" == true ]] && echo "::add-mask::$PVE_TOKEN_SECRET"
   PVE_URL="${PVE_URL%/}"; PVE_URL="${PVE_URL%/api2/json}"
   host="${PVE_URL#https://}"; host="${host%%/*}"
-  cert="$(openssl s_client -connect "$host" -servername "${host%%:*}" </dev/null 2>/dev/null | openssl x509)" \
+  cert="$(timeout "${PVE_CONNECT_TIMEOUT:-10}" openssl s_client -connect "$host" -servername "${host%%:*}" </dev/null 2>/dev/null \
+    | openssl x509)" \
     || lab_die "cannot read the TLS certificate of $host"
   got="$(printf '%s' "$cert" | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)"
   [[ "${got^^}" == "${PVE_TLS_FINGERPRINT^^}" ]] || lab_die "TLS fingerprint of $host is $got, expected $PVE_TLS_FINGERPRINT"
@@ -28,10 +34,12 @@ pve_init() {
 }
 
 # pve METHOD PATH [curl args...]: prints the JSON "data" of a successful call. The token is
-# handed to curl in a header file, never on the command line.
+# handed to curl in a header file, never on the command line. Bounded by PVE_CONNECT_TIMEOUT
+# and PVE_MAX_TIME (above).
 pve() {
   local method="$1" path="$2"; shift 2
   curl -sS --fail-with-body -k --pinnedpubkey "$PVE_PIN" -X "$method" \
+    --connect-timeout "${PVE_CONNECT_TIMEOUT:-10}" --max-time "${PVE_MAX_TIME:-120}" \
     -H @<(printf 'Authorization: PVEAPIToken=%s=%s\n' "$PVE_TOKEN_ID" "$PVE_TOKEN_SECRET") \
     "$@" "$PVE_URL/api2/json$path" | python3 -c 'import sys, json; d = json.load(sys.stdin).get("data"); print("" if d is None else (d if isinstance(d, str) else json.dumps(d)))'
 }
@@ -62,28 +70,63 @@ pve_free_vmid() {
   lab_die "no free VMID between $1 and $2"
 }
 
-# pve_vmid_by_name NAME [NODE]: prints the VMID of the template or VM called NAME (on NODE, else on
-# any online node), or nothing; fails when it can't tell (a node list or a VM list fails). Names
-# needn't be unique: a template comes before a VM, then the lowest VMID. From each online node's
-# own VM list, which reads the VMs' configs: /cluster/resources lags, and a VM made seconds ago
-# can be listed there without its name (lab run 46166604667: "no template called ...").
-pve_vmid_by_name() {
-  local want="${1:?name}" nodes node list vms=""
-  if [[ -n "${2:-}" ]]; then
-    nodes="$2"
+# pve_vms [NODE]: prints one JSON array of every VM and template on NODE, else on every online
+# node, from each node's own VM list, which reads the VMs' configs: /cluster/resources lags, and
+# a VM made seconds ago can be listed there without its name (lab run 46166604667: "no template
+# called ..."). Fails when it can't tell (the node list or a VM list fails): one missing list
+# makes "no such VM" unknowable, and callers delete, create or pass a teardown check on that
+# answer. Explicit returns: errexit is off inside callers' $(...).
+pve_vms() {
+  local nodes node list vms=""
+  if [[ -n "${1:-}" ]]; then
+    nodes="$1"
   else
     nodes="$(pve GET /nodes | jq -r '.[] | select(.status == "online") | .node')" \
       || { echo "lab: can't list the Proxmox nodes" >&2; return 1; }
     [[ -n "$nodes" ]] || { echo "lab: no online Proxmox node visible to this token" >&2; return 1; }
   fi
-  # Every node must answer: one missing list makes "no such VM" unknowable, and callers delete
-  # or create on that answer. Explicit returns: errexit is off inside callers' $(...).
   for node in $nodes; do
     list="$(pve GET "/nodes/$node/qemu")" || { echo "lab: can't list the VMs on $node" >&2; return 1; }
     vms+="$list"$'\n'
   done
-  jq -rs --arg n "$want" 'add // [] | [.[] | select(.name == $n)]
+  jq -cs 'add // []' <<<"$vms" || { echo "lab: can't read the VM lists" >&2; return 1; }
+}
+
+# pve_vmid_by_name NAME [NODE]: prints the VMID of the template or VM called NAME (on NODE, else on
+# any online node), or nothing; fails when it can't tell (pve_vms). Names needn't be unique: a
+# template comes before a VM, then the lowest VMID.
+pve_vmid_by_name() {
+  local want="${1:?name}" vms
+  vms="$(pve_vms "${2:-}")" || return 1
+  jq -r --arg n "$want" '[.[] | select(.name == $n)]
     | sort_by(((.template // 0) | tonumber) != 1, (.vmid | tonumber)) | first | .vmid // empty' <<<"$vms"
+}
+
+# pve_vms_named PREFIX [NODE]: prints the VMID of every VM or template whose name starts with
+# PREFIX (on NODE, else on any online node), lowest first, one per line, or nothing; fails when
+# it can't tell (pve_vms), so a teardown check never reads a failed list as "nothing left".
+pve_vms_named() {
+  local prefix="${1:?prefix}" vms
+  vms="$(pve_vms "${2:-}")" || return 1
+  jq -r --arg p "$prefix" '[.[] | select((.name // "") | startswith($p)) | .vmid | tonumber] | sort | .[]' <<<"$vms"
+}
+
+# pve_wait_vms_gone PREFIX NODE SECONDS: waits until no VM whose name starts with PREFIX is left
+# on NODE. Fails after SECONDS, naming what is left, or saying the lists couldn't be read (a
+# failed read is retried, never taken as "gone").
+pve_wait_vms_gone() {
+  local prefix="${1:?prefix}" node="${2:?node}" limit="${3:?seconds}" start left
+  start="$(date +%s)"
+  while :; do
+    if left="$(pve_vms_named "$prefix" "$node")"; then
+      [[ -n "$left" ]] || return 0
+      left="VMs $(tr '\n' ' ' <<<"$left")are left"
+    else
+      left="the VM list can't be read"
+    fi
+    (( $(date +%s) - start < limit )) || { echo "lab: after ${limit}s, $prefix* on $node: $left" >&2; return 1; }
+    sleep 10
+  done
 }
 
 # lab_get KEY.PATH: reads handoff/lab/network.yaml (for example lab_get network.gateway).
@@ -91,4 +134,25 @@ lab_get() {
   python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1]))
 for k in sys.argv[2].split("."): d = d[k]
 print(d if not isinstance(d, (list, dict)) else __import__("json").dumps(d))' "${LAB_NETWORK:-handoff/lab/network.yaml}" "$1"
+}
+
+# lab_route_to_gateway src|dev: this host's address (src) or interface (dev) on its route to the
+# lab network's gateway.
+lab_route_to_gateway() {
+  ip -4 route get "$(lab_get network.gateway)" | sed -n "s/.* ${1:?src or dev} \([^ ]*\).*/\1/p" | head -1
+}
+
+# lab_site_config mgmt|templates TEMPLATE_VMID ADMIN_KEY.pub [AGE_RECIPIENT...]: prints the lab's
+# site config, with this host as the bootstrap host (hack/lab/site_config.py, the one builder
+# for mgmt.sh config and template.sh dciab). Needs PVE_URL, PVE_TLS_FINGERPRINT, CAPMOX_TOKEN_ID,
+# and PVE_TOKEN_ID for templates.
+lab_site_config() {
+  local purpose="${1:?mgmt or templates}" tpl="${2:?template VMID}" key="${3:?admin public key file}" addr iface r args=()
+  shift 3
+  # || true: when ip itself fails (no route at all), the message below says what's wrong.
+  addr="$(lab_route_to_gateway src)" || true; iface="$(lab_route_to_gateway dev)" || true
+  [[ -n "$addr" && -n "$iface" ]] || { echo "lab: no route to the lab gateway $(lab_get network.gateway)" >&2; return 1; }
+  for r in "$@"; do args+=(--recipient "$r"); done
+  python3 "$(dirname "${BASH_SOURCE[0]}")/site_config.py" "$purpose" --template-id "$tpl" \
+    --address "$addr" --interface "$iface" --admin-key "$(cat "$key")" "${args[@]}"
 }

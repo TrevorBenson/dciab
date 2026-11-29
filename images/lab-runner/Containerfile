@@ -36,6 +36,15 @@ COPY images/lab-runner/build/actions-runner/ /usr/lib/dciab-lab-runner/actions-r
 COPY images/node-bootc/rootfs/usr/libexec/dciab/growroot /usr/libexec/dciab/growroot
 COPY images/node-bootc/rootfs/etc/cloud/cloud.cfg.d/90-dciab.cfg /etc/cloud/cloud.cfg.d/90-dciab.cfg
 COPY images/lab-runner/rootfs/ /
+# No package upgrades from cloud-init, as in the node image (images/node-bootc/README.md): the
+# runner VM gets Proxmox VE's own cloud-init drive, whose data asks for package_upgrade
+# (ciupgrade defaults to on), and dnf can't change the read-only /usr, so cloud-init would end
+# in status: error. The node image's script drops the module from the package's own final-module
+# list (it fails the build if the list no longer has it, and --check guards the result).
+COPY images/node-bootc/no-package-module.py /tmp/no-package-module.py
+RUN python3 /tmp/no-package-module.py \
+ && python3 /tmp/no-package-module.py --check /etc/cloud/cloud.cfg.d/91-dciab-no-package-module.cfg \
+ && rm /tmp/no-package-module.py
 
 # The base image's /usr/local is an absolute symlink to /var/usrlocal, which bootc's
 # `container lint` (runtime-deps, bootc 1.17) rejects. A relative link means the same thing.

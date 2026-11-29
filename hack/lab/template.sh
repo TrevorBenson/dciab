@@ -59,8 +59,9 @@ diagnose_test_vm() {
 drop_test_vm() {
   local rc=$?
   [[ -n "${TEST_VM:-}" ]] || return 0
-  # Not when cancelled (a signal): the runner's grace period is for cleanup.
-  (( rc == 0 || rc > 128 )) || diagnose_test_vm || true
+  # Not when cancelled (SIGINT 130, SIGTERM 143): the runner's grace period is for cleanup.
+  # Any other failure gets the diagnosis, ssh's 255 and a SIGKILLed child's 137 included.
+  (( rc == 0 || rc == 130 || rc == 143 )) || diagnose_test_vm || true
   pve POST "$Q/$TEST_VM/status/stop" >/dev/null 2>&1 || true; sleep 3
   pve DELETE "$Q/$TEST_VM?purge=1&destroy-unreferenced-disks=1" >/dev/null 2>&1 || true
   rm -rf "${WORK:-/nonexistent}"
@@ -79,7 +80,8 @@ publish() {
   vmid="$(pve_free_vmid "$(lab_get vmid.template.first)" "$(lab_get vmid.template.last)")"
   IMPORT_FILE="$name.qcow2"; file="$IMPORT_FILE"
   lab_log "upload $disk as $IMPORT:import/$file"
-  task "$(pve POST "/nodes/$PVE_NODE/storage/$IMPORT/upload" -F content=import -F "filename=@$disk;filename=$file")"
+  # The disk goes up in this one call: give it 30 minutes, not pve's 2.
+  task "$(PVE_MAX_TIME=1800 pve POST "/nodes/$PVE_NODE/storage/$IMPORT/upload" -F content=import -F "filename=@$disk;filename=$file")"
   trap drop_import EXIT
   lab_log "create VM $vmid ($name), import the disk into $STORAGE"
   task "$(pve POST "$Q" \
@@ -127,7 +129,7 @@ dciab_publish_cleanup() {
 }
 
 dciab_publish() {
-  local disk="${1:?disk}" cfg name sha found addr iface root
+  local disk="${1:?disk}" cfg name sha found root
   [[ -f "$disk" ]] || lab_die "no such file: $disk"
   root="$(cd "$HERE/../.." && pwd)"
   PUB_WORK="$(mktemp -d)"; local work="$PUB_WORK"; mkdir -p "$work/site"
@@ -147,43 +149,11 @@ dciab_publish() {
     PUB_VMID="$(pve_free_vmid "$(lab_get vmid.template.first)" "$(lab_get vmid.template.last)")"
   fi
   local vmid="$PUB_VMID"
-  addr="$(ip -4 route get "$(lab_get network.gateway)" | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
-  iface="$(ip -4 route get "$(lab_get network.gateway)" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
   ssh-keygen -q -t ed25519 -N '' -f "$work/admin-key" >/dev/null
   cfg="$work/site/dciab.yaml"
-  TPL="$vmid" ADDR="$addr" IFACE="$iface" PUB="$(cat "$work/admin-key.pub")" \
-    LAB_NETWORK="$root/handoff/lab/network.yaml" EXAMPLE="$root/examples/proxmox.yaml" python3 - <<'PY' > "$cfg"
-import os, yaml
-n = yaml.safe_load(open(os.environ["LAB_NETWORK"]))
-c = yaml.safe_load(open(os.environ["EXAMPLE"]))
-s, px, net, site, m = c["spec"], c["spec"]["platform"]["proxmox"], n["network"], n["site"], n["clusters"]["mgmt"]
-node = n["proxmox"]["node"]
-px.update(url=os.environ["PVE_URL"], tlsFingerprint=os.environ["PVE_TLS_FINGERPRINT"], nodes=[node], templateNode=node,
-          templateID=int(os.environ["TPL"]), storage=n["proxmox"]["storage"], bridge=n["proxmox"]["bridge"])
-px.pop("vlanTag", None)
-px["credentials"] = {"tokenID": os.environ["CAPMOX_TOKEN_ID"], "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}
-px["templateImport"] = {"credentials": {"tokenID": os.environ["PVE_TOKEN_ID"],
-                                        "tokenSecret": {"env": "DCIAB_TEMPLATE_TOKEN"}}}
-s["bootstrap"].update(interface=os.environ["IFACE"], address=os.environ["ADDR"], managementVLAN="untagged")
-s["network"].update(domain=site["domain"], upstreamResolvers=net["dns"], dnsServiceIPs=site["dnsServiceIPs"])
-s["network"].pop("isolated", None); s["network"].pop("storage", None)
-s["network"]["nodes"] = {"cidr": ".".join(net["gateway"].split(".")[:3]) + ".0/%d" % net["prefix"],
-                         "gateway": net["gateway"], "vlan": 1}
-s["time"] = {"servedBy": "site", "servers": net["ntp"]}
-s["failureDomains"] = {"domains": [{"name": node, "proxmox": {"node": node}}],
-                       "notHighlyAvailable": {"reason": "the lab has one Proxmox node"}}
-s["clusters"]["mgmt"].update(apiVIP=m["apiVIP"], nodeIPRange=m["nodeIPRange"], lbPool=site["lbPool"],
-                             podCIDR=m["podCIDR"], serviceCIDR=m["serviceCIDR"])
-i = s["clusters"]["infra"]
-i.update(apiVIP=site["infra"]["apiVIP"], nodeIPRange=site["infra"]["nodeIPRange"], lbPool=site["infra"]["lbPool"],
-         podCIDR=site["infra"]["podCIDR"], serviceCIDR=site["infra"]["serviceCIDR"])
-i.pop("storageIPRanges", None)
-s["pki"] = {"mode": "generate-root", "commonName": "DCiaB lab root CA"}
-s["identity"]["initialAdmins"] = [{"username": "ci", "email": "ci@lab.invalid", "sshPublicKey": os.environ["PUB"]}]
-s["storage"] = {"block": {"provider": "longhorn", "longhorn": {"replicaCount": 2}}}
-s["backup"]["targets"]["site"] = {"url": "nfs://%s:/exports/longhorn" % net["gateway"]}
-print(yaml.safe_dump(c, sort_keys=False))
-PY
+  # The lab's site config (hack/lab/site_config.py, shared with mgmt.sh), with the publisher
+  # token as the site's templateImport token.
+  lab_site_config templates "$vmid" "$work/admin-key.pub" > "$cfg"
   # The tokens reach root's dciab through the environment, never on a command line.
   export DCIAB_PVE_TOKEN="${CAPMOX_TOKEN_SECRET:-}" DCIAB_TEMPLATE_TOKEN="$PVE_TOKEN_SECRET"
   # shellcheck disable=SC2054  # sudo's --preserve-env takes a comma-separated list

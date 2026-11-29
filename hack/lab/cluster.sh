@@ -8,7 +8,8 @@
 #   hack/lab/cluster.sh cilium                   addons/cilium/install.sh
 #   hack/lab/cluster.sh checks                   kube-proxy replacement, CIDRs, services, VIP, nodes
 #   hack/lab/cluster.sh replace                  replace a worker, then a control plane node
-#   hack/lab/cluster.sh down                     uninstall, wait for the VMs to go, delete kind
+#   hack/lab/cluster.sh down                     uninstall, wait for the VMs to go, delete kind; fails
+#                                                if a lab01 VM is left (or the VM list can't be read)
 #
 # Environment: PVE_* (hack/lab/pve.sh: only to look at VMs), CAPMOX_TOKEN_ID and
 # CAPMOX_TOKEN_SECRET (the credentials Secret CAPMOX uses), handoff/lab/network.yaml.
@@ -36,8 +37,8 @@ kind_up() {
 values() {
   local tpl_name="${1:?template name}" tpl pub
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  tpl="$(pve_vmid_by_name "$tpl_name")" || lab_die "can't look up $tpl_name"
-  [[ -n "$tpl" ]] || lab_die "no template called $tpl_name"
+  tpl="$(pve_vmid_by_name "$tpl_name" "$PVE_NODE")" || lab_die "can't look up $tpl_name"
+  [[ -n "$tpl" ]] || lab_die "no template called $tpl_name on $PVE_NODE"
   ssh-keygen -q -t ed25519 -N '' -f "$LAB_DIR/node-key" <<<y >/dev/null 2>&1 || true
   pub="$(cat "$LAB_DIR/node-key.pub")"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=DCiaB lab CA" \
@@ -141,18 +142,21 @@ replace() {
   wk get nodes
 }
 
+# Removes everything, then fails if lab01's VMs are still on Proxmox, or if that can't be told
+# (from the node's own VM list: /cluster/resources lags and can list a VM without its name).
 down() {
+  local gone=0
   helm -n "$NS" uninstall "$NAME" --wait --timeout 10m 2>&1 || true
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"
-  pve_init 2>/dev/null && for _ in $(seq 1 60); do
-    pve GET "/cluster/resources?type=vm" | jq -e 'any(.[]; (.name // "") | startswith("lab01-"))' >/dev/null || break
-    sleep 10
-  done
+  # A subshell: pve_init's lab_die must not skip deleting the kind cluster.
+  ( pve_init && pve_wait_vms_gone "$NAME-" "$PVE_NODE" 600 ) && gone=1
   sudo env KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name "$KIND" || true
+  (( gone )) || lab_die "can't confirm that $NAME's VMs are gone from $PVE_NODE (above)"
+  echo "no $NAME VMs left on $PVE_NODE"
 }
 
 case "${1:-}" in
   kind) kind_up ;; values) shift; values "$@" ;; build) build ;; cilium) cilium ;; checks) checks ;;
   replace) replace ;; down) down ;;
-  *) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

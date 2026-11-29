@@ -1,4 +1,5 @@
 """The lab CI workflows (.github/workflows/lab*.yml) and their scripts (hack/lab/)."""
+import os
 import re
 import subprocess
 import sys
@@ -126,7 +127,9 @@ def test_mgmt_run_is_also_the_token_only_end_to_end():
     assert "\n  leftovers\n}" in down[:down.index("\n}\n") + 3]
     assert "--live --output json" in script
     # Only the CAPMOX token reaches dciab: the site config carries no other Proxmox credential.
-    assert 'px["credentials"]["tokenID"] = os.environ["CAPMOX_TOKEN_ID"]' in script
+    builder = (ROOT / "hack/lab/site_config.py").read_text()
+    assert 'px["credentials"] = {"tokenID": env("CAPMOX_TOKEN_ID"), "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}' in builder
+    assert "lab_site_config mgmt " in script
 
 
 def _live_report(tmp_path, token, *, missing=None, broad=None, confirmed=True, other_error=False):
@@ -307,8 +310,10 @@ pve_vmid_by_name n; pve_vmid_by_name m; echo "[$(pve_vmid_by_name none)]"'''
 def test_pve_vmid_by_name_reads_the_nodes_not_the_lagging_cluster_resources():
     # Lab run 46166604667: a template made seconds earlier was in /cluster/resources without its name.
     text = (ROOT / "hack" / "lab" / "pve.sh").read_text()
-    body = text[text.index("pve_vmid_by_name() {"):text.index("\n}\n", text.index("pve_vmid_by_name() {"))]
-    assert "/cluster/resources" not in body and '"/nodes/$node/qemu"' in body
+    for fn in ("pve_vms", "pve_vmid_by_name", "pve_vms_named"):
+        body = text[text.index(f"\n{fn}() {{"):text.index("\n}\n", text.index(f"\n{fn}() {{"))]
+        assert "/cluster/resources" not in body, fn
+    assert '"/nodes/$node/qemu"' in text[text.index("\npve_vms() {"):]
     script = text + r'''
 pve() {
   case "$2" in
@@ -408,3 +413,425 @@ agent_exec() { echo "AGENT $*" >&2; echo AGENT >>"$LOG"; [[ "${AGENT_DIES:-0}" =
     assert out.splitlines()[0].startswith("ARGS -i k") and out.splitlines()[1].startswith("TIMEOUT --kill-after=10 120 ssh -i k")
     text = (ROOT / "hack" / "lab" / "template.sh").read_text()
     assert "cloud-init status --long | head" not in text
+
+
+def _fake_curl_pve(tail: str, **env) -> str:
+    """pve() from pve.sh with a curl that prints its arguments (and valid JSON for the parser)."""
+    script = (ROOT / "hack" / "lab" / "pve.sh").read_text() + r'''
+PVE_PIN=sha256//x; PVE_URL=https://pve.invalid:8006; PVE_TOKEN_ID=t; PVE_TOKEN_SECRET=s
+curl() { printf 'ARG %s\n' "$@" >&2; echo '{"data":"ok"}'; }
+''' + tail
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **env})
+    assert r.returncode == 0, r.stderr
+    return r.stderr
+
+
+def _curl_args(err: str) -> list:
+    return [line[4:] for line in err.splitlines() if line.startswith("ARG ")]
+
+
+def test_pve_bounds_every_call_with_connect_and_total_timeouts():
+    # #254, #294: a hung API call (the agent ping, the stop, the delete) held a job and its cleanup.
+    args = _curl_args(_fake_curl_pve("pve GET /version >/dev/null\n"))
+    assert args[args.index("--connect-timeout") + 1] == "10"
+    assert args[args.index("--max-time") + 1] == "120"
+    # A long call raises its own bound; the environment can change both.
+    args = _curl_args(_fake_curl_pve("PVE_MAX_TIME=1800 pve POST /upload >/dev/null\n"))
+    assert args[args.index("--max-time") + 1] == "1800"
+    args = _curl_args(_fake_curl_pve("pve GET /version >/dev/null\n", PVE_CONNECT_TIMEOUT="3", PVE_MAX_TIME="7"))
+    assert args[args.index("--connect-timeout") + 1] == "3" and args[args.index("--max-time") + 1] == "7"
+    # The certificate read is bounded too.
+    text = (ROOT / "hack" / "lab" / "pve.sh").read_text()
+    assert 'timeout "${PVE_CONNECT_TIMEOUT:-10}" openssl s_client' in text
+
+
+def test_the_disk_upload_gets_a_longer_bound_than_other_calls():
+    # The only call that moves a disk; every other pve call returns at once (a task UPID) or polls.
+    text = (ROOT / "hack" / "lab" / "template.sh").read_text()
+    uploads = [line for line in text.splitlines() if "/upload" in line and "pve " in line]
+    assert uploads and all("PVE_MAX_TIME=1800 pve POST" in line for line in uploads)
+    assert "PVE_MAX_TIME" not in text.replace("PVE_MAX_TIME=1800 pve POST", "")
+
+
+@pytest.mark.parametrize("rc,diagnosed", [(1, True), (255, True), (137, True), (130, False), (143, False)])
+def test_lab_template_test_diagnoses_every_failure_but_a_cancellation(tmp_path, rc, diagnosed):
+    # #294: any status above 128 skipped the diagnosis, ssh's 255 and SIGKILL's 137 included.
+    log = tmp_path / "log"
+    script = r'''
+set -euo pipefail
+Q=/nodes/pve/qemu
+pve() { echo "PVE $*" >>"$LOG"; }
+sleep() { :; }
+diagnose_test_vm() { echo DIAGNOSED >>"$LOG"; }
+''' + _functions("drop_test_vm") + f'TEST_VM=9100; WORK="$(mktemp -d)"\ntrap drop_test_vm EXIT\nexit {rc}\n'
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", "LOG": str(log)})
+    out = log.read_text()
+    assert r.returncode == rc and ("DIAGNOSED" in out) is diagnosed and "PVE DELETE" in out, (rc, out)
+
+
+def _functions_in(script: str, *names: str) -> str:
+    text = (ROOT / "hack" / "lab" / script).read_text()
+    out = []
+    for name in names:
+        start = text.index(f"\n{name}() {{") + 1
+        out.append(text[start:text.index("\n}\n", start) + 3])
+    return "".join(out)
+
+
+# The nodes' own lists hold mgmt-a (9101), lab01-x (9201) and lab01-y (9202); /cluster/resources
+# lags: it has none of their names (lab run 46166604667).
+NODE_LISTS = (ROOT / "hack" / "lab" / "pve.sh").read_text() + r'''
+pve() {
+  case "$1 $2" in
+    "GET /nodes") echo '[{"node":"pve","status":"online"},{"node":"pve2","status":"online"}]';;
+    "GET /nodes/pve/qemu") [[ "${FAIL:-}" != pve ]] || return 22
+      if [[ "${GONE:-0}" == 1 ]]; then echo '[{"vmid":100,"name":"other"}]'; return 0; fi
+      echo '[{"vmid":9202,"name":"lab01-y"},{"vmid":9101,"name":"mgmt-a","template":0},{"vmid":9201,"name":"lab01-x"},{"vmid":9300}]';;
+    "GET /nodes/pve2/qemu") echo '[{"vmid":9401,"name":"mgmt-b"}]';;
+    "GET /cluster/resources?type=vm") echo '[{"vmid":9101},{"vmid":9201},{"vmid":9202}]';;
+    "GET /nodes/pve/storage/local/content?content=iso") echo '[]';;
+    *) echo "unexpected $*" >&2; return 22;;
+  esac
+}
+'''
+
+
+def _run_lab(script: str, **env):
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                          env={"PATH": "/usr/bin:/bin", **env})
+
+
+def test_pve_vms_named_reads_the_nodes_own_lists():
+    # #296: teardown checks matched names in the lagging /cluster/resources.
+    out = _bash("set -euo pipefail\n" + NODE_LISTS + 'pve_vms_named lab01- pve; echo "--"; pve_vms_named mgmt-; '
+                'echo "--"; pve_vms_named mgmt- pve; echo "--"; echo "[$(pve_vms_named nope pve)]"')
+    assert out.split("--") == ["9201\n9202\n", "\n9101\n9401\n", "\n9101\n", "\n[]\n"]
+    r = _run_lab("set -euo pipefail\n" + NODE_LISTS + 'left="$(pve_vms_named lab01- pve)" || exit 7\necho "left=$left"', FAIL="pve")
+    assert r.returncode == 7 and "can't list the VMs on pve" in r.stderr and "left=" not in r.stdout
+
+
+def test_pve_wait_vms_gone_retries_a_failed_read_and_never_takes_it_as_gone():
+    fake_clock = 'T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }\n'
+    lib = "set -euo pipefail\n" + NODE_LISTS + fake_clock
+    assert _run_lab(lib + "pve_wait_vms_gone lab01- pve 60", GONE="1").returncode == 0
+    r = _run_lab(lib + "pve_wait_vms_gone lab01- pve 60")
+    assert r.returncode == 1 and "after 60s, lab01-* on pve: VMs 9201 9202 are left" in r.stderr
+    r = _run_lab(lib + "pve_wait_vms_gone lab01- pve 60", FAIL="pve")
+    assert r.returncode == 1 and "the VM list can't be read" in r.stderr
+    # A read that fails once, then shows nothing left: still gone.
+    # (The count is kept in a file: each read runs in a subshell.)
+    r = _run_lab(lib + 'eval "orig_$(declare -f pve)"\nN="$(mktemp)"\n'
+                 'pve() { if [[ "$2" == /nodes/pve/qemu ]]; then echo x >>"$N"; (( $(wc -l <"$N") > 1 )) || return 22; fi; orig_pve "$@"; }\n'
+                 "pve_wait_vms_gone lab01- pve 60", GONE="1")
+    assert r.returncode == 0, r.stderr
+
+
+def test_cluster_down_fails_when_lab01_vms_are_left_or_cannot_be_seen(tmp_path):
+    # #296: a lagging /cluster/resources row without its name let the wait end while VMs remained,
+    # and a failed list read as "nothing left".
+    fakes = "set -euo pipefail\n" + NODE_LISTS + r'''
+NAME=lab01 NS=cluster-lab01 KIND=dciab-ci
+T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
+lab_die() { echo "lab: $*" >&2; exit 1; }
+lab_get() { echo pve; }
+helm() { :; }
+sudo() { echo "SUDO $*" >>"$LOG"; }
+pve_init() { [[ "${INIT_FAILS:-0}" == 0 ]] || lab_die "cannot read the TLS certificate"; }
+''' + _functions_in("cluster.sh", "down") + "down\n"
+    for case, env, ok in [("gone", {"GONE": "1"}, True), ("left", {}, False), ("unreadable", {"FAIL": "pve"}, False),
+                          ("no API", {"INIT_FAILS": "1"}, False)]:
+        log = tmp_path / case.replace(" ", "-")
+        log.touch()
+        r = _run_lab(fakes, LOG=str(log), **env)
+        assert (r.returncode == 0) is ok, (case, r.stderr)
+        assert "kind delete cluster --name dciab-ci" in log.read_text(), case    # cleanup always runs
+        if not ok:
+            assert "can't confirm that lab01's VMs are gone from pve" in r.stderr, (case, r.stderr)
+
+
+def test_mgmt_leftovers_reads_the_nodes_own_lists():
+    fakes = "set -euo pipefail\n" + NODE_LISTS + r'''
+T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
+lab_die() { echo "lab: $*" >&2; exit 1; }
+lab_get() { echo pve; }
+pve_init() { :; }
+''' + _functions_in("mgmt.sh", "leftovers") + "leftovers\n"
+    r = _run_lab(fakes)      # /cluster/resources has no names: the old check passed here
+    assert r.returncode == 1 and "MGMT VMs are still on Proxmox: 9101" in r.stderr, r.stderr
+    r = _run_lab(fakes, FAIL="pve")
+    assert r.returncode == 1 and "can't tell whether MGMT VMs are left" in r.stderr, r.stderr
+    r = _run_lab(fakes, GONE="1")
+    assert r.returncode == 0 and "no MGMT VMs and no orphaned user-data ISOs left" in r.stdout, r.stderr
+    text = (ROOT / "hack" / "lab" / "mgmt.sh").read_text()
+    for fn in ("down", "leftovers"):
+        assert "/cluster/resources" not in _functions_in("mgmt.sh", fn), fn
+    assert "/cluster/resources" not in _functions_in("cluster.sh", "down")
+    assert "pve_init 2>/dev/null &&" not in text
+
+
+@pytest.mark.parametrize("script", ["cluster.sh", "mgmt.sh"])
+def test_the_template_is_looked_up_on_the_lab_node_only(script):
+    # #296 (comment): a node that refuses its list failed the lookup, and a same-named template
+    # on another node could be picked.
+    text = (ROOT / "hack" / "lab" / script).read_text()
+    lookups = re.findall(r"pve_vmid_by_name [^)]*\)", text)
+    assert lookups and all(call.endswith('"$PVE_NODE")') for call in lookups), lookups
+
+
+# #299: lab node image's "Already published?" read a published tag as half published. skopeo's
+# read failed (its output was thrown away) while oras read the disk; a saved login with an
+# expired GITHUB_TOKEN is the likely cause. The stubs answer as GHCR does through each tool.
+GHCR_STUBS = {
+    "skopeo": r'''#!/bin/bash
+echo "skopeo $*" >>"$CALLS"
+case "$1" in
+  login) cat >/dev/null; for a; do [[ "$prev" == --authfile ]] && echo '{"auths":{"ghcr.io":{"auth":"x"}}}' >"$a"; prev="$a"; done; exit 0;;
+  inspect) case "${SKOPEO:-ok}" in
+      ok) echo '{}';;
+      absent) echo "time=x level=fatal msg=\"Error parsing image name ${@: -1}: reading manifest in ghcr.io/o/dciab-node: manifest unknown\"" >&2; exit 1;;
+      stale) echo "level=fatal msg=\"Error parsing image name ${@: -1}: unable to retrieve auth token: invalid username/password: unauthorized: authentication required\"" >&2; exit 1;;
+    esac;;
+esac
+''',
+    "oras": r'''#!/bin/bash
+echo "oras $*" >>"$CALLS"
+case "${ORAS:-ok}" in
+  ok) echo '{}';;
+  absent) echo "Error: ${@: -1}: not found" >&2; exit 1;;
+  stale) echo "Error: failed to fetch ${@: -1}: GET \"https://ghcr.io/token\": response status code 403: denied: denied" >&2; exit 1;;
+esac
+''',
+    "sudo": '#!/bin/bash\necho "sudo $*" >>"$CALLS"\n',
+}
+
+
+def _ghcr_env(tmp_path, **env):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in GHCR_STUBS.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    (tmp_path / "calls").touch()
+    (tmp_path / "out").touch()
+    (tmp_path / "summary").touch()
+    return {"PATH": f"{bin_dir}:/usr/bin:/bin", "CALLS": str(tmp_path / "calls"), "RUNNER_TEMP": str(tmp_path),
+            "GH_TOKEN": "tok", "GITHUB_ACTOR": "ci", "GITHUB_REPOSITORY_OWNER": "Owner",
+            "GITHUB_OUTPUT": str(tmp_path / "out"), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), **env}
+
+
+def _step(workflow, job, name):
+    return next(s for s in load(workflow)["jobs"][job]["steps"] if s.get("name") == name)
+
+
+@pytest.mark.parametrize("skopeo,oras,rc,expect", [
+    ("ok", "ok", 0, "skip=true"),
+    ("absent", "absent", 0, "skip=false"),
+    ("absent", "ok", 1, "is half published (image: false, disk: true)"),
+    ("stale", "ok", 1, "can't tell whether ghcr.io/owner/dciab-node:T is published"),   # #299's run
+    ("ok", "stale", 1, "can't tell whether ghcr.io/owner/dciab-node-disk:T-proxmox is published"),
+])
+def test_node_image_already_published_tells_absent_from_cant_read(tmp_path, skopeo, oras, rc, expect):
+    run = _step("lab-node-image.yml", "image", "Already published?")["run"]
+    env = _ghcr_env(tmp_path, TAG="T", SKOPEO=skopeo, ORAS=oras)
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT, env=env)
+    out = r.stdout + r.stderr + (tmp_path / "out").read_text()
+    assert r.returncode == rc and expect in out, out
+    if skopeo == "stale":
+        assert "unauthorized: authentication required" in r.stderr and "half published" not in out
+    calls = (tmp_path / "calls").read_text()
+    auth = str(tmp_path / "ghcr-auth.json")
+    # The job's own fresh login, read by both tools: never a saved one.
+    assert f"skopeo login --authfile {auth} -u ci --password-stdin ghcr.io" in calls
+    assert f"skopeo inspect --raw --authfile {auth} docker://ghcr.io/owner/dciab-node:T" in calls
+    if skopeo != "stale":
+        assert f"oras manifest fetch --registry-config {auth} ghcr.io/owner/dciab-node-disk:T-proxmox" in calls
+    assert "tok" not in calls                                  # the token goes on stdin
+
+
+def test_ghcr_has_never_takes_a_failed_read_or_a_tag_for_absent(tmp_path):
+    lib = (ROOT / "hack/lab/ghcr.sh").read_text()
+
+    def has(kind, ref, **env):
+        r = subprocess.run(["bash", "-c", lib + f'ghcr_login\nghcr_has {kind} "{ref}"'], capture_output=True, text=True,
+                           cwd=ROOT, env=_ghcr_env(tmp_path, **env))
+        return r.returncode, r.stderr
+
+    assert has("image", "ghcr.io/o/i:t")[0] == 0
+    assert has("image", "ghcr.io/o/i:t", SKOPEO="absent")[0] == 1
+    assert has("artifact", "ghcr.io/o/d:t", ORAS="absent")[0] == 1
+    rc, err = has("image", "ghcr.io/o/i:t", SKOPEO="stale")
+    assert rc == 2 and "can't tell whether ghcr.io/o/i:t is on GHCR" in err and "unauthorized" in err
+    assert has("artifact", "ghcr.io/o/d:t", ORAS="stale")[0] == 2
+    # A tag that holds a word of an "absent" message still needs the registry to say it.
+    assert has("image", "ghcr.io/o/i:v1-manifest-unknown-not-found", SKOPEO="stale")[0] == 2
+    # Without this job's login, no read happens at all.
+    (tmp_path / "ghcr-auth.json").unlink()
+    r = subprocess.run(["bash", "-c", lib + 'ghcr_has image ghcr.io/o/i:t'], capture_output=True, text=True,
+                       cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert r.returncode == 2 and "run ghcr_login first" in r.stderr
+
+
+def test_ghcr_login_is_private_to_the_job_and_cleanup_removes_it(tmp_path):
+    lib = (ROOT / "hack/lab/ghcr.sh").read_text()
+    auth = tmp_path / "ghcr-auth.json"
+    subprocess.run(["bash", "-c", lib + "ghcr_login"], check=True, cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert auth.stat().st_mode & 0o077 == 0
+    subprocess.run(["bash", "-c", lib + "ghcr_logout"], check=True, cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert not auth.exists() and "sudo -n podman logout ghcr.io" in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.parametrize("workflow", ["lab-node-image.yml", "lab-runner-image.yml"])
+def test_publish_workflows_use_the_jobs_own_login_and_clean_it_up(workflow):
+    job = load(workflow)["jobs"]["image"]
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    for saved_login in ("podman login", "oras login", '"$oras" login', ">/dev/null 2>&1; then"):
+        assert saved_login not in runs, saved_login
+    assert ". hack/lab/ghcr.sh" in runs and "ghcr_login" in runs
+    for line in runs.splitlines():
+        if "podman push" in line:
+            assert '--authfile "$auth"' in line, line
+        if "oras" in line and ("push" in line or "manifest fetch" in line):
+            assert '--registry-config "$auth"' in line, line
+        if line.strip().startswith("skopeo inspect") or "$(skopeo inspect" in line:
+            assert '--authfile "$auth"' in line, line
+    cleanup = job["steps"][-1]
+    assert cleanup["name"] == "Clean up" and cleanup["if"] == "always()" and "ghcr_logout" in cleanup["run"]
+    # Every step that reads or writes GHCR has this job's token.
+    for step in job["steps"]:
+        if "ghcr_login" in step.get("run", ""):
+            assert step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}", step["name"]
+
+
+@pytest.mark.parametrize("workflow", ["lab-node-image.yml", "lab-runner-image.yml"])
+def test_roots_saved_login_is_forgotten_before_root_pulls_anything(workflow, tmp_path):
+    # PR #317 review: root pulled the build's base image from GHCR with its stale saved login,
+    # which was only removed in the cleanup at the end.
+    steps = load(workflow)["jobs"]["image"]["steps"]
+    names = [s.get("name") for s in steps]
+    forget = names.index("Forget root's saved GHCR login")
+    assert "ghcr_forget_root" in steps[forget]["run"]
+    first_root = next(i for i, s in enumerate(steps) if "sudo " in s.get("run", "") and i != forget)
+    assert forget < first_root, names
+    lib = (ROOT / "hack/lab/ghcr.sh").read_text()
+    subprocess.run(["bash", "-c", lib + "ghcr_forget_root"], check=True, cwd=ROOT, env=_ghcr_env(tmp_path))
+    assert "sudo -n podman logout ghcr.io" in (tmp_path / "calls").read_text()
+
+
+def test_ghcr_sh_is_shellchecked_by_ci():
+    assert "hack/lab/ghcr.sh" in shellchecked()          # hack/lint.sh, CI's one shellcheck entry point
+
+
+@pytest.mark.parametrize("skopeo,oras,expect,pushed", [
+    ("ok", "absent", "appeared on GHCR during this run", False),
+    ("absent", "ok", "appeared on GHCR during this run", False),
+    ("stale", "absent", "can't tell whether ghcr.io/owner/dciab-node:T is published", False),
+    ("absent", "stale", "can't tell whether ghcr.io/owner/dciab-node-disk:T-proxmox is published", False),
+    ("absent", "absent", "", True),
+])
+def test_node_image_publish_rechecks_with_the_same_rules(tmp_path, skopeo, oras, expect, pushed):
+    run = _step("lab-node-image.yml", "image", "Publish (main only; each tag once)")["run"]
+    env = _ghcr_env(tmp_path, TAG="T", K8S="v1", SKOPEO=skopeo, ORAS=oras)
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT, env=env)
+    calls = (tmp_path / "calls").read_text()
+    assert expect in r.stdout + r.stderr, r.stdout + r.stderr
+    assert ("sudo podman push --authfile" in calls) is pushed, calls
+
+
+def test_runner_image_publish_stops_when_it_cannot_tell_rather_than_pushing(tmp_path):
+    # #299's pattern in lab-runner-image.yml: a failed read meant "not published", then a push.
+    run = _step("lab-runner-image.yml", "image", "Publish (main only; each tag once)")["run"]
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT,
+                       env=_ghcr_env(tmp_path, TAG="T", SKOPEO="stale"))
+    calls = (tmp_path / "calls").read_text()
+    assert r.returncode == 1 and "can't tell whether ghcr.io/owner/dciab-rocky-bootc-base:" in r.stdout + r.stderr
+    assert "podman push" not in calls
+
+
+# #288: one site-config builder for mgmt.sh config and template.sh dciab.
+SITE_ENV = {"PVE_URL": "https://pve.invalid:8006", "CAPMOX_TOKEN_ID": "capmox@pve!dciab", "PVE_TOKEN_ID": "pub@pve!x",
+            "PVE_TLS_FINGERPRINT": ":".join(["AB"] * 32)}
+ADMIN_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBcZ ci"
+AGE = ["age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+       "age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj"]
+
+
+def _site(tmp_path, purpose, *recipients, **env):
+    """lab_site_config from pve.sh, with an `ip` that answers as the lab runner's route does."""
+    key = tmp_path / "admin-key.pub"
+    key.write_text(ADMIN_KEY + "\n")
+    gw = yaml.safe_load((ROOT / "handoff/lab/network.yaml").read_text())["network"]["gateway"]
+    host = gw.rsplit(".", 1)[0] + ".50"
+    fake_ip = 'ip() { [[ "$*" == "-4 route get %s" ]] && echo "%s dev enp6s19 src %s uid 1000"; }\n' % (gw, gw, host)
+    script = ". hack/lab/pve.sh\n" + fake_ip + \
+        f"lab_site_config {purpose} 9005 {key} {' '.join(recipients)}\n"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **SITE_ENV, **env})
+    return r, host
+
+
+def test_one_site_config_builder_serves_both_lab_runs():
+    for script in ("mgmt.sh", "template.sh"):
+        text = (ROOT / "hack/lab" / script).read_text()
+        assert "<<'PY' >" not in text and "examples/proxmox.yaml" not in text, script
+        assert "ip -4 route get" not in text, script
+    assert "lab_site_config mgmt " in _functions_in("mgmt.sh", "config")
+    assert "lab_site_config templates " in _functions("dciab_publish")
+
+
+def test_the_site_configs_share_the_lab_and_differ_only_where_their_runs_do(tmp_path):
+    r, host = _site(tmp_path, "templates")
+    assert r.returncode == 0, r.stderr
+    tpl = yaml.safe_load(r.stdout)
+    r, _ = _site(tmp_path, "mgmt", *AGE)
+    assert r.returncode == 0, r.stderr
+    mgmt = yaml.safe_load(r.stdout)
+    n = yaml.safe_load((ROOT / "handoff/lab/network.yaml").read_text())
+    for c in (tpl, mgmt):
+        s, px = c["spec"], c["spec"]["platform"]["proxmox"]
+        assert px["templateID"] == 9005 and px["nodes"] == [n["proxmox"]["node"]] and "vlanTag" not in px
+        assert px["credentials"] == {"tokenID": "capmox@pve!dciab", "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}
+        assert s["bootstrap"]["address"] == host and s["bootstrap"]["interface"] == "enp6s19"
+        assert s["identity"]["initialAdmins"][0]["sshPublicKey"] == ADMIN_KEY
+        assert s["network"]["nodes"]["gateway"] == n["network"]["gateway"]
+        assert s["clusters"]["mgmt"]["apiVIP"] == n["clusters"]["mgmt"]["apiVIP"]
+        assert s["storage"]["block"]["provider"] == "longhorn"
+    # Only dciab templates gets the publisher token; only seed/mgmt get recipients, MGMT's size and OIDC.
+    assert tpl["spec"]["platform"]["proxmox"]["templateImport"]["credentials"]["tokenID"] == "pub@pve!x"
+    assert "templateImport" not in mgmt["spec"]["platform"]["proxmox"]
+    assert mgmt["spec"]["bootstrap"]["recipients"] == AGE
+    assert mgmt["spec"]["clusters"]["mgmt"]["workerPools"] == []
+    assert mgmt["spec"]["clusters"]["mgmt"]["controlPlane"]["replicas"] == 3
+    assert mgmt["spec"]["identity"]["provider"] == "external"
+    example = yaml.safe_load((ROOT / "examples/proxmox.yaml").read_text())["spec"]
+    assert tpl["spec"]["bootstrap"].get("recipients") == example["bootstrap"].get("recipients")
+    assert tpl["spec"]["identity"].get("provider") == example["identity"].get("provider")
+    assert tpl["spec"]["clusters"]["mgmt"].get("controlPlane") == example["clusters"]["mgmt"].get("controlPlane")
+    # Both are valid site configs.
+    for name, c in (("tpl", tpl), ("mgmt", mgmt)):
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(c, sort_keys=False))
+        v = subprocess.run([str(ROOT / "dciab"), "validate", str(path)], capture_output=True, text=True, cwd=ROOT,
+                           env={**os.environ, "DCIAB_PVE_TOKEN": "x", "DCIAB_TEMPLATE_TOKEN": "y"})
+        assert v.returncode == 0, (name, v.stdout + v.stderr)
+
+
+def test_the_site_config_builder_refuses_what_its_run_cant_use(tmp_path):
+    r, _ = _site(tmp_path, "mgmt")
+    assert r.returncode != 0 and "mgmt needs at least one --recipient" in r.stderr
+    r, _ = _site(tmp_path, "templates", "age1one")
+    assert r.returncode != 0 and "templates takes no --recipient" in r.stderr
+    r, _ = _site(tmp_path, "templates", PVE_TOKEN_ID="")
+    assert r.returncode != 0 and "PVE_TOKEN_ID is not set" in r.stderr and "Traceback" not in r.stderr
+    # No route to the lab: a message, not a config with an empty address.
+    script = f". hack/lab/pve.sh\nip() {{ :; }}\nlab_site_config templates 9005 {tmp_path}/k\n"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **SITE_ENV})
+    assert r.returncode != 0 and "no route to the lab gateway" in r.stderr and not r.stdout
+    # PR #317 review: when ip itself fails (no route at all), errexit ended the script on ip's error.
+    script = ("set -euo pipefail\n. hack/lab/pve.sh\nip() { echo 'RTNETLINK answers: Network is unreachable' >&2; return 2; }\n"
+              f"lab_site_config templates 9005 {tmp_path}/k\n")
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={"PATH": "/usr/bin:/bin", **SITE_ENV})
+    assert r.returncode != 0 and "no route to the lab gateway" in r.stderr and not r.stdout

@@ -56,57 +56,16 @@ payload() {
 }
 
 config() {
-  local tpl_name="${1:?template name}" tpl addr iface
+  local tpl_name="${1:?template name}" tpl
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  tpl="$(pve_vmid_by_name "$tpl_name")" || lab_die "can't look up $tpl_name"
-  [[ -n "$tpl" ]] || lab_die "no template called $tpl_name"
-  addr="$(ip -4 route get "$(lab_get network.gateway)" | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
-  iface="$(ip -4 route get "$(lab_get network.gateway)" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
+  tpl="$(pve_vmid_by_name "$tpl_name" "$PVE_NODE")" || lab_die "can't look up $tpl_name"
+  [[ -n "$tpl" ]] || lab_die "no template called $tpl_name on $PVE_NODE"
   "$PAYLOAD/bin/age-keygen" -o "$LAB_DIR/age1.key" 2>/dev/null; "$PAYLOAD/bin/age-keygen" -o "$LAB_DIR/age2.key" 2>/dev/null
   ssh-keygen -q -t ed25519 -N '' -f "$LAB_DIR/admin-key" <<<y >/dev/null 2>&1 || true
-  TPL="$tpl" ADDR="$addr" IFACE="$iface" R1="$("$PAYLOAD/bin/age-keygen" -y "$LAB_DIR/age1.key")" \
-  R2="$("$PAYLOAD/bin/age-keygen" -y "$LAB_DIR/age2.key")" PUB="$(cat "$LAB_DIR/admin-key.pub")" \
-  python3 - <<'PY' > "$CONFIG"
-import os, yaml
-root = os.environ.get("ROOT_DIR", ".")
-n = yaml.safe_load(open(os.environ.get("LAB_NETWORK", "handoff/lab/network.yaml")))
-c = yaml.safe_load(open("examples/proxmox.yaml"))
-s, px, net, site, m = c["spec"], c["spec"]["platform"]["proxmox"], n["network"], n["site"], n["clusters"]["mgmt"]
-px.update(url=os.environ["PVE_URL"] + "", tlsFingerprint=os.environ["PVE_TLS_FINGERPRINT"], nodes=[n["proxmox"]["node"]],
-          templateNode=n["proxmox"]["node"], templateID=int(os.environ["TPL"]), storage=n["proxmox"]["storage"],
-          bridge=n["proxmox"]["bridge"])
-px.pop("vlanTag", None); px["credentials"]["tokenID"] = os.environ["CAPMOX_TOKEN_ID"]
-s["bootstrap"].update(interface=os.environ["IFACE"], address=os.environ["ADDR"], managementVLAN="untagged",
-                      recipients=[os.environ["R1"], os.environ["R2"]])
-s["network"].update(domain=site["domain"], upstreamResolvers=net["dns"], dnsServiceIPs=site["dnsServiceIPs"])
-s["network"].pop("isolated", None); s["network"].pop("storage", None)
-s["time"] = {"servedBy": "site", "servers": net["ntp"]}
-node = n["proxmox"]["node"]
-s["failureDomains"] = {"domains": [{"name": node, "proxmox": {"node": node}}],
-                       "notHighlyAvailable": {"reason": "the lab has one Proxmox node"}}
-s["network"]["nodes"] = {"cidr": ".".join(net["gateway"].split(".")[:3]) + ".0/%d" % net["prefix"], "gateway": net["gateway"], "vlan": 1}
-s["clusters"]["mgmt"].update(apiVIP=m["apiVIP"], nodeIPRange=m["nodeIPRange"], lbPool=site["lbPool"],
-                             podCIDR=m["podCIDR"], serviceCIDR=m["serviceCIDR"],
-                             controlPlane={"replicas": 3, "cpu": 2, "memoryGiB": 4, "diskGiB": 25}, workerPools=[])
-i = s["clusters"]["infra"]
-i.update(apiVIP=site["infra"]["apiVIP"], nodeIPRange=site["infra"]["nodeIPRange"], lbPool=site["infra"]["lbPool"],
-         podCIDR=site["infra"]["podCIDR"], serviceCIDR=site["infra"]["serviceCIDR"])
-i.pop("storageIPRanges", None)
-s["pki"] = {"mode": "generate-root", "commonName": "DCiaB lab root CA"}
-s["identity"]["initialAdmins"] = [{"username": "ci", "email": "ci@lab.invalid", "sshPublicKey": os.environ["PUB"]}]
-# INFRA's block storage (INFRA isn't built here): Longhorn needs no token of its own. MGMT
-# gets none (ADR 0008, decision 4a); checks verifies that.
-s["storage"] = {"block": {"provider": "longhorn", "longhorn": {"replicaCount": 2}}}
-# MGMT's API trusts a site OIDC issuer (provider external, ADR 0008 decision 3), so checks can
-# verify the AuthenticationConfiguration on a real API server and the role bindings. Nothing
-# answers at the issuer's URL: the API server must load the file and keep serving anyway.
-s["identity"].update(provider="external", consumers=["kubernetes"], roles={"viewer": "dciab-lab-viewers"},
-                     external={"issuer": "https://sso.lab.invalid/realms/dciab",
-                               "claims": {"username": "preferred_username", "groups": "groups"},
-                               "clients": {"kubernetes": {"clientID": "dciab-lab"}}})
-s["backup"]["targets"]["site"] = {"url": "nfs://%s:/exports/longhorn" % net["gateway"]}
-print(yaml.safe_dump(c, sort_keys=False))
-PY
+  # The lab's site config (hack/lab/site_config.py, shared with template.sh): MGMT's size, the
+  # bootstrap's age recipients and a site OIDC issuer on top of what every lab site has.
+  lab_site_config mgmt "$tpl" "$LAB_DIR/admin-key.pub" \
+    "$("$PAYLOAD/bin/age-keygen" -y "$LAB_DIR/age1.key")" "$("$PAYLOAD/bin/age-keygen" -y "$LAB_DIR/age2.key")" > "$CONFIG"
   DCIAB_PVE_TOKEN="$CAPMOX_TOKEN_SECRET" "$ROOT/dciab" validate "$CONFIG"
 }
 
@@ -262,31 +221,31 @@ down() {
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"
   if sk mgmt -n cluster-mgmt get cluster mgmt >/dev/null 2>&1; then sk mgmt -n cluster-mgmt delete cluster mgmt --wait=false
   elif sk bootstrap -n cluster-mgmt get cluster mgmt >/dev/null 2>&1; then sk bootstrap -n cluster-mgmt delete cluster mgmt --wait=false; fi
-  pve_init 2>/dev/null && for _ in $(seq 1 90); do
-    pve GET "/cluster/resources?type=vm" | jq -e 'any(.[]; (.name // "") | startswith("mgmt-"))' >/dev/null || break
-    sleep 10
-  done
+  # Wait for MGMT's VMs to go; leftovers (below) decides. A subshell: pve_init's lab_die must
+  # not skip the rest of the cleanup.
+  ( pve_init && pve_wait_vms_gone mgmt- "$PVE_NODE" 900 ) || true
   sudo env KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name dciab-bootstrap || true
   for n in $(sudo podman ps -a --format '{{.Names}}' | grep -E '^dciab' || true); do sudo podman rm -f "$n"; done
   for p in $(sudo podman pod ps --format '{{.Name}}' | grep -E '^dciab' || true); do sudo podman pod rm -f "$p"; done
-  for a in $(lab_get site.dnsServiceIPs | jq -r '.[]'); do sudo ip addr del "$a/$(lab_get network.prefix)" dev "$(ip -4 route get "$(lab_get network.gateway)" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)" 2>/dev/null || true; done
+  for a in $(lab_get site.dnsServiceIPs | jq -r '.[]'); do sudo ip addr del "$a/$(lab_get network.prefix)" dev "$(lab_route_to_gateway dev)" 2>/dev/null || true; done
   sudo firewall-cmd --reload || true
   leftovers
 }
 
 # After down: MGMT's VMs are gone and CAPMOX deleted every bootstrap ISO it uploaded
 # (local:iso/user-data-<vmid>.iso) with its machine, so none is left for a VM that no longer exists.
+# Both from the node's own lists (pve_vms): /cluster/resources lags, and a row without its name
+# yet could pass the check while a VM remains. A list that can't be read fails the check.
 leftovers() {
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  local vms isos orphans start
-  vms="$(pve GET "/cluster/resources?type=vm")"
-  ! jq -e 'any(.[]; (.name // "") | startswith("mgmt-"))' <<<"$vms" >/dev/null \
-    || lab_die "MGMT VMs are still on Proxmox: $(jq -r '[.[] | select((.name // "") | startswith("mgmt-")) | .vmid] | join(", ")' <<<"$vms")"
+  local left vms isos orphans start
+  left="$(pve_vms_named mgmt- "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell whether MGMT VMs are left"
+  [[ -z "$left" ]] || lab_die "MGMT VMs are still on Proxmox: $(paste -sd, <<<"$left" | sed 's/,/, /g')"
   # CAPMOX may delete a VM before its ISO: give the ISO deletes 3 minutes to settle.
   start="$(date +%s)"
   while :; do
-    vms="$(pve GET "/cluster/resources?type=vm")"
-    isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")"
+    vms="$(pve_vms "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell which ISOs are orphaned"
+    isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")" || lab_die "can't list the ISOs on $PVE_NODE's local storage"
     orphans="$(jq -r --argjson vms "$vms" '[$vms[].vmid | tostring] as $ids
       | .[] | .volid | select(test("^local:iso/user-data-[0-9]+\\.iso$"))
       | select((capture("user-data-(?<id>[0-9]+)").id) as $id | $ids | index($id) | not)' <<<"$isos")"

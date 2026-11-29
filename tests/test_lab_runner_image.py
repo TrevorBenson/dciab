@@ -96,7 +96,7 @@ def test_the_published_base_is_pushed_once_per_recipe_commit():
     publish = next(s for s in wf()["jobs"]["image"]["steps"] if s.get("name", "").startswith("Publish"))
     run = publish["run"]
     assert "dciab-rocky-bootc-base:$manifest-$commit" in run
-    assert "skopeo inspect" in run.split("dciab-rocky-bootc-base:$manifest-$commit", 1)[1].split("podman push", 1)[0]
+    assert 'published image "$base"' in run.split("dciab-rocky-bootc-base:$manifest-$commit", 1)[1].split("podman push", 1)[0]
 
 
 def test_publish_uses_oras_from_the_runner_and_checks_each_artifact_alone():
@@ -105,8 +105,8 @@ def test_publish_uses_oras_from_the_runner_and_checks_each_artifact_alone():
     publish = next(s for s in wf()["jobs"]["image"]["steps"] if s.get("name", "").startswith("Publish"))["run"]
     assert "images/lab-runner/build/bin/oras" not in publish
     assert 'oras=oras' in publish
-    assert 'skopeo inspect --raw "docker://$image"' in publish
-    assert '"$oras" manifest fetch "$disk"' in publish
+    assert 'if published image "$image"; then' in publish      # hack/lab/ghcr.sh, with the job's own login
+    assert 'if published artifact "$disk"; then' in publish
     assert "exit 0" not in publish
 
 

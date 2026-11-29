@@ -69,12 +69,12 @@ Every job has root on this VM and reaches real infrastructure. The repository is
 
 ## Published image (CI builds it, the lab only pulls)
 
-The workflow `.github/workflows/lab-runner-image.yml` builds the base, the image and the qcow2 disk on a GitHub-hosted runner. A pull request builds everything and publishes nothing. On `main` it publishes, once per tag, to GHCR:
+The workflow `.github/workflows/lab-runner-image.yml` builds the base, the image and the qcow2 disk on the lab runner itself (a hosted runner can't build the Rocky bootc base), on a push to `main` or a dispatch of `main`, and publishes them, once per tag, to GHCR:
 
 - `ghcr.io/<owner>/dciab-lab-runner:<tag>`: the bootc image (for `bootc switch`/`upgrade` on a running runner)
 - `ghcr.io/<owner>/dciab-lab-runner-disk:<tag>`: the qcow2 plus its sha256, as an OCI artifact (for a new VM)
 
-The tag is `<VERSION>-<id>` (`hack/lab/runner-image-id.sh`): it changes when the image would. After the first publish, pin both digests in `bundle.lock` (`labRunner.image`, `labRunner.disk`), as for the other published images, and make the packages public (GitHub: the package's settings) so the lab can pull without a login.
+The tag is `<VERSION>-<id>` (`hack/lab/runner-image-id.sh`): it changes when the image would. Every read and push uses a fresh login of the job's own (`hack/lab/ghcr.sh`, an auth file under `$RUNNER_TEMP`), never a saved one, and a read that fails for any reason but "no such tag" stops the publish with the registry's message, so a published tag is never taken as absent and pushed over. After the first publish, pin both digests in `bundle.lock` (`labRunner.image`, `labRunner.disk`), as for the other published images, and make the packages public (GitHub: the package's settings) so the lab can pull without a login.
 
 To create the runner VM you then need no build and no root:
 
@@ -110,6 +110,8 @@ write_files:
     permissions: "0600"
     content: <token>
 ```
+
+That drive's data also asks for a package upgrade (Proxmox VE's `ciupgrade` defaults to on), which a bootc image can't do (`/usr` is read-only). The image drops cloud-init's package module, with the node image's own script (`images/node-bootc/no-package-module.py`, see "No package upgrades from cloud-init" in `images/node-bootc/README.md`), so cloud-init doesn't try (and fail).
 
 Instead of `write_files`, you can copy both files in over SSH after the first boot (`install -m 0600`) and then run `systemctl start dciab-lab-runner`. Either way, without `runner.conf` the service stays off. The root filesystem grows to fill the disk at boot (`dciab-growroot`, shared with the node image). Size it for kind plus the seed registry: 8 vCPU, 16 GiB RAM, a 100 GiB disk. It needs a NIC on every network a test reaches: the hypervisor API, and the node network that cluster VIPs live on.
 
