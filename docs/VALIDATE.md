@@ -35,12 +35,36 @@ Exit codes: `0` valid (warnings allowed), `1` not valid, `2` could not run. `--o
 - **YAML traps**: duplicate keys are rejected, and values YAML silently turns into numbers or booleans (unquoted MACs, fingerprints) get a "put the value in quotes" hint.
 - **Address plan**: every address and range sits inside its network, and no two overlap; node ranges fit every node plus one spare; pod, service, node, bare-metal and BMC networks don't overlap.
 - **References**: workload cluster classes match the platform, bare-metal pools name real networks and images, host selectors match enough hosts, and boot MACs and BMCs are unique.
-- **Failure domains** (`spec.failureDomains`, ADR 0010): domains are unique and match the platform (a Proxmox domain is one PVE node, named after it); clusters, pools and hosts name declared domains; fewer than three domains need `notHighlyAvailable.reason`, which is then a warning on every run. Warnings also cover a control plane with more nodes than domains, a Proxmox control plane `r1` can't spread, too few bare-metal hosts in a domain, and vSphere cluster modules turned off.
+- **Failure domains** (`spec.failureDomains`, ADR 0010):
+  - Domains are unique and match the platform. A Proxmox domain is one PVE node, named after it, and no node is in two.
+  - Clusters, pools and hosts name declared domains.
+  - Each pool becomes one MachineDeployment per domain, `<pool>-<domain>`. Those names must be unique and short enough.
+  - Fewer than three domains that MGMT and INFRA can use need `notHighlyAvailable.reason`. It is then a warning on every run, saying what losing a domain stops.
+  - Warnings also cover a control plane with more nodes than domains, Longhorn `replicaCount` above MGMT's domains, a Proxmox control plane `r1` can't spread, too few bare-metal hosts in a domain, and vSphere cluster modules turned off.
 - **Storage networks** (`network.storage`): each cluster's `storageIPRanges` fit their network, don't overlap, and hold every node plus one; vSphere networks name a port group.
 - **Upstream DNS** (`network.upstreamResolvers`): an empty list is a warning unless `network.isolated: true` says the site has no DNS of its own; `isolated: true` with resolvers listed is a warning too.
 - **Secrets**: referenced files exist, aren't empty, and aren't readable by others; referenced environment variables are set.
 - **A bare site's Proxmox VE API** ([below](#before-the-hypervisors-are-installed)): `tlsFingerprint` is required unless `platform.proxmox.url` names a host `spec.hypervisors` installs; the CAPMOX token may be pending. `platform.proxmox.templateImport` (the token `dciab templates` uses) isn't CAPMOX's token.
-- **Day 0** (`spec.hypervisors`, `spec.time`): the hypervisor type matches the platform, host addresses fit the address plan, MACs and BMCs are unique across all servers, Proxmox hosts are in `platform.proxmox.nodes`, and the ESXi ISO matches `bundle.lock`. With `time.servedBy: dciab`, `time.servers` (when given) is exactly the DNS service IPs, and a site that serves its own clock gets a warning (one time source); with `servedBy: site`, `time.servers` are the site's and none is a DNS service IP.
+- **Day 0** (`spec.hypervisors`, `spec.time`):
+  - The hypervisor type matches the platform, and host addresses fit the address plan.
+  - MACs and BMCs are unique across all servers.
+  - Proxmox hosts are in `platform.proxmox.nodes`. On a fresh install's local storage (`local`, `local-lvm`, `local-zfs`), only the template node may be listed. The hosts aren't clustered, and a clone can't leave that node.
+  - The ESXi ISO matches `bundle.lock`.
+  - With `time.servedBy: dciab`, `time.servers` (when given) is exactly the DNS service IPs. A site that serves its own clock gets a warning: it has one time source.
+  - With `servedBy: site`, `time.servers` are the site's, and none is a DNS service IP.
+- **Providers** (`spec.storage`, `spec.identity`): [below](#providers).
+
+## Providers
+
+Each core service names a `provider`, DCiaB's own or the site's ([ADR 0008](adr/0008-provider-pattern.md)). The schema requires the chosen provider's settings block and forbids the others. Identity's checks are in [IDENTITY.md](IDENTITY.md#what-dciab-validate-checks). For block storage (`spec.storage.block`, [CONFIG.md](CONFIG.md#blockstorage)):
+
+- **A provider for INFRA.** `block.provider` is required and has no default; when it's missing, the error names the platform's usual choice (`vsphere-csi` on vSphere, `proxmox-csi` on Proxmox, `longhorn` on bare metal). The old form, `spec.storage.longhorn`, is a warning that prints the new form.
+- **Each tier's settings.** Each tier that gets block storage (INFRA; MGMT and workload clusters only through `overrides.mgmt` and `overrides.workload`) needs the settings block of its provider (optional for `vsphere-csi`), and an override can't carry another provider's settings. Without `overrides.mgmt`, a note says MGMT keeps no volumes.
+- **`ceph-csi` and `vendor-csi`.** Accepted so the config can be written (an error for MGMT, a warning for other tiers); see [ROADMAP.md](ROADMAP.md) for when they install.
+- **Platform fit.** `vsphere-csi` only on `vsphere`-class clusters, `proxmox-csi` only on `proxmox`-class clusters. With node-local storage (`proxmoxCSI.shared: false`) on a site with several failure domains, the cluster needs worker nodes ([addons/csi](../addons/csi/README.md#proxmox-csi-plugin)).
+- **Tokens.** The Proxmox CSI plugin's token must differ from CAPMOX's.
+- **Longhorn.** One replica is a warning (a volume is lost with its node), and so are more replicas than nodes holding Longhorn data. More than one replica on a vSphere datastore, or on Proxmox storage other than `local*`, is a warning: if that storage replicates, every write is replicated twice, so use the array's driver instead. Longhorn on Proxmox VMs is a warning, because it shares the root disk with etcd. On vSphere, the nodes Longhorn runs on need `dataDiskGiB`.
+- **Data disks.** `dataDiskGiB` is only for Longhorn: on Proxmox it is an error (CAPMOX can't give a machine a second disk yet), on a tier with another provider or none it is a warning, and it must differ from `diskGiB`, since the node finds the disk by its size.
 
 ## Before the hypervisors are installed
 
@@ -60,7 +84,7 @@ Once `post` is done, the token file must exist (the error says how to reopen its
 
 `./dciab validate dciab.yaml --live` also asks the site's services whether the config fits them. It is off by default so a config can be reviewed offline and in CI; run it from the bootstrap host (or another host on the site network) once the offline checks pass. Each request has a timeout (`--timeout SECONDS`, default 5) and the checks run in parallel. Secrets are read from their references, sent only in request headers, and never printed.
 
-- **Hypervisor API.** Proxmox: the API token is accepted (`/api2/json/version`), every node in `platform.proxmox.nodes` exists and is online, `templateID` is a template on `templateNode` (`dciab templates` publishes it), and `storage` and `bridge` exist on every node (pending on a bare site before `dciab hypervisors`, [above](#before-the-hypervisors-are-installed)). The `templateImport` token, when set, is accepted and has exactly the privileges [PROXMOX.md](PROXMOX.md#the-node-templates-token) lists. vSphere: the user can log in (`/api/session`), and the datacenter, cluster, datastore, network, folder, resource pool and template exist (folder and resource pool are matched by their last path component; a missing template is a warning, since some vCenter versions leave templates out of the VM list).
+- **Hypervisor API.** Proxmox: the API token is accepted (`/api2/json/version`), every node in `platform.proxmox.nodes` exists and is online, `templateID` is a template on `templateNode` (`dciab templates` publishes it), and `storage` and `bridge` exist on every node (pending on a bare site before `dciab hypervisors`, [above](#before-the-hypervisors-are-installed)). The `templateImport` token, when set, is accepted and has exactly the privileges [PROXMOX.md](PROXMOX.md#the-node-templates-token) lists. The Proxmox CSI plugin's token, when set, is checked the same way ([PROXMOX.md](PROXMOX.md#the-proxmox-csi-plugins-token)). vSphere: the user can log in (`/api/session`), and the datacenter, cluster, datastore, network, folder, resource pool and template exist (folder and resource pool are matched by their last path component; a missing template is a warning, since some vCenter versions leave templates out of the VM list).
 - **BMCs** (`spec.hypervisors.hosts`, `spec.baremetal.hosts`): Redfish answers, the credentials are accepted, the system in the address exists, and it has virtual media that takes CD/DVD images.
 - **NTP**: each `time.servers` entry answers an SNTP query, or each `time.upstream` entry when DCiaB serves NTP itself (`servedBy: dciab`). An offset of more than a second from this host's clock is a warning.
 - **Upstream DNS**: each `network.upstreamResolvers` entry answers a recursive query for the config's host names outside `network.domain`; a refusal or silence is an error, a name it can't resolve is a warning.

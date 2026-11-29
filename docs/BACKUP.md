@@ -213,12 +213,4 @@ Never import an export into a management cluster while another one still manages
 
 ## Not built yet
 
-What ADR 0009 decides that DCiaB doesn't do yet:
-
-- The off-site copier (rclone, ADR 0009, decision 8): until it exists, nothing is copied off site; `validate` says so.
-- `dciab backup export` for `mode: removable`, and the `dciab status` reminder when the last export is old.
-- The S3 shim for NFS-only sites (decision 4a), which comes with OpenBao and CloudNativePG.
-- `validate --live` checks that both targets answer.
-- INFRA's backups (etcd, its services), Forgejo's push mirror (`gitMirror`) and the recovery bundle.
-- Workload clusters' etcd snapshot jobs (the schema and `validate` are ready).
-- A snapshot before every control plane change (an upgrade, a class revision change), and the restore drills in CI and at release.
+What ADR 0009 decides and DCiaB doesn't do yet is tracked in [ROADMAP.md](ROADMAP.md#backups).

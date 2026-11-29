@@ -659,7 +659,7 @@ AUTHENTICATION_CONFIG = "/etc/kubernetes/authentication/config.yaml"
 
 
 def test_installed_classes_use_structured_authentication():
-    """ADR 0008, decision 8: an AuthenticationConfiguration file with several issuers, no --oidc-* flags."""
+    """ADR 0008, decision 3 (amendment 3): an AuthenticationConfiguration file with several issuers, no --oidc-* flags."""
     for f in _installed_class_files():
         docs = _docs(f)
         text = f.read_text()
