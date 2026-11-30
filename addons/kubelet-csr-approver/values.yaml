@@ -14,8 +14,14 @@ providerRegex: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
 bypassDnsResolution: true
 allowedDnsNames: 1
 
-# It must run before any worker exists, and MGMT may have none (control plane only).
+# It must run before any worker exists, and MGMT may have none (control plane only). It runs
+# before the wait for every node (the control plane grows only once it does), so on vSphere
+# also before the CPI has initialized the first node: it checks each CSR's addresses against
+# the node IP ranges, not the node's.
 tolerations:
   - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+  - key: node.cloudprovider.kubernetes.io/uninitialized
     operator: Exists
     effect: NoSchedule
