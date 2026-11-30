@@ -10,7 +10,7 @@ $ python hack/fetch_crds.py      # CAPI and provider CRDs pinned in bundle.lock;
 $ python -m pytest
 ```
 
-DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, also run `hack/lint.sh` (shellcheck on every shell script, as CI runs it).
+DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, run `hack/check.sh`: what CI's quick jobs run, failing if a test CI runs was skipped (`--allow-skips` to let it). To run it before every push: `git config core.hooksPath .githooks`.
 
 ## What CI checks
 

@@ -17,9 +17,7 @@ DCiaB is built by a **planner** (Claude in a cloud session: writes the code and 
 - **Every version lives in `bundle.lock`.** Never inline a version in a chart or script.
 - **Product docs stay product-focused.** `README.md`, `docs/` and component READMEs describe DCiaB for any site. Lab specifics and test nuances belong under `handoff/` (`LAB.md`, tasks, reports); see [handoff/README.md](handoff/README.md#product-docs-vs-test-context).
 - **Never commit secrets, built images, ISOs or large binaries.** Node images are built from the recipe in `images/node-bootc/` by CI on the lab runner: `lab-template.yml` makes the lab's Proxmox template, and `lab-node-image.yml` publishes the disks to GHCR, pinned in `bundle.lock` (`nodeImages.published`) once published. Use what CI builds; don't build images by hand.
-- **Before pushing, run:**
-  - `python3 -m pytest -q`
-  - `hack/lint.sh` (shellcheck on every tracked shell script, as CI runs it)
+- **Before pushing, run `hack/check.sh`**: what CI's quick jobs run (the CRDs, the whole pytest suite, `hack/lint.sh`, the config docs and frozen-classes checks). It fails if a test CI runs was skipped; `--allow-skips` when a tool such as helm can't be installed. `git config core.hooksPath .githooks` runs it before every push.
 - **Test in CI, on the right runner.** Every change adds or updates the CI that proves it, so the result is a pass or fail in GitHub Actions, not an agent session.
   - **Hosted runners** (`.github/workflows/ci.yml`): unit tests, schema and validate, chart renders, the kind e2e, the seed and services jobs. Anything that needs no real infrastructure.
   - **The self-hosted lab runner** (`runs-on: [self-hosted, dciab-lab]`): anything that needs real infrastructure. Usually a reusable `lab-*.yml` that `lab.yml` chains, or its own `workflow_dispatch` entry point. `tests/test_lab_runner.py` enforces the trigger, concurrency and pinning rules ([images/lab-runner/README.md](images/lab-runner/README.md) explains them); also give jobs `permissions: contents: read` and clean up what they create. Lab workflows run from `main` only, so the PR says which lab run proves it after merge.
