@@ -33,7 +33,8 @@ jobs:
           key: crds-${{ hashFiles('bundle.lock') }}
       - name: Fetch the CRDs pinned in bundle.lock
         run: python hack/fetch_crds.py
-      - run: python -m pytest -n auto -v
+      # pin_lag tests run in the pins job: they wait on an image only main publishes.
+      - run: python -m pytest -n auto -v -m "not pin_lag"
       - name: Schema is valid JSON Schema 2020-12
         run: python -c "import json; from jsonschema import Draft202012Validator as V; V.check_schema(json.load(open('schema/dciab.schema.json')))"
       - name: docs/CONFIG.md matches the schema, and every schema key has a description
@@ -560,7 +561,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/dockerhub-mirror
@@ -641,23 +641,35 @@ jobs:
             -indev /t/host-isos-tagged/pve01.iso -extract /answer.toml /t/tagged-got.toml -extract "/$hook" /t/tagged-got.sh
           diff "$RUNNER_TEMP/tagged-expected.toml" "$RUNNER_TEMP/tagged-got.toml"
           diff "$RUNNER_TEMP/tagged-expected.sh" "$RUNNER_TEMP/tagged-got.sh"
-      - name: Publish (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Published name
+        id: dest
         env:
           TAG: ${{ steps.build.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # Assign before echo: a failure inside "$(...)" in an echo wouldn't fail the step.
           version="$(podman run --rm --entrypoint dpkg-query "$TAG" -W -f '${Version}' proxmox-auto-install-assistant)"
-          dest="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-pve-assistant:$version"
-          # Log in first: skopeo reads the same auth file, so the check below also sees a private package.
-          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          # A version is published once: bundle.lock pins its digest, so it's never overwritten.
-          if skopeo inspect --raw "docker://$dest" >/dev/null 2>&1; then
-            echo "already published: $dest"; exit 0
-          fi
-          podman push --digestfile "$RUNNER_TEMP/digest" "$TAG" "docker://$dest"
-          echo "published: $dest@$(cat "$RUNNER_TEMP/digest")  (pin it as bundle.lock images.pveAssistant)"
+          [[ -n "$version" ]] || { echo "::error::no assistant version"; exit 1; }
+          echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-pve-assistant:$version" >> "$GITHUB_OUTPUT"
+      - name: Save the tested image for the publish job
+        # Every run saves it and reads it back as the publish job will, so PRs test that path;
+        # only main uploads it.
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+          DEST: ${{ steps.dest.outputs.dest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/publish"
+          printf '%s\n' "$DEST" > "$RUNNER_TEMP/publish/dest"
+          podman save --format oci-archive -o "$RUNNER_TEMP/publish/image.tar" "$TAG"
+          skopeo inspect --raw "oci-archive:$RUNNER_TEMP/publish/image.tar" >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: image-pve-assistant
+          path: ${{ runner.temp }}/publish
+          retention-days: 1
+          if-no-files-found: error
 
   day0-chrony:
     # DCiaB's Day 0 chrony image, built here and never at the site (its build installs chrony
@@ -668,7 +680,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/dockerhub-mirror
@@ -691,23 +702,36 @@ jobs:
           if [[ "$tagged" != *"-$id" ]]; then
             echo "::warning::bundle.lock day0.images.chrony (${pinned:-unpinned}) isn't built from this recipe ($id); pin the image this job publishes on main"
           fi
-      - name: Publish (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Published name
+        id: dest
         env:
           TAG: ${{ steps.build.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # Assign before echo: a failure inside "$(...)" in an echo wouldn't fail the step.
           version="$(podman run --rm --entrypoint rpm "$TAG" -q --qf '%{VERSION}-%{RELEASE}' chrony)"
-          dest="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-day0-chrony:$version-$(images/day0-chrony/build.sh --recipe-id)"
-          # Log in first: skopeo reads the same auth file, so the check below also sees a private package.
-          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          # A version is published once: bundle.lock pins its digest, so it's never overwritten.
-          if skopeo inspect --raw "docker://$dest" >/dev/null 2>&1; then
-            echo "already published: $dest"; exit 0
-          fi
-          podman push --digestfile "$RUNNER_TEMP/digest" "$TAG" "docker://$dest"
-          echo "published: $dest@$(cat "$RUNNER_TEMP/digest")  (pin it as bundle.lock day0.images.chrony)"
+          id="$(images/day0-chrony/build.sh --recipe-id)"
+          [[ -n "$version" && -n "$id" ]] || { echo "::error::no chrony version or recipe id"; exit 1; }
+          echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-day0-chrony:$version-$id" >> "$GITHUB_OUTPUT"
+      - name: Save the tested image for the publish job
+        # Every run saves it and reads it back as the publish job will, so PRs test that path;
+        # only main uploads it.
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+          DEST: ${{ steps.dest.outputs.dest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/publish"
+          printf '%s\n' "$DEST" > "$RUNNER_TEMP/publish/dest"
+          podman save --format oci-archive -o "$RUNNER_TEMP/publish/image.tar" "$TAG"
+          skopeo inspect --raw "oci-archive:$RUNNER_TEMP/publish/image.tar" >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: image-day0-chrony
+          path: ${{ runner.temp }}/publish
+          retention-days: 1
+          if-no-files-found: error
 
   backup-image:
     # DCiaB's backup image (images/backup): age, rclone, kubectl, clusterctl and the backup
@@ -718,7 +742,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/dockerhub-mirror
@@ -749,21 +772,33 @@ jobs:
           if [[ "$tagged" != *":$id" ]]; then
             echo "::warning::bundle.lock images.backup (${pinned:-unpinned}) isn't built from this recipe ($id); pin the image this job publishes on main"
           fi
-      - name: Publish (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          TAG: ${{ steps.build.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Published name
+        id: dest
         run: |
           set -euo pipefail
-          dest="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-backup:$(images/backup/build.sh --recipe-id)"
-          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          # A recipe is published once: bundle.lock pins its digest, so it's never overwritten.
-          if skopeo inspect --raw "docker://$dest" >/dev/null 2>&1; then
-            echo "already published: $dest"; exit 0
-          fi
-          podman push --digestfile "$RUNNER_TEMP/digest" "$TAG" "docker://$dest"
-          echo "published: $dest@$(cat "$RUNNER_TEMP/digest")  (pin it as bundle.lock images.backup)"
+          # Assign before echo: a failure inside "$(...)" in an echo wouldn't fail the step.
+          id="$(images/backup/build.sh --recipe-id)"
+          [[ -n "$id" ]] || { echo "::error::no backup recipe id"; exit 1; }
+          echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-backup:$id" >> "$GITHUB_OUTPUT"
+      - name: Save the tested image for the publish job
+        # Every run saves it and reads it back as the publish job will, so PRs test that path;
+        # only main uploads it.
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+          DEST: ${{ steps.dest.outputs.dest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/publish"
+          printf '%s\n' "$DEST" > "$RUNNER_TEMP/publish/dest"
+          podman save --format oci-archive -o "$RUNNER_TEMP/publish/image.tar" "$TAG"
+          skopeo inspect --raw "oci-archive:$RUNNER_TEMP/publish/image.tar" >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: image-backup
+          path: ${{ runner.temp }}/publish
+          retention-days: 1
+          if-no-files-found: error
 
   frozen-classes:
     # A class revision freezes when a DCiaB GA release tag (vN.0.0) first contains it; alpha and beta tags freeze nothing (docs/VERSIONING.md).
@@ -775,6 +810,21 @@ jobs:
         with:
           fetch-depth: 0
       - run: hack/check_frozen_classes.sh
+
+  pins:
+    # Checks that bundle.lock pins the image this recipe builds. After a recipe change it fails
+    # until the image the publish job pushes on main is pinned in a follow-up PR, so publish
+    # doesn't wait for it (or for image-digests, which fails if a pin comes before its image).
+    name: bundle.lock pins this recipe's images
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q -m pin_lag
 
   image-digests:
     name: bundle.lock image digests match the registry
@@ -1112,3 +1162,58 @@ jobs:
               exit 1
             fi
           done
+
+  publish:
+    # Publishes the images the jobs above built and tested, on main only and only once every
+    # other job in this workflow has passed, except pins and image-digests (see pins). It never checks out the repository, so no repository
+    # code runs while it holds packages: write. Each image is published once per version or
+    # recipe: bundle.lock pins its digest, so a published tag is never overwritten.
+    name: publish ${{ matrix.image }}
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    # Two quick merges mustn't both find a new tag missing and push it twice with different
+    # digests: one publish per image at a time. A running publish is never cancelled; a newer
+    # merge replaces one still waiting, and publishes its own, newer image instead.
+    concurrency:
+      group: publish-${{ matrix.image }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: pve-assistant
+            pin: images.pveAssistant
+          - image: day0-chrony
+            pin: day0.images.chrony
+          - image: backup
+            pin: images.backup
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}/publish
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ matrix.image }}
+          PIN: ${{ matrix.pin }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/publish"
+          dest="$(cat "$dir/dest")"
+          # Only this repository's own package for this image, whatever the artifact says.
+          case "$dest" in
+            "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-$IMAGE:"?*) ;;
+            *) echo "::error::unexpected destination: $dest"; exit 1 ;;
+          esac
+          # Log in first, so the check below also sees a private package.
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if skopeo inspect --raw "docker://$dest" >/dev/null 2>&1; then
+            echo "already published: $dest"; exit 0
+          fi
+          skopeo copy --digestfile "$RUNNER_TEMP/digest" "oci-archive:$dir/image.tar" "docker://$dest"
+          echo "published: $dest@$(cat "$RUNNER_TEMP/digest")  (pin it as bundle.lock $PIN)"
