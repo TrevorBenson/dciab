@@ -24,6 +24,7 @@ on:
       - dciab
       - bundle.lock
       - .github/workflows/hypervisors-emulated.yml
+      - .github/actions/**
   push:
     branches: [main]
     paths:
@@ -42,6 +43,7 @@ on:
       - dciab
       - bundle.lock
       - .github/workflows/hypervisors-emulated.yml
+      - .github/actions/**
   workflow_dispatch:
 
 permissions:

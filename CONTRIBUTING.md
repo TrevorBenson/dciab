@@ -14,7 +14,7 @@ DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALI
 
 ## What CI checks
 
-On every PR, on GitHub-hosted runners (`.github/workflows/ci.yml`):
+On every PR, on GitHub-hosted runners (`.github/workflows/ci.yml`), summed up in the `ci-ok` check a merge needs. A PR that changes only docs (the top-level pages, `docs/`, `handoff/`, and READMEs outside `charts/`, `addons/` and the code folders; `hack/ci/changes.sh` decides) runs only the pytest suite, shellcheck and the frozen-classes check; every other PR, and every push to `main`, runs all of these:
 
 - the pytest suite, and the schema and `dciab validate` checks;
 - `docs/CONFIG.md` regenerated from the schema (`hack/gen_config_docs.py`): CI fails when they differ, or when a schema key has no description;

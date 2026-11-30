@@ -15,6 +15,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # A pull request that changes only docs (hack/ci/changes.sh lists what counts) skips the jobs
+    # that don't test docs: they get needs: changes and run only when heavy is true. test,
+    # shellcheck and frozen-classes always run; every push and dispatch runs everything, so on
+    # main nothing is skipped and publish still waits for every job.
+    name: changes (docs-only PRs skip the heavy jobs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.changes.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A PR checks out its merge commit: HEAD^1 is the base, so HEAD^1..HEAD is the PR's change.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+        run: hack/ci/changes.sh "$EVENT" >> "$GITHUB_OUTPUT"
+
   test:
     # Python 3.12 is the floor: Rocky Linux 10's python3 (the bootstrap host's OS, ADR 0002).
     # The rocky10 job below also runs the validator on that distro's own Python.
@@ -44,6 +65,8 @@ jobs:
 
   charts:
     name: charts (helm render + CRD checks)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -186,6 +209,8 @@ jobs:
     # CAPI's own topology controller applies the class patches to every CI cluster on a
     # kind cluster. No VM or server is built: the example infrastructure doesn't exist.
     name: ClusterClass e2e (kind + CAPI, no infrastructure)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -284,6 +309,8 @@ jobs:
   archive-inventory:
     # Every image a site needs, then a small archive payload built from it (build/archive.py).
     name: archive image inventory
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -398,6 +425,8 @@ jobs:
     # dciab seed for real: a payload (CoreDNS, Zot, the kind node image, the provider images and
     # manifests, the binaries), then seed DNS, the seed registry and kind built from it alone.
     name: dciab seed (DNS + Zot + kind from a payload)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -557,6 +586,8 @@ jobs:
     # The image dciab hypervisors builds per-host Proxmox VE ISOs with, then a real host ISO
     # from the pinned installer ISO and an answer file rendered from examples/proxmox-bare.yaml.
     name: Proxmox VE per-host installer ISO
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -676,6 +707,8 @@ jobs:
     # from the Rocky Linux repositories). Published on main, once per version; bundle.lock pins
     # it as day0.images.chrony and the archive ships it like the other images.
     name: Day 0 chrony image
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -738,6 +771,8 @@ jobs:
     # runner, for MGMT's etcd snapshot and CAPI export CronJobs. Built here, never at the
     # site; published on main once per recipe. bundle.lock pins it as images.backup.
     name: backup image
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -816,6 +851,8 @@ jobs:
     # until the image the publish job pushes on main is pinned in a follow-up PR, so publish
     # doesn't wait for it (or for image-digests, which fails if a pin comes before its image).
     name: bundle.lock pins this recipe's images
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -828,6 +865,8 @@ jobs:
 
   image-digests:
     name: bundle.lock image digests match the registry
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -842,6 +881,8 @@ jobs:
     # dciab services for real: rootful podman, the pod on a dummy interface that carries
     # examples/proxmox-bare.yaml's bootstrap NIC (by MAC) and address.
     name: dciab services (rootful podman pod, DNS/NTP/HTTP)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1053,6 +1094,8 @@ jobs:
     # dciab hypervisors' Redfish code (reinstall guard, preparation, media) against DMTF's Redfish
     # Mockup Server and public mockups, plus overlays for vendor behaviour (hack/redfish/README.md).
     name: Redfish mockups (DMTF Mockup Server)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1086,6 +1129,8 @@ jobs:
     # This copies two of them into a payload the way build/archive.py does and loads them with
     # dciab_media.preload into a real podman.
     name: Day 0 image preload from the payload
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1111,6 +1156,8 @@ jobs:
     # dciab media's storage step moves root's podman storage with a storage.conf.d drop-in;
     # this proves podman on Rocky Linux 10 (the appliance's OS) reads it (#165).
     name: media storage drop-in on Rocky Linux 10
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1127,6 +1174,8 @@ jobs:
   rocky10:
     # The validator must run on the bootstrap host with distro packages only.
     name: examples on Rocky Linux 10 (distro packages)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container: rockylinux/rockylinux:10
@@ -1172,7 +1221,7 @@ jobs:
     # after that, re-run all jobs, not this one alone.
     name: publish ${{ matrix.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
+    needs: [changes, test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1223,12 +1272,13 @@ jobs:
 
   ci-ok:
     # The one check the "Protect Main" ruleset requires: it passes when every job above passed
-    # or was skipped, and fails when any failed or was cancelled. always(): a skipped required
-    # check counts as passing, so this job must run even when a job it needs failed. pins and
-    # image-digests aren't here (see pins), nor is publish, which runs on main only after a merge.
+    # or was skipped (a docs-only PR skips the heavy ones), and fails when any failed or was
+    # cancelled, changes included: if it fails, the jobs that need it skip. always(): a skipped
+    # required check counts as passing, so this job must run even when a job it needs failed.
+    # pins and image-digests aren't here (see pins), nor is publish, which runs on main only.
     name: ci-ok
     if: always()
-    needs: [test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
+    needs: [changes, test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
