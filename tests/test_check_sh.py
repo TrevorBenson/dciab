@@ -33,11 +33,13 @@ def test_covers_every_command_of_cis_quick_jobs():
                     assert "Draft202012Validator" in SCRIPT and "check_schema" in SCRIPT
 
 
-def test_runs_the_whole_suite_pin_lag_included_and_counts_skips():
-    runs = [line for line in SCRIPT.splitlines() if line.lstrip().startswith("python3 -m pytest")]
-    assert len(runs) == 1 and "-n auto" in runs[0] and "-rs" in runs[0]
-    args = runs[0].split("python3 -m pytest", 1)[1]
-    assert " -m " not in args and "tests/" not in args  # no marker filter, no file list
+def test_runs_the_suite_like_ci_and_only_warns_on_pin_lag():
+    runs = [line.strip() for line in SCRIPT.splitlines() if line.lstrip().startswith(("python3 -m pytest", "if ! python3 -m pytest"))]
+    suite = [r for r in runs if "-n auto" in r]
+    assert len(suite) == 1 and "-rs" in suite[0] and '-m "not pin_lag"' in suite[0]
+    assert "tests/" not in suite[0]  # the whole suite, no file list
+    pins = [r for r in runs if "-m pin_lag" in r and "not pin_lag" not in r]
+    assert pins == ["if ! python3 -m pytest -q -m pin_lag; then"]  # a failure warns; ci-ok doesn't wait for pins either
     assert "--allow-skips" in SCRIPT and "DCIAB_ALLOW_SKIPS" in SCRIPT
 
 

@@ -70,14 +70,21 @@ if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
 fi
 hack/check_frozen_classes.sh || fail "a released ClusterClass changed: put the change in the next revision (docs/VERSIONING.md)"
 
-step "test suite (python3 -m pytest -n auto), pin_lag tests included"
+step "test suite (python3 -m pytest -n auto), without pin_lag tests, like CI's test job"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 set +e
-python3 -m pytest -n auto -q -rs 2>&1 | tee "$log"
+python3 -m pytest -n auto -q -rs -m "not pin_lag" 2>&1 | tee "$log"
 status="${PIPESTATUS[0]}"
 set -e
 ((status == 0)) || fail "the test suite failed (exit $status)"
+
+# Like CI's pins job, which ci-ok doesn't wait for: after a recipe change these fail until main
+# publishes the image and a follow-up PR pins it. Warn, don't fail, and never hand-edit a pin.
+step "bundle.lock pins this recipe's images (warning only)"
+if ! python3 -m pytest -q -m pin_lag; then
+  echo "check.sh: warning: a pin_lag test failed. Expected after a recipe change: pin the image CI publishes on main in a follow-up PR; don't edit bundle.lock by hand to make it pass." >&2
+fi
 
 # -rs lists each skip as: SKIPPED [count] file:line: reason
 allowed='needs DCIAB_REDFISH_MOCKUPS'

@@ -10,7 +10,8 @@ from conftest import ROOT, shellchecked
 SCRIPT = ROOT / "hack" / "ci" / "changes.sh"
 CI = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
 JOBS = CI["jobs"]
-GATE = "needs.changes.outputs.heavy == 'true'"
+# != 'false' fails safe: an empty or missing output runs the job instead of skipping it.
+GATE = "needs.changes.outputs.heavy != 'false'"
 ALWAYS = {"changes", "test", "shellcheck", "frozen-classes"}  # test runs the docs tests
 SUMMARY = {"publish", "ci-ok"}
 

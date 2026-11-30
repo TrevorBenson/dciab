@@ -66,7 +66,7 @@ jobs:
   charts:
     name: charts (helm render + CRD checks)
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -210,7 +210,7 @@ jobs:
     # kind cluster. No VM or server is built: the example infrastructure doesn't exist.
     name: ClusterClass e2e (kind + CAPI, no infrastructure)
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -310,7 +310,7 @@ jobs:
     # Every image a site needs, then a small archive payload built from it (build/archive.py).
     name: archive image inventory
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -426,7 +426,7 @@ jobs:
     # manifests, the binaries), then seed DNS, the seed registry and kind built from it alone.
     name: dciab seed (DNS + Zot + kind from a payload)
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -587,7 +587,7 @@ jobs:
     # from the pinned installer ISO and an answer file rendered from examples/proxmox-bare.yaml.
     name: Proxmox VE per-host installer ISO
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -708,7 +708,7 @@ jobs:
     # it as day0.images.chrony and the archive ships it like the other images.
     name: Day 0 chrony image
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -772,7 +772,7 @@ jobs:
     # site; published on main once per recipe. bundle.lock pins it as images.backup.
     name: backup image
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -852,7 +852,7 @@ jobs:
     # doesn't wait for it (or for image-digests, which fails if a pin comes before its image).
     name: bundle.lock pins this recipe's images
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -866,7 +866,7 @@ jobs:
   image-digests:
     name: bundle.lock image digests match the registry
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -882,7 +882,7 @@ jobs:
     # examples/proxmox-bare.yaml's bootstrap NIC (by MAC) and address.
     name: dciab services (rootful podman pod, DNS/NTP/HTTP)
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1095,7 +1095,7 @@ jobs:
     # Mockup Server and public mockups, plus overlays for vendor behaviour (hack/redfish/README.md).
     name: Redfish mockups (DMTF Mockup Server)
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1130,7 +1130,7 @@ jobs:
     # dciab_media.preload into a real podman.
     name: Day 0 image preload from the payload
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1157,7 +1157,7 @@ jobs:
     # this proves podman on Rocky Linux 10 (the appliance's OS) reads it (#165).
     name: media storage drop-in on Rocky Linux 10
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1175,7 +1175,7 @@ jobs:
     # The validator must run on the bootstrap host with distro packages only.
     name: examples on Rocky Linux 10 (distro packages)
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container: rockylinux/rockylinux:10
