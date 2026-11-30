@@ -9,9 +9,13 @@ Every DCiaB cluster runs Cilium as its CNI. Cilium also **replaces kube-proxy**:
 
 ```console
 $ addons/cilium/install.sh <capi-cluster values> <kubeconfig>     # install or upgrade, then wait for every node to be Ready
+$ addons/cilium/install.sh <capi-cluster values> --no-wait <kubeconfig>   # install or upgrade only
+$ addons/cilium/install.sh <capi-cluster values> --wait <kubeconfig>      # only wait for every node to be Ready
 $ addons/cilium/install.sh <capi-cluster values> --print-values   # show the per-cluster values
 $ addons/cilium/install.sh <capi-cluster values> --template       # render the manifests; needs no cluster
 ```
+
+On a cluster with more than one control plane node, install with `--no-wait`, then `addons/kubelet-csr-approver/install.sh`, then `--wait`. The classes turn on `serverTLSBootstrap`, and the control plane controller reaches etcd through the kubelet, which serves nothing until its serving certificate is approved. So until the approver runs, the control plane never grows past its first node. `dciab mgmt` does this.
 
 The kubeconfig of a cluster built by CAPI is stored on the management cluster as the Secret `<cluster>-kubeconfig`, in the cluster's namespace (key `value`).
 

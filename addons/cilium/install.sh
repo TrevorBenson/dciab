@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Install or upgrade Cilium on one DCiaB cluster.
 #
-#   addons/cilium/install.sh <capi-cluster values> <kubeconfig>    install, then wait for nodes Ready
-#   addons/cilium/install.sh <capi-cluster values> --template      render the manifests; no cluster needed
-#   addons/cilium/install.sh <capi-cluster values> --print-values  print the per-cluster values
+#   addons/cilium/install.sh <capi-cluster values> <kubeconfig>              install, then wait for nodes Ready
+#   addons/cilium/install.sh <capi-cluster values> --no-wait <kubeconfig>    install only
+#   addons/cilium/install.sh <capi-cluster values> --wait <kubeconfig>       only wait for nodes Ready
+#   addons/cilium/install.sh <capi-cluster values> --template                render the manifests; no cluster needed
+#   addons/cilium/install.sh <capi-cluster values> --print-values            print the per-cluster values
 #
 # <capi-cluster values> is the values file the cluster was created with (charts/capi-cluster).
 # The chart version and source come from bundle.lock; DCiaB's defaults from values.yaml here.
@@ -15,9 +17,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 
 usage() {
-  sed -n '3,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '3,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
+# --no-wait and --wait split install from the node wait, for clusters whose control plane only
+# grows once kubelet-csr-approver runs (serverTLSBootstrap: the control plane controller reaches
+# etcd through the kubelet, which serves nothing until its serving certificate is approved).
+install=1 wait=1
+if [[ $# -eq 3 && ( "$2" == --no-wait || "$2" == --wait ) ]]; then
+  [[ "$2" == --no-wait ]] && wait=0 || install=0
+  set -- "$1" "$3"
+fi
 [[ $# -eq 2 ]] || usage
 cluster_values="$1"
 mode="$2"
@@ -92,9 +102,12 @@ case "$mode" in
   *)
     kubeconfig="$mode"
     [[ -f "$kubeconfig" ]] || { echo "install.sh: no such kubeconfig: $kubeconfig" >&2; exit 2; }
-    echo "== cilium $version on $(KUBECONFIG="$kubeconfig" kubectl config current-context)"
-    tgz="$(fetch_chart)"
-    helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig" --wait --timeout 10m
+    if (( install )); then
+      echo "== cilium $version on $(KUBECONFIG="$kubeconfig" kubectl config current-context)"
+      tgz="$(fetch_chart)"
+      helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig" --wait --timeout 10m
+    fi
+    (( wait )) || exit 0
     # Nodes still joining aren't listed yet, so wait for the expected count, then Ready.
     echo "== waiting for $nodes nodes to register and be Ready"
     registered=0

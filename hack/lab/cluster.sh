@@ -123,17 +123,24 @@ all_running() {
 
 diagnostics() {
   kubectl -n "$NS" get cluster,kcp,md,machines,proxmoxmachines -o wide || true
+  # Why the control plane doesn't grow: its conditions (etcd, components) and the kubelet CSRs.
+  kubectl -n "$NS" get kcp -o jsonpath='{range .items[*].status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}' || true
+  [[ -s "$WK" ]] && { wk get csr || true; }
+  kubectl -n capi-kubeadm-control-plane-system logs deploy/capi-kubeadm-control-plane-controller-manager --tail=60 || true
   kubectl -n capmox-system logs deploy/capmox-controller-manager --tail=100 || true
   kubectl -n capi-system logs deploy/capi-controller-manager --tail=100 || true
 }
 
-# Like dciab mgmt's cilium step: the CNI, then kubelet-csr-approver (the class turns on
-# serverTLSBootstrap, so exec and logs need approved kubelet serving certificates), then every
-# Machine. cilium's install.sh waits for the nodes the values ask for to be Ready.
+# Like dciab mgmt's cilium step: the CNI, then kubelet-csr-approver, then the wait for every node.
+# The class turns on serverTLSBootstrap, and the control plane controller reaches etcd through
+# the kubelet, so without approved serving certificates lab01 stays at one control plane node
+# (lab run 46224098839: 2 of 4 nodes after 20 minutes).
 cilium() {
   T0="$(now)"
-  "$ROOT/addons/cilium/install.sh" "$LAB_DIR/$NAME-values.yaml" "$WK"
-  "$ROOT/addons/kubelet-csr-approver/install.sh" "$LAB_DIR/$NAME-values.yaml" "$WK"
+  local v="$LAB_DIR/$NAME-values.yaml"
+  "$ROOT/addons/cilium/install.sh" "$v" --no-wait "$WK"
+  "$ROOT/addons/kubelet-csr-approver/install.sh" "$v" "$WK"
+  "$ROOT/addons/cilium/install.sh" "$v" --wait "$WK" || { diagnostics; lab_die "lab01's nodes didn't all join (above)"; }
   all_running
   wk wait node --all --for=condition=Ready --timeout=10m
 }

@@ -588,13 +588,35 @@ def test_cluster_build_waits_for_the_control_plane_and_cilium_for_the_machines()
     build = _functions_in("cluster.sh", "build")
     assert "ControlPlaneInitialized=True" in build and "get machines" not in build
     cilium = _functions_in("cluster.sh", "cilium")
-    steps = [cilium.index(s) for s in ("addons/cilium/install.sh", "addons/kubelet-csr-approver/install.sh", "all_running")]
+    steps = [cilium.index(s) for s in ('cilium/install.sh" "$v" --no-wait', "addons/kubelet-csr-approver/install.sh",
+                                       'cilium/install.sh" "$v" --wait', "all_running")]
     assert steps == sorted(steps)
     assert "curl -fsk" in build      # a 503 from /readyz isn't ready
     waits = _functions_in("cluster.sh", "all_running")
     assert 'start="$(now)"' in waits and "T0" not in waits      # its own deadline
     mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
     assert "ControlPlaneInitialized" in mgmt and "kubelet-csr-approver/install.sh" in mgmt
+
+
+# Lab run 46224098839: with serverTLSBootstrap, the control plane controller can't reach etcd
+# through the kubelet until kubelet-csr-approver runs, so waiting for every node first never ends.
+# dciab mgmt had the same order.
+def test_mgmt_approves_kubelet_certificates_before_waiting_for_nodes():
+    mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
+    step = mgmt[mgmt.index("\nstep cilium"):mgmt.index("finish_if cilium")]
+    order = [step.index(s) for s in ('cilium/install.sh" "$values" --no-wait', "kubelet-csr-approver/install.sh",
+                                     'cilium/install.sh" "$values" --wait', 'vsphere-cpi/install.sh" "$config" --wait')]
+    assert order == sorted(order), step
+
+
+def test_cilium_install_splits_install_from_the_node_wait(tmp_path):
+    script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
+    body = script[script.index("    if (( install )); then"):]
+    assert body.index("helm upgrade --install") < body.index("(( wait )) || exit 0") < body.index("waiting for $nodes nodes")
+    # A bad mode still prints the usage.
+    r = subprocess.run(["bash", str(ROOT / "addons" / "cilium" / "install.sh"), "a", "--bogus", "b"],
+                       capture_output=True, text=True)
+    assert r.returncode == 2 and "--no-wait <kubeconfig>" in r.stderr
 
 
 def test_cluster_values_sweeps_before_it_builds():

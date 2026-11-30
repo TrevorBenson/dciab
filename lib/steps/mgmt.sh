@@ -26,12 +26,14 @@
 #               node, the node keeps the uninitialized taint, nothing else schedules there, and
 #               Cluster API can't match it to its Machine. It needs the network, so it starts
 #               working during the cilium step. Other platforms skip it
-#   cilium      addons/cilium/install.sh; waits until every node is Ready (on vSphere, also
-#               until the CPI has initialized every node). Nodes get DCIAB_NODE_WAIT_MINUTES
-#               to register: default 20, 45 on vSphere, where each control plane node joins
-#               only after the CPI has initialized the one before
-#               Then addons/kubelet-csr-approver/install.sh (kubelet serving certificates),
-#               once every node is Ready and, on vSphere, has its CPI addresses
+#   cilium      addons/cilium/install.sh, then addons/kubelet-csr-approver/install.sh (kubelet
+#               serving certificates), then waits until every node is Ready (on vSphere, also
+#               until the CPI has initialized every node). The approver comes before the wait:
+#               the control plane controller reaches etcd through the kubelet, which serves
+#               nothing until its serving certificate is approved, so without it the control
+#               plane never grows past its first node. Nodes get DCIAB_NODE_WAIT_MINUTES to
+#               register: default 20, 45 on vSphere, where each control plane node joins only
+#               after the CPI has initialized the one before
 #   providers   cert-manager, Cluster API and the providers on MGMT
 #   move        clusterctl move of namespace cluster-mgmt (MGMT's own Cluster, its machines
 #               and their Secrets, and copies of the ClusterClasses it uses) from the
@@ -248,11 +250,12 @@ step cilium
 if [[ "$platform" == vsphere ]]; then
   export DCIAB_NODE_WAIT_MINUTES="${DCIAB_NODE_WAIT_MINUTES:-45}"
 fi
-"$ROOT/addons/cilium/install.sh" "$values" "$mgmt_kubeconfig"
+"$ROOT/addons/cilium/install.sh" "$values" --no-wait "$mgmt_kubeconfig"
+"$ROOT/addons/kubelet-csr-approver/install.sh" "$values" "$mgmt_kubeconfig"
+"$ROOT/addons/cilium/install.sh" "$values" --wait "$mgmt_kubeconfig"
 if [[ "$platform" == vsphere ]]; then
   "$ROOT/addons/vsphere-cpi/install.sh" "$config" --wait "$mgmt_kubeconfig"
 fi
-"$ROOT/addons/kubelet-csr-approver/install.sh" "$values" "$mgmt_kubeconfig"
 finish_if cilium
 
 step providers

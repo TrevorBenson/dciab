@@ -28,7 +28,7 @@ Nodes get `DCIAB_NODE_WAIT_MINUTES` to register (default 20; 45 on vSphere, wher
 | `cluster` | The platform credentials Secret and the `capi-cluster` release `mgmt` in namespace `cluster-mgmt`, on the bootstrap cluster |
 | `control-plane` | Waits for the first control plane node; saves `<state>/mgmt.kubeconfig` |
 | `cpi` | vSphere only: the vSphere cloud provider ([addons/vsphere-cpi](../addons/vsphere-cpi/README.md)), which the vSphere class's kubelets wait for. Other platforms skip it |
-| `cilium` | Cilium ([addons/cilium](../addons/cilium/README.md)); waits until every node is Ready. Then kubelet-csr-approver, for the kubelets' serving certificates |
+| `cilium` | Cilium ([addons/cilium](../addons/cilium/README.md)), then kubelet-csr-approver for the kubelets' serving certificates, then waits until every node is Ready. The approver comes first because the control plane grows past its first node only once those certificates are approved |
 | `providers` | cert-manager, Cluster API and the providers on MGMT |
 | `move` | An encrypted export of the bootstrap cluster's Cluster API state to the backup site target, then `clusterctl move` of `cluster-mgmt` to MGMT, then a check that nothing is left behind ([below](#the-move)) |
 | `adopt` | MGMT's Helm releases take over the moved objects; then one export of MGMT's Cluster API state |
