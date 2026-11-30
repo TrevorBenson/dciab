@@ -1220,3 +1220,29 @@ jobs:
           fi
           skopeo copy --digestfile "$RUNNER_TEMP/digest" "oci-archive:$dir/image.tar" "docker://$dest"
           echo "published: $dest@$(cat "$RUNNER_TEMP/digest")  (pin it as bundle.lock $PIN)"
+
+  ci-ok:
+    # The one check the "Protect Main" ruleset requires: it passes when every job above passed
+    # or was skipped, and fails when any failed or was cancelled. always(): a skipped required
+    # check counts as passing, so this job must run even when a job it needs failed. pins and
+    # image-digests aren't here (see pins), nor is publish, which runs on main only after a merge.
+    name: ci-ok
+    if: always()
+    needs: [test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every needed job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          for name, job in needs.items():
+              print(f"{name}: {job['result']}")
+          bad = [name for name, job in needs.items() if job["result"] not in ("success", "skipped")]
+          if bad:
+              sys.exit(f"::error::failed or cancelled: {' '.join(bad)}")
+          PY

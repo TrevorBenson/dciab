@@ -1,8 +1,11 @@
 """ci.yml builds images on every run, but only the publish job can write packages: it runs on
 main after every other job has passed, and runs no repository code while it holds the token."""
 
+import json
+import os
 import re
 import subprocess
+import sys
 
 import pytest
 import yaml
@@ -32,7 +35,32 @@ LAGGING = {"pins", "image-digests"}
 def test_publish_runs_on_main_after_every_other_job():
     assert PUBLISH["if"] == MAIN
     assert PUBLISH["concurrency"] == {"group": "publish-${{ matrix.image }}", "cancel-in-progress": False}
-    assert set(PUBLISH["needs"]) == set(JOBS) - {"publish"} - LAGGING
+    assert set(PUBLISH["needs"]) == set(JOBS) - {"publish", "ci-ok"} - LAGGING
+
+
+def test_ci_ok_needs_every_job_and_fails_only_on_failure_or_cancellation():
+    """ci-ok is the one required check: a job missing from its needs could fail and still merge."""
+    ok = JOBS["ci-ok"]
+    assert ok["name"] == "ci-ok"  # the check name the ruleset requires
+    assert ok["if"] == "always()"  # a skipped required check would count as passing
+    assert set(ok["needs"]) == set(JOBS) - {"publish", "ci-ok"} - LAGGING
+    assert ok["permissions"] == {}
+    assert all("uses" not in s for s in ok["steps"])  # no third-party action, no checkout
+    assert ok["steps"][0]["env"] == {"NEEDS": "${{ toJSON(needs) }}"}
+
+
+@pytest.mark.parametrize("results, ok", [
+    ({"a": "success", "b": "success"}, True),
+    ({"a": "success", "b": "skipped"}, True),
+    ({"a": "skipped"}, True),
+    ({"a": "success", "b": "failure"}, False),
+    ({"a": "cancelled", "b": "success"}, False),
+])
+def test_ci_ok_check(results, ok):
+    needs = {k: {"result": v, "outputs": {}} for k, v in results.items()}
+    env = {"NEEDS": json.dumps(needs), "PATH": f"{os.path.dirname(sys.executable)}:/usr/bin:/bin"}
+    r = subprocess.run(["bash", "-c", JOBS["ci-ok"]["steps"][0]["run"]], env=env, capture_output=True, text=True)
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
 
 
 def test_pin_lag_tests_run_only_in_the_pins_job():
