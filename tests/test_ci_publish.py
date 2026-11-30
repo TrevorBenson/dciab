@@ -1,6 +1,10 @@
 """ci.yml builds images on every run, but only the publish job can write packages: it runs on
 main after every other job has passed, and runs no repository code while it holds the token."""
 
+import re
+import subprocess
+
+import pytest
 import yaml
 from conftest import ROOT
 
@@ -36,7 +40,9 @@ def test_pin_lag_tests_run_only_in_the_pins_job():
     assert '-m "not pin_lag"' in runs["test"] and "-m pin_lag" in runs["pins"]
     for name, run in runs.items():
         if name not in ("test", "pins") and "pytest" in run:
-            assert "tests/" in run, f"{name} runs the whole suite, pin_lag tests included"
+            # Every pytest run names its test files; "pytest tests/" would run pin_lag tests too.
+            for cmd in re.findall(r"pytest[^\n;&|]*", run):
+                assert re.search(r"tests/test_\w+\.py", cmd), f"{name} runs the whole suite, pin_lag tests included"
 
 
 def test_publish_runs_no_repository_code():
@@ -48,6 +54,34 @@ def test_publish_runs_no_repository_code():
         assert repo_path not in script, repo_path
     assert script.index("skopeo login") < script.index("skopeo inspect") < script.index("skopeo copy")
     assert 'dciab-$IMAGE:' in script  # the destination is checked, not trusted from the artifact
+    assert "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" in script  # the tag, by the OCI tag grammar
+
+
+def _destination_check() -> str:
+    script = next(s["run"] for s in PUBLISH["steps"] if s.get("name") == "Publish")
+    lines = script.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.lstrip().startswith("prefix="))
+    end = next(i for i in range(start, len(lines)) if lines[i].strip() == "fi")
+    return "\n".join(lines[start:end + 1])
+
+
+@pytest.mark.parametrize("dest, ok", [
+    ("ghcr.io/owner/dciab-backup:abc123", True),
+    ("ghcr.io/owner/dciab-backup:1.2-3.el10-abc_def", True),
+    ("ghcr.io/owner/dciab-backup:", False),
+    ("ghcr.io/owner/dciab-backup:.hidden", False),
+    ("ghcr.io/owner/dciab-backup:a/b", False),
+    ("ghcr.io/owner/dciab-backup:a@sha256:00", False),
+    ("ghcr.io/owner/dciab-backup:a\nb", False),
+    ("ghcr.io/owner/dciab-backup:" + "a" * 129, False),
+    ("ghcr.io/other/dciab-backup:abc", False),
+    ("ghcr.io/owner/dciab-day0-chrony:abc", False),
+])
+def test_publish_accepts_only_this_images_package_and_a_valid_tag(dest, ok):
+    env = {"GITHUB_REPOSITORY_OWNER": "Owner", "IMAGE": "backup", "dest": dest, "PATH": "/usr/bin:/bin"}
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _destination_check()], env=env,
+                       capture_output=True, text=True)
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
 
 
 def test_each_image_job_hands_its_tested_image_to_publish_on_main_only():
@@ -56,12 +90,16 @@ def test_each_image_job_hands_its_tested_image_to_publish_on_main_only():
     for job, image in IMAGES.items():
         steps = JOBS[job]["steps"]
         dest = next(s for s in steps if s.get("id") == "dest")
-        assert dest["run"].lstrip().startswith("set -euo pipefail") or "set -euo pipefail" in dest["run"]
+        assert dest["run"].lstrip().startswith("set -euo pipefail")
         assert 'echo "dest=' in dest["run"] and '$(' not in dest["run"].split('echo "dest=', 1)[1]
         save = next(s for s in steps if s.get("name", "").startswith("Save the tested image"))
         assert "if" not in save  # PRs save and read it back too
         assert "skopeo inspect" in save["run"] and "podman save" in save["run"]
         upload = next(s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@"))
         assert upload["if"] == MAIN and upload["with"]["name"] == f"image-{image}"
+        # The upload takes the folder the save step wrote the image and its destination to.
+        saved = re.search(r'mkdir -p "\$RUNNER_TEMP/([^"]+)"', save["run"]).group(1)
+        assert f'"$RUNNER_TEMP/{saved}/dest"' in save["run"] and f'"$RUNNER_TEMP/{saved}/image.tar"' in save["run"]
+        assert upload["with"]["path"] == f"${{{{ runner.temp }}}}/{saved}", job
         assert not any(s.get("name") == "Publish (main only)" for s in steps), job
         assert not any("podman push" in s.get("run", "") or "login" in s.get("run", "") for s in steps), job

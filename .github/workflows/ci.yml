@@ -1165,9 +1165,11 @@ jobs:
 
   publish:
     # Publishes the images the jobs above built and tested, on main only and only once every
-    # other job in this workflow has passed, except pins and image-digests (see pins). It never checks out the repository, so no repository
-    # code runs while it holds packages: write. Each image is published once per version or
-    # recipe: bundle.lock pins its digest, so a published tag is never overwritten.
+    # other job in this workflow has passed, except pins and image-digests (see pins). It never
+    # checks out the repository, so no repository code runs while it holds packages: write. Each
+    # image is published once per version or recipe: bundle.lock pins its digest, so a published
+    # tag is never overwritten. The build jobs' artifacts last one day: to retry a failed publish
+    # after that, re-run all jobs, not this one alone.
     name: publish ${{ matrix.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
@@ -1206,10 +1208,11 @@ jobs:
           dir="$RUNNER_TEMP/publish"
           dest="$(cat "$dir/dest")"
           # Only this repository's own package for this image, whatever the artifact says.
-          case "$dest" in
-            "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-$IMAGE:"?*) ;;
-            *) echo "::error::unexpected destination: $dest"; exit 1 ;;
-          esac
+          # The tag must follow the OCI tag grammar: no "/", "@" or newline can slip in after it.
+          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-$IMAGE:"
+          if [[ "$dest" != "$prefix"* || ! "${dest#"$prefix"}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::unexpected destination: $dest"; exit 1
+          fi
           # Log in first, so the check below also sees a private package.
           echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           if skopeo inspect --raw "docker://$dest" >/dev/null 2>&1; then
