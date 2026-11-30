@@ -119,7 +119,7 @@ Keep everything outside the repo in `~/.dciab/0007/` (mode 700).
 
 ## Report
 
-Use the format in `handoff/README.md`. Include:
+Use the format in `handoff/RUNNER.md`. Include:
 - the payload size, and the seed and mgmt step timings
 - whether the seed re-run changed anything
 - whether the re-run changed anything

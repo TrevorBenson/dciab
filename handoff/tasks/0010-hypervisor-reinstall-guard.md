@@ -43,7 +43,7 @@ Prove on real hardware that re-running `dciab hypervisors` never wipes a host DC
 Read first:
 - `docs/HYPERVISORS.md`: the steps, and "The reinstall guard"
 - `lib/dciab_hypervisors/cli.py` (`media`, `read_install`, `write_install`)
-- `handoff/README.md` (runner rules)
+- `handoff/RUNNER.md` (runner rules)
 
 **Out of scope:** a full reinstall (step 4's real run is optional), post-install setup, ESXi. The appliance's default state folder (issue #64): this task passes its own `--state`; step 3b covers a lost state folder by copying it without its records.
 

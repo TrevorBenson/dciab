@@ -111,7 +111,7 @@ An earlier version of this task booted the appliance as a Ventoy vDisk. The part
 
 ## Report
 
-Use the format in `handoff/README.md`. It must include:
+Use the format in `handoff/RUNNER.md`. It must include:
 - every edit under the `may_change` paths, with the reason
 - the boot and install sequence from step 5.4, with timings
 - the end-to-end and safety results (steps 7 and 8), including the storage labels and AVC checks (steps 6 and 7.4)

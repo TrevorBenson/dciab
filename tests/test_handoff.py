@@ -1,4 +1,4 @@
-"""Handoff tasks and reports follow handoff/README.md."""
+"""Handoff tasks and reports follow handoff/PLANNER.md and handoff/RUNNER.md."""
 
 import re
 from pathlib import Path
