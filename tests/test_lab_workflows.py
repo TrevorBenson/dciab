@@ -609,6 +609,12 @@ def test_mgmt_approves_kubelet_certificates_before_waiting_for_nodes():
     assert order == sorted(order), step
 
 
+def test_csr_approver_runs_before_the_cpi_initializes_a_node():
+    values = yaml.safe_load((ROOT / "addons" / "kubelet-csr-approver" / "values.yaml").read_text())
+    assert {"key": "node.cloudprovider.kubernetes.io/uninitialized", "operator": "Exists",
+            "effect": "NoSchedule"} in values["tolerations"]
+
+
 def test_cilium_install_splits_install_from_the_node_wait(tmp_path):
     script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
     body = script[script.index("    if (( install )); then"):]
