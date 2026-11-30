@@ -87,8 +87,10 @@ On Longhorn, backups come only from RecurringJobs, to the tier's primary target.
 
 - `replicated` (the default, `reclaimPolicy: Delete`): Longhorn's `default` group, snapshotted and backed up on MGMT and INFRA. On workload clusters a tenant opts a volume in.
 - `replicated-retain` (`Retain`), for platform services with no backup of their own (Forgejo repositories, AWX projects, the OpenVox CA and code): snapshots and backups.
-- `local-retain` (one replica, `strict-local`, `Retain`), for platform data that keeps its own copies and backs itself up (CloudNativePG, OpenBao, OpenSearch, SeaweedFS volume servers): snapshots only, so nothing is backed up twice. Where there is no local class these services use `replicated-retain` with the same snapshot-only jobs.
+- `local-retain` (one replica, `strict-local`, `Retain`), for platform data that keeps its own copies and backs itself up (CloudNativePG, OpenBao, OpenSearch, SeaweedFS volume servers): snapshots only, so nothing is backed up twice.
 - `local` (one replica, `Delete`), for scratch data: the `scratch` group, with no jobs.
+
+Every cluster DCiaB gives block storage has all four classes (ADR 0008, decision 5). MGMT, and a workload cluster without `overrides.workload`, get no block storage from DCiaB, so they have no classes and no Longhorn jobs.
 
 Groups and schedules are in [BACKUP.md](../BACKUP.md#longhorn). Retain classes, and **Argo CD never pruning platform PVCs**, mean no platform data is lost with its PVC or its application.
 
