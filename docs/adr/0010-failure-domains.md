@@ -139,7 +139,7 @@ Multipathing (iSCSI with dm-multipath, NVMe-oF native multipath) needs independe
 
 **Production NTP**: two chrony Deployments on MGMT, one replica each, in different failure domains, each answering on one `servers` address. Not a host-network DaemonSet: the node's own `chronyd` holds UDP 123.
 
-- They peer with each other; with no upstream (`serveLocalClock: true`) both run `local stratum 10 orphan`, and `validate` warns of one time source; an isolated site should use at least two hardware or GPS-backed sources as upstreams instead. Until `finalize`, MGMT's chrony also syncs from the bootstrap host, so both sides agree when clients switch.
+- They peer with each other; with no upstream (`serveLocalClock: true`) both run `local stratum 10 orphan`, and `validate` warns of one time source. An isolated site should use at least two hardware or GPS-backed sources as upstreams instead. Until `finalize`, MGMT's chrony also syncs from the bootstrap host, so both sides agree when clients switch.
 - **Shared addresses with DNS: a spike decides before `dciab mgmt` takes over DNS.** The candidate is a Cilium LoadBalancer Service per address sharing it with DNS, `externalTrafficPolicy: Local`. If it doesn't hold up, NTP gets its own two addresses in `time.servers`, served there by the bootstrap host on Day 0 too.
 - **Pivot to the site's time service** in two stages: first DCiaB's chrony takes the site's servers as its only upstream (nothing rolls); later, if wanted, `servedBy: site`, which changes `ntpServers` and rolls nodes.
 - NTP is not run on the hypervisors: they are clients of the same addresses, ESXi isn't meant to serve time, and they aren't DCiaB's to configure after the install.

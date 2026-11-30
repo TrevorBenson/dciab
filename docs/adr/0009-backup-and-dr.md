@@ -30,7 +30,7 @@ The rule: every item in the critical set has a copy that isn't on DCiaB's own ha
 | Workload clusters | The object provider, or the site target | Recommended; the tenant decides |
 | Recovery bundle (decision 10) | The site target | Required, plus an offline copy the site keeps |
 
-**The critical set** is what a rebuild can't recreate from the archive, the config and Git: etcd snapshots of MGMT and INFRA, CAPI exports, OpenBao snapshots, CloudNativePG base backups and WAL, Forgejo repositories, Terrakube state, and the recovery bundle. Everything else that is backed up stays on site, and goes off site where the site asks (decision 7 says what that covers).
+**The critical set** is what a rebuild can't recreate from the archive, the config and Git: etcd snapshots of MGMT and INFRA, CAPI exports, OpenBao snapshots, CloudNativePG base backups and WAL, Forgejo repositories, Terrakube state, and the recovery bundle. Everything else that is backed up stays on site, and goes off site where the site asks (decisions 6 and 7 say what that covers).
 
 ### 2. etcd snapshots on every cluster
 
@@ -123,15 +123,11 @@ Producers write once, to their primary target. A **copier** CronJob per tier cop
 
 Every backup setting is under `spec.backup`, following ADR 0008's provider pattern: targets are named (`site`, `offsite`), each tier names the target it uses, and the object provider is referred to, not configured again. MGMT's tier is fixed to `site`. Defaults cover every schedule and retention, and any can be changed. The fields are in [CONFIG.md](../CONFIG.md#specbackup); settings for services not built yet (OpenBao, CloudNativePG, OpenSearch, the copier, `gitMirror`) join the schema with their code. A config without `spec.backup` falls back to its Longhorn `backupTarget`, with a warning ([the old form](../BACKUP.md#the-old-form)). What `validate` checks is in [BACKUP.md](../BACKUP.md#what-dciab-validate-checks).
 
-The services not built yet have planned defaults; they join `spec.backup.schedules` with their code. OpenBao's snapshot runs at 15 minutes past every hour, and the copier at 45 minutes past. CloudNativePG's base backup runs at 03:00 UTC, and OpenSearch's snapshot at 04:00 UTC. What each keeps is in decisions 4, 5 and 7.
+The services not built yet have planned defaults; they join `spec.backup.schedules` with their code. OpenBao's snapshot runs at 15 minutes past every hour, and the copier at 45 minutes past. CloudNativePG's base backup runs at 03:00, and OpenSearch's snapshot at 04:00. What each keeps is in decisions 4, 5 and 7.
 
 ### 10. The recovery bundle: bootstrap state, and who can open it
 
-The bootstrap host isn't a backup location: its state can be lost, and it is retired after `finalize`. Everything a rebuild needs that isn't in the archive, the config or Git goes into a **recovery bundle** on the site target, copied off site, with an offline copy the site keeps: the encrypted platform CA key, the sealed hypervisor root passwords and break-glass kubeconfigs, OpenBao's unseal or recovery shares (each still encrypted to its holder), the target credentials (the shim's too), the backup key's private half, the newest CAPI export's location, the bundle version, a sha256 manifest and a canary per recipient. It holds only encrypted files.
-
-- `dciab` writes it to the site target after `seed`, after `move` and at `finalize`, and whenever its contents change.
-- No plaintext leaves the bootstrap host.
-- The copier takes it off site, and the site keeps its offline copy with the archive.
+The bootstrap host isn't a backup location: its state can be lost, and it is retired after `finalize`. Everything a rebuild needs that isn't in the archive, the config or Git goes into a **recovery bundle** on the site target, copied off site by the copier, with an offline copy the site keeps with the archive: the encrypted platform CA key, the sealed hypervisor root passwords and break-glass kubeconfigs, OpenBao's unseal or recovery shares (each still encrypted to its holder), the target credentials (the shim's too), the backup key's private half, the newest CAPI export's location, the bundle version, a sha256 manifest and a canary per recipient. It holds only encrypted files. `dciab` writes it to the site target after `seed`, after `move` and at `finalize`, and whenever its contents change.
 
 **The backup key** is an age key pair that DCiaB generates unless the config gives its public half, and which must not be one of the recipients. Everything this ADR age-encrypts goes to it and to every recipient. Its private half is sealed to the recipients and kept in the bundle, and at the platform step also in OpenBao's platform KV mount, readable only by the platform admins and the restore roles. So on-call staff restore with OpenBao's help, and recipients are needed only when OpenBao itself is lost. Replacing it means a new pair; the old private half is kept until the last backup encrypted to it expires.
 
