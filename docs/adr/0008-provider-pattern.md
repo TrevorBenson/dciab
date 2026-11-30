@@ -94,7 +94,7 @@ OIDC is the one protocol DCiaB services consume. LDAP is served only for hosts a
 
 - **`longhorn`**: data on a data disk (`dataDiskGiB`), never the root disk etcd uses. On Proxmox, CAPMOX can't add that disk yet, so Longhorn shares the root disk there and `validate` warns. Spread across hosts follows failure domains (ADR 0010).
 - **`vsphere-csi`**: pinned with the vSphere CPI that CAPV clusters need anyway; `vsphere`-class clusters only.
-- **`proxmox-csi`**: volumes as VM disks through the Proxmox API, on any Proxmox storage. It needs only a privilege-separated API token of its own (next to CAPMOX's in `lib/dciab_validate/proxmox_privs.py`): no Ceph key, no storage network. `proxmox`-class clusters only.
+- **`proxmox-csi`**: volumes as VM disks through the Proxmox API, on any Proxmox storage. It needs only a privilege-separated API token of its own ([PROXMOX.md](../PROXMOX.md#the-proxmox-csi-plugins-token)): no Ceph key, no storage network. `proxmox`-class clusters only.
 - **`ceph-csi`**: RBD (and CephFS) against a site Ceph cluster when the site supplies a client key, for Ceph features the Proxmox API doesn't expose or Metal3 next to Ceph. DCiaB runs only the driver. Not the usual choice on Proxmox with Ceph: it needs a key from the hypervisors and works only with Ceph.
 - **`vendor-csi`**: a SAN or NAS through its vendor's driver. iSCSI has no standard API to create LUNs, so a generic iSCSI driver can't provision, snapshot or resize. `r1` pins a small, tested set in `bundle.lock`; a signed site-built overlay archive for other drivers comes later, as it needs its own signing and verification.
 - **`existing`**: the cluster already has a CSI driver; DCiaB uses the named StorageClass and installs nothing.

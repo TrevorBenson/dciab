@@ -35,7 +35,7 @@ Exit codes: `0` valid (warnings allowed), `1` not valid, `2` could not run. `--o
 - **YAML traps**: duplicate keys are rejected, and values YAML silently turns into numbers or booleans (unquoted MACs, fingerprints) get a "put the value in quotes" hint.
 - **Address plan**: every address and range sits inside its network, and no two overlap; node ranges fit every node plus one spare; pod, service, node, bare-metal and BMC networks don't overlap.
 - **References**: workload cluster classes match the platform, bare-metal pools name real networks and images, host selectors match enough hosts, and boot MACs and BMCs are unique.
-- **Failure domains** (`spec.failureDomains`, ADR 0010):
+- **[Failure domains](GLOSSARY.md#placement-and-recovery)** (`spec.failureDomains`, [ADR 0010](adr/0010-failure-domains.md)):
   - Domains are unique and match the platform. A Proxmox domain is one PVE node, named after it, and no node is in two.
   - Clusters, pools and hosts name declared domains.
   - Each pool becomes one MachineDeployment per domain, `<pool>-<domain>`. Those names must be unique and short enough.
@@ -59,7 +59,7 @@ Exit codes: `0` valid (warnings allowed), `1` not valid, `2` could not run. `--o
 Each core service names a `provider`, DCiaB's own or the site's ([ADR 0008](adr/0008-provider-pattern.md)). The schema requires the chosen provider's settings block and forbids the others. Identity's checks are in [IDENTITY.md](IDENTITY.md#what-dciab-validate-checks). For block storage (`spec.storage.block`, [CONFIG.md](CONFIG.md#blockstorage)):
 
 - **A provider for INFRA.** `block.provider` is required and has no default; when it's missing, the error names the platform's usual choice (`vsphere-csi` on vSphere, `proxmox-csi` on Proxmox, `longhorn` on bare metal). The old form, `spec.storage.longhorn`, is a warning that prints the new form.
-- **Each tier's settings.** Each tier that gets block storage (INFRA; MGMT and workload clusters only through `overrides.mgmt` and `overrides.workload`) needs the settings block of its provider (optional for `vsphere-csi`), and an override can't carry another provider's settings. Without `overrides.mgmt`, a note says MGMT keeps no volumes.
+- **Each tier's settings.** Each [tier](GLOSSARY.md#clusters) that gets block storage (INFRA; MGMT and workload clusters only through `overrides.mgmt` and `overrides.workload`) needs the settings block of its provider (optional for `vsphere-csi`), and an override can't carry another provider's settings. Without `overrides.mgmt`, a note says MGMT keeps no volumes.
 - **`ceph-csi` and `vendor-csi`.** Accepted so the config can be written (an error for MGMT, a warning for other tiers); see [ROADMAP.md](ROADMAP.md) for when they install.
 - **Platform fit.** `vsphere-csi` only on `vsphere`-class clusters, `proxmox-csi` only on `proxmox`-class clusters. With node-local storage (`proxmoxCSI.shared: false`) on a site with several failure domains, the cluster needs worker nodes ([addons/csi](../addons/csi/README.md#proxmox-csi-plugin)).
 - **Tokens.** The Proxmox CSI plugin's token must differ from CAPMOX's.

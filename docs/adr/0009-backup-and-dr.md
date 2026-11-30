@@ -39,7 +39,7 @@ Each cluster runs an **etcd snapshot CronJob** on a control plane node, a DCiaB 
 - A snapshot holds every Secret in the cluster, so it is **age-encrypted before it leaves the node, to `spec.bootstrap.recipients` and to the backup key** (decision 10). The cluster holds only public keys, so a compromised cluster can't read its old snapshots.
 - It goes to the tier's primary target. Jobs prune by their own rules and never rely on bucket lifecycle rules, which a site's S3 may not allow and NFS doesn't have.
 - The etcd image is the cluster's own etcd pin; every tool comes from `bundle.lock`, through the site registry.
-- Defaults: MGMT and INFRA every hour (24 hourly and 14 daily kept on the primary, 30 daily off site); workload clusters every 6 hours, on by default (7 days kept; off site is the tenant's choice). Every schedule and retention can be changed in `spec.backup` (decision 9), because sites' compliance needs differ.
+- Every cluster takes snapshots by default, workload clusters included; their off-site copy is the tenant's choice. The default schedules and retentions are in [BACKUP.md](../BACKUP.md#schedules-and-retention). `spec.backup` changes any of them (decision 9), because sites' compliance needs differ.
 - **Before any change to a control plane** (a Kubernetes upgrade, a ClusterClass revision change, a provider upgrade on MGMT), the step making the change takes a snapshot first and stops if the upload fails.
 - For MGMT, an etcd restore is the first choice while MGMT's VMs still exist. It follows the Kubernetes procedure: every member restored from the same snapshot ([BACKUP.md](../BACKUP.md#mgmts-etcd-from-a-snapshot)).
 
