@@ -150,3 +150,11 @@ def warnings(report, path=None):
     if path is not None:
         found = [f for f in found if f["path"] == path]
     return found
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "pin_lag: bundle.lock must pin an image CI publishes only after merge; CI runs these in the pins "
+        "job, which the publish job doesn't wait for (it would wait for itself)",
+    )

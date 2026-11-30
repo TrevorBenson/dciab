@@ -441,6 +441,7 @@ def test_chrony_image_is_built_by_ci_from_the_pinned_base():
     assert {"image": "day0-chrony", "pin": "day0.images.chrony"} in ci["jobs"]["publish"]["strategy"]["matrix"]["include"]
 
 
+@pytest.mark.pin_lag
 def test_pinned_chrony_image_is_built_from_this_recipe():
     """A recipe or base change needs the image CI publishes on main pinned again."""
     pinned = yaml.safe_load((ROOT / "bundle.lock").read_text())["day0"]["images"]["chrony"]

@@ -20,10 +20,23 @@ def test_only_the_publish_job_can_write_packages():
     assert PUBLISH["permissions"] == {"packages": "write"}
 
 
+# Checks that bundle.lock has caught up with what main publishes: they fail after a recipe change
+# until the published image is pinned, so publish can't wait for them.
+LAGGING = {"pins", "image-digests"}
+
+
 def test_publish_runs_on_main_after_every_other_job():
     assert PUBLISH["if"] == MAIN
     assert PUBLISH["concurrency"] == {"group": "publish-${{ matrix.image }}", "cancel-in-progress": False}
-    assert set(PUBLISH["needs"]) == set(JOBS) - {"publish"}
+    assert set(PUBLISH["needs"]) == set(JOBS) - {"publish"} - LAGGING
+
+
+def test_pin_lag_tests_run_only_in_the_pins_job():
+    runs = {name: " ".join(s.get("run", "") for s in job["steps"]) for name, job in JOBS.items()}
+    assert '-m "not pin_lag"' in runs["test"] and "-m pin_lag" in runs["pins"]
+    for name, run in runs.items():
+        if name not in ("test", "pins") and "pytest" in run:
+            assert "tests/" in run, f"{name} runs the whole suite, pin_lag tests included"
 
 
 def test_publish_runs_no_repository_code():

@@ -33,7 +33,8 @@ jobs:
           key: crds-${{ hashFiles('bundle.lock') }}
       - name: Fetch the CRDs pinned in bundle.lock
         run: python hack/fetch_crds.py
-      - run: python -m pytest -n auto -v
+      # pin_lag tests run in the pins job: they wait on an image only main publishes.
+      - run: python -m pytest -n auto -v -m "not pin_lag"
       - name: Schema is valid JSON Schema 2020-12
         run: python -c "import json; from jsonschema import Draft202012Validator as V; V.check_schema(json.load(open('schema/dciab.schema.json')))"
       - name: docs/CONFIG.md matches the schema, and every schema key has a description
@@ -810,6 +811,21 @@ jobs:
           fetch-depth: 0
       - run: hack/check_frozen_classes.sh
 
+  pins:
+    # Checks that bundle.lock pins the image this recipe builds. After a recipe change it fails
+    # until the image the publish job pushes on main is pinned in a follow-up PR, so publish
+    # doesn't wait for it (or for image-digests, which fails if a pin comes before its image).
+    name: bundle.lock pins this recipe's images
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q -m pin_lag
+
   image-digests:
     name: bundle.lock image digests match the registry
     runs-on: ubuntu-latest
@@ -1149,18 +1165,19 @@ jobs:
 
   publish:
     # Publishes the images the jobs above built and tested, on main only and only once every
-    # other job in this workflow has passed. It never checks out the repository, so no repository
+    # other job in this workflow has passed, except pins and image-digests (see pins). It never checks out the repository, so no repository
     # code runs while it holds packages: write. Each image is published once per version or
     # recipe: bundle.lock pins its digest, so a published tag is never overwritten.
     name: publish ${{ matrix.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, image-digests, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
+    needs: [test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       packages: write
     # Two quick merges mustn't both find a new tag missing and push it twice with different
-    # digests: one publish per image at a time, never cancelled.
+    # digests: one publish per image at a time. A running publish is never cancelled; a newer
+    # merge replaces one still waiting, and publishes its own, newer image instead.
     concurrency:
       group: publish-${{ matrix.image }}
       cancel-in-progress: false
