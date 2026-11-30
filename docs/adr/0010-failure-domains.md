@@ -1,9 +1,9 @@
 # ADR 0010: Failure domains — placement, topology labels, minimum hosts, network and time
 
-- Status: Accepted (2026-11-23)
+- Status: Accepted (2026-11-23), amended:
+  - 2026-11-23: MachineHealthCheck moves from `r2` to `r1` (decision 10).
+  - Amendment 2, 2026-11-23, in the implementation (decisions 2 and 10): vSphere zones are per cluster, selected by label; Proxmox `allowedNodes` are the cluster's domains' nodes; the Metal3 label-sync annotation goes in the template's metadata.
 - Date: 2026-11-23
-- Amended 2026-11-23: MachineHealthCheck moves from `r2` to `r1` (decision 10).
-- Amended 2026-11-23, in the implementation (decisions 2 and 10): vSphere zones are per cluster, selected by label; Proxmox `allowedNodes` are the cluster's domains' nodes; the Metal3 label-sync annotation goes in the template's metadata.
 
 ## Context
 
@@ -116,7 +116,7 @@ The old datastore hint ("unless the datastore already replicates") is gone: ADR 
 In `r1alpha`, a Proxmox site installed from bare servers by `dciab hypervisors` is one failure domain: the hosts aren't clustered, CAPMOX talks to one host's API, and local storage can't clone to another node. Every VM runs on one host; if it fails the platform stops, and its data survives only in ADR 0009's backups.
 
 - The config must say so (`notHighlyAvailable.reason`), and `validate` then warns on every run that losing the host stops MGMT, INFRA and every workload cluster. `platform.proxmox.nodes` lists only the template node; listing another installed host on a fresh install's local storage is an error (decision 6).
-- The docs say it where the operator chooses the path ([HYPERVISORS.md](../HYPERVISORS.md), `examples/proxmox-bare.yaml`).
+- The docs say it where the operator chooses the path ([HYPERVISORS.md](../HYPERVISORS.md), [examples/proxmox-bare.yaml](../../examples/proxmox-bare.yaml)).
 - It ends with Proxmox clustering and shared storage, an `r1beta` gate in [ROADMAP.md](../ROADMAP.md). `platform.proxmox.url` should then name an address more than one node answers.
 
 ### 8. Network: MTU, bonds and separate VLANs
@@ -139,7 +139,7 @@ Multipathing (iSCSI with dm-multipath, NVMe-oF native multipath) needs independe
 
 **Production NTP**: two chrony Deployments on MGMT, one replica each, in different failure domains, each answering on one `servers` address. Not a host-network DaemonSet: the node's own `chronyd` holds UDP 123.
 
-- They peer with each other; with no upstream (`serveLocalClock: true`) both run `local stratum 10 orphan`, and `validate` warns of one time source; an isolated site should use at least two hardware or GPS-backed sources as upstreams instead. Until `finalize`, MGMT's chrony also syncs from the bootstrap host, so both sides agree when clients switch.
+- They peer with each other; with no upstream (`serveLocalClock: true`) both run `local stratum 10 orphan`, and `validate` warns of one time source. An isolated site should use at least two hardware or GPS-backed sources as upstreams instead. Until `finalize`, MGMT's chrony also syncs from the bootstrap host, so both sides agree when clients switch.
 - **Shared addresses with DNS: a spike decides before `dciab mgmt` takes over DNS.** The candidate is a Cilium LoadBalancer Service per address sharing it with DNS, `externalTrafficPolicy: Local`. If it doesn't hold up, NTP gets its own two addresses in `time.servers`, served there by the bootstrap host on Day 0 too.
 - **Pivot to the site's time service** in two stages: first DCiaB's chrony takes the site's servers as its only upstream (nothing rolls); later, if wanted, `servedBy: site`, which changes `ntpServers` and rolls nodes.
 - NTP is not run on the hypervisors: they are clients of the same addresses, ESXi isn't meant to serve time, and they aren't DCiaB's to configure after the install.

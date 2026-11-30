@@ -1,6 +1,7 @@
 # ADR 0009: Backup and disaster recovery
 
-- Status: Accepted (2026-11-23)
+- Status: Accepted (2026-11-23), amended:
+  - 2026-11-30: every cluster with block storage has all four classes, and one without has none (decision 6, following ADR 0008, amendment 2).
 - Date: 2026-11-22
 
 ## Context
@@ -24,13 +25,13 @@ The rule: every item in the critical set has a copy that isn't on DCiaB's own ha
 
 | Tier | Primary copy | Off-site copy |
 | --- | --- | --- |
-| MGMT (etcd, CAPI exports, MGMT's volumes) | Always the site target, never INFRA's SeaweedFS: restoring INFRA needs MGMT. `validate` rejects anything else | Copied from the site target (decision 8) |
+| MGMT (etcd, CAPI exports, and volumes with `overrides.mgmt`) | Always the site target, never INFRA's SeaweedFS: restoring INFRA needs MGMT. `validate` rejects anything else | Copied from the site target (decision 8) |
 | OpenBao | Always the site target (decision 4) | Copied from the site target |
 | INFRA | The object provider, or the site target | Required for the critical set. With no off-site copy, `validate` errors unless INFRA backs up to the site target |
 | Workload clusters | The object provider, or the site target | Recommended; the tenant decides |
 | Recovery bundle (decision 10) | The site target | Required, plus an offline copy the site keeps |
 
-**The critical set** is what a rebuild can't recreate from the archive, the config and Git: etcd snapshots of MGMT and INFRA, CAPI exports, OpenBao snapshots, CloudNativePG base backups and WAL, Forgejo repositories, Terrakube state, and the recovery bundle. Everything else that is backed up stays on site, and goes off site where the site asks (decision 7 says what that covers).
+**The critical set** is what a rebuild can't recreate from the archive, the config and Git: etcd snapshots of MGMT and INFRA, CAPI exports, OpenBao snapshots, CloudNativePG base backups and WAL, Forgejo repositories, Terrakube state, and the recovery bundle. Everything else that is backed up stays on site, and goes off site where the site asks (decisions 6 and 7 say what that covers).
 
 ### 2. etcd snapshots on every cluster
 
@@ -39,7 +40,7 @@ Each cluster runs an **etcd snapshot CronJob** on a control plane node, a DCiaB 
 - A snapshot holds every Secret in the cluster, so it is **age-encrypted before it leaves the node, to `spec.bootstrap.recipients` and to the backup key** (decision 10). The cluster holds only public keys, so a compromised cluster can't read its old snapshots.
 - It goes to the tier's primary target. Jobs prune by their own rules and never rely on bucket lifecycle rules, which a site's S3 may not allow and NFS doesn't have.
 - The etcd image is the cluster's own etcd pin; every tool comes from `bundle.lock`, through the site registry.
-- Defaults: MGMT and INFRA every hour (24 hourly and 14 daily kept on the primary, 30 daily off site); workload clusters every 6 hours, on by default (7 days kept; off site is the tenant's choice). Every schedule and retention can be changed in `spec.backup` (decision 9), because sites' compliance needs differ.
+- Every cluster takes snapshots by default, workload clusters included. A workload cluster's off-site copy is the tenant's choice. The default schedules and on-site retentions are in [BACKUP.md](../BACKUP.md#schedules-and-retention), and the off-site retention is in decision 8. `spec.backup` changes any of them (decision 9), because sites' compliance needs differ.
 - **Before any change to a control plane** (a Kubernetes upgrade, a ClusterClass revision change, a provider upgrade on MGMT), the step making the change takes a snapshot first and stops if the upload fails.
 - For MGMT, an etcd restore is the first choice while MGMT's VMs still exist. It follows the Kubernetes procedure: every member restored from the same snapshot ([BACKUP.md](../BACKUP.md#mgmts-etcd-from-a-snapshot)).
 
@@ -85,10 +86,12 @@ CloudNativePG deprecated its in-tree Barman Cloud support in 1.26 and removes it
 
 On Longhorn, backups come only from RecurringJobs, to the tier's primary target. Each of ADR 0008's four StorageClasses puts its volumes in a group:
 
-- `replicated` (the default, `reclaimPolicy: Delete`): Longhorn's `default` group, snapshotted and backed up on MGMT and INFRA. On workload clusters a tenant opts a volume in.
+- `replicated` (the default, `reclaimPolicy: Delete`): Longhorn's `default` group, snapshotted and backed up on INFRA, and on MGMT when it has block storage. On workload clusters a tenant opts a volume in.
 - `replicated-retain` (`Retain`), for platform services with no backup of their own (Forgejo repositories, AWX projects, the OpenVox CA and code): snapshots and backups.
-- `local-retain` (one replica, `strict-local`, `Retain`), for platform data that keeps its own copies and backs itself up (CloudNativePG, OpenBao, OpenSearch, SeaweedFS volume servers): snapshots only, so nothing is backed up twice. Where there is no local class these services use `replicated-retain` with the same snapshot-only jobs.
+- `local-retain` (one replica, `strict-local`, `Retain`), for platform data that keeps its own copies and backs itself up (CloudNativePG, OpenBao, OpenSearch, SeaweedFS volume servers): snapshots only, so nothing is backed up twice.
 - `local` (one replica, `Delete`), for scratch data: the `scratch` group, with no jobs.
+
+Every cluster DCiaB gives block storage has all four classes (ADR 0008, decision 5). MGMT without `overrides.mgmt`, and a workload cluster without `overrides.workload`, get no block storage from DCiaB (ADR 0008, decision 4a), so they have no classes and no Longhorn jobs.
 
 Groups and schedules are in [BACKUP.md](../BACKUP.md#longhorn). Retain classes, and **Argo CD never pruning platform PVCs**, mean no platform data is lost with its PVC or its application.
 
@@ -121,15 +124,11 @@ Producers write once, to their primary target. A **copier** CronJob per tier cop
 
 Every backup setting is under `spec.backup`, following ADR 0008's provider pattern: targets are named (`site`, `offsite`), each tier names the target it uses, and the object provider is referred to, not configured again. MGMT's tier is fixed to `site`. Defaults cover every schedule and retention, and any can be changed. The fields are in [CONFIG.md](../CONFIG.md#specbackup); settings for services not built yet (OpenBao, CloudNativePG, OpenSearch, the copier, `gitMirror`) join the schema with their code. A config without `spec.backup` falls back to its Longhorn `backupTarget`, with a warning ([the old form](../BACKUP.md#the-old-form)). What `validate` checks is in [BACKUP.md](../BACKUP.md#what-dciab-validate-checks).
 
-The services not built yet have planned defaults; they join `spec.backup.schedules` with their code. OpenBao's snapshot runs at 15 minutes past every hour, and the copier at 45 minutes past. CloudNativePG's base backup runs at 03:00 UTC, and OpenSearch's snapshot at 04:00 UTC. What each keeps is in decisions 4, 5 and 7.
+The services not built yet have planned defaults; they join `spec.backup.schedules` with their code. OpenBao's snapshot runs at 15 minutes past every hour, and the copier at 45 minutes past. CloudNativePG's base backup runs at 03:00, and OpenSearch's snapshot at 04:00. What each keeps is in decisions 4, 5 and 7.
 
 ### 10. The recovery bundle: bootstrap state, and who can open it
 
-The bootstrap host isn't a backup location: its state can be lost, and it is retired after `finalize`. Everything a rebuild needs that isn't in the archive, the config or Git goes into a **recovery bundle** on the site target, copied off site, with an offline copy the site keeps: the encrypted platform CA key, the sealed hypervisor root passwords and break-glass kubeconfigs, OpenBao's unseal or recovery shares (each still encrypted to its holder), the target credentials (the shim's too), the backup key's private half, the newest CAPI export's location, the bundle version, a sha256 manifest and a canary per recipient. It holds only encrypted files.
-
-- `dciab` writes it to the site target after `seed`, after `move` and at `finalize`, and whenever its contents change.
-- No plaintext leaves the bootstrap host.
-- The copier takes it off site, and the site keeps its offline copy with the archive.
+The bootstrap host isn't a backup location: its state can be lost, and it is retired after `finalize`. Everything a rebuild needs that isn't in the archive, the config or Git goes into a **recovery bundle** on the site target. The copier copies it off site, and the site keeps an offline copy with the archive. The bundle holds the encrypted platform CA key, the sealed hypervisor root passwords and break-glass kubeconfigs, OpenBao's unseal or recovery shares (each still encrypted to its holder), the target credentials (the shim's too), the backup key's private half, the newest CAPI export's location, the bundle version, a sha256 manifest and a canary per recipient. It holds only encrypted files, and no plaintext leaves the bootstrap host. `dciab` writes it after `seed`, after `move`, at `finalize`, and whenever its contents change.
 
 **The backup key** is an age key pair that DCiaB generates unless the config gives its public half, and which must not be one of the recipients. Everything this ADR age-encrypts goes to it and to every recipient. Its private half is sealed to the recipients and kept in the bundle, and at the platform step also in OpenBao's platform KV mount, readable only by the platform admins and the restore roles. So on-call staff restore with OpenBao's help, and recipients are needed only when OpenBao itself is lost. Replacing it means a new pair; the old private half is kept until the last backup encrypted to it expires.
 

@@ -38,6 +38,10 @@ There is one runner, and it runs one task at a time. The status in the task file
 
 ## Product docs vs. test context
 
-DCiaB's docs (`README.md`, `docs/`, and component READMEs such as `images/node-bootc/README.md`) describe the product for any site and any build environment. They state facts and requirements, not the settings one lab happened to need. Everything about our testing stays under `handoff/`: lab facts in `LAB.md`, run-specific steps and settings in task files, results in reports.
+DCiaB's docs (`README.md`, `docs/`, and component READMEs such as `images/node-bootc/README.md`) describe the product for any site and any build environment. They state facts and requirements, not the settings one lab happened to need. Everything about our testing stays under `handoff/`:
+
+- `LAB.md`: lab facts.
+- Task files: run-specific steps and settings.
+- Reports: results.
 
 A finding from a lab run reaches the product docs only as a general fact. For example, "Proxmox block storage accepts only raw disks" belongs in the product docs; "use `local-lvm` with `privsep=0`" does not.

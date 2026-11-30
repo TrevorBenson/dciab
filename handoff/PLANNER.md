@@ -37,7 +37,7 @@ may_change: [bundle.lock]   # files outside handoff/ the runner may edit, if any
 
 - Tasks only cover what exists on `main` when they're merged. Anything missing is named in the task as out of scope, not left for the runner to work out.
 - Keep tasks short: steps that can be checked, and explicit stop points. Put background in docs and link it.
-- A task that needs new code ships in the same PR as that code, or after it. Merge it with `status: open`.
+- A task that needs new code ships in the same PR as that code, or after it. It merges with `status: open`, by Trevor or you.
 - **A spike** lists in `may_change` the code paths the runner may edit. Review every edit in the report PR.
 
 ## After a report

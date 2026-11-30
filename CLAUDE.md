@@ -7,7 +7,7 @@ Read `README.md` for what DCiaB is, and `docs/ROADMAP.md` for what exists today 
 DCiaB is built by a **planner** (Claude in a cloud session: writes the code and docs, can't reach the lab) and a **runner** (Claude Code on Trevor's workstation: runs tasks against real infrastructure). They hand work over through `handoff/` ([handoff/README.md](handoff/README.md) has the protocol).
 
 - **If you are the runner** (Claude Code on Trevor's machine), you only run tasks from `handoff/tasks/` and report in `handoff/reports/`. Read **`handoff/RUNNER.md`** first. When Trevor says "run handoff task NNNN", follow that task file and those rules. Don't change code, charts, classes or docs. Report what's wrong instead.
-- **If you are the planner,** read **`handoff/PLANNER.md`** before you write, retry or archive a task, or pick up a report. Other work follows this file alone.
+- **If you are the planner,** read **`handoff/PLANNER.md`** before you write, retry or archive a task, or pick up a report. Other work needs neither handoff page.
 
 ## Rules for any change
 

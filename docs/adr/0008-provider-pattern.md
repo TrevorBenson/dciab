@@ -94,7 +94,7 @@ OIDC is the one protocol DCiaB services consume. LDAP is served only for hosts a
 
 - **`longhorn`**: data on a data disk (`dataDiskGiB`), never the root disk etcd uses. On Proxmox, CAPMOX can't add that disk yet, so Longhorn shares the root disk there and `validate` warns. Spread across hosts follows failure domains (ADR 0010).
 - **`vsphere-csi`**: pinned with the vSphere CPI that CAPV clusters need anyway; `vsphere`-class clusters only.
-- **`proxmox-csi`**: volumes as VM disks through the Proxmox API, on any Proxmox storage. It needs only a privilege-separated API token of its own (next to CAPMOX's in `lib/dciab_validate/proxmox_privs.py`): no Ceph key, no storage network. `proxmox`-class clusters only.
+- **`proxmox-csi`**: volumes as VM disks through the Proxmox API, on any Proxmox storage. It needs only a privilege-separated API token of its own ([PROXMOX.md](../PROXMOX.md#the-proxmox-csi-plugins-token)): no Ceph key, no storage network. `proxmox`-class clusters only.
 - **`ceph-csi`**: RBD (and CephFS) against a site Ceph cluster when the site supplies a client key, for Ceph features the Proxmox API doesn't expose or Metal3 next to Ceph. DCiaB runs only the driver. Not the usual choice on Proxmox with Ceph: it needs a key from the hypervisors and works only with Ceph.
 - **`vendor-csi`**: a SAN or NAS through its vendor's driver. iSCSI has no standard API to create LUNs, so a generic iSCSI driver can't provision, snapshot or resize. `r1` pins a small, tested set in `bundle.lock`; a signed site-built overlay archive for other drivers comes later, as it needs its own signing and verification.
 - **`existing`**: the cluster already has a CSI driver; DCiaB uses the named StorageClass and installs nothing.
@@ -159,7 +159,6 @@ The schema enforces one `provider` per block with only its sub-block. `validate`
 - **No double replication.** Longhorn with several replicas on replicated storage is a warning, since `validate` can't know the storage type offline.
 - **Platform fit.** `vsphere-csi` and `proxmox-csi` only on their own platform, and Longhorn on a data disk.
 - **Block storage fields.** `block.provider` for INFRA, with an error that names the usual choice, and each provider's fields.
-- **The four classes** on every cluster with block storage.
 - **Identity's** clients, issuers and roles.
 - **Overrides** keyed by tier only: a cluster name is an error in `r1`.
 - **Secret references** follow the existing rules.
@@ -167,7 +166,7 @@ The schema enforces one `provider` per block with only its sub-block. `validate`
 For services not built yet:
 
 - **Tier order.** An error when an override gives MGMT `seaweedfs`, or `netbox` with `mode: platform`.
-- **Block storage.** `vendor-csi` names a driver pinned in `bundle.lock`. Each cluster has exactly one default StorageClass. With `--live`, Longhorn with several replicas on replicated storage (Proxmox `rbd` or `cephfs`, vSphere `vsan`) is an error.
+- **Block storage.** `vendor-csi` names a driver pinned in `bundle.lock`. Every cluster with block storage has the four classes. Each cluster has exactly one default StorageClass. With `--live`, Longhorn with several replicas on replicated storage (Proxmox `rbd` or `cephfs`, vSphere `vsan`) is an error.
 - **Object storage.** COSI only with `seaweedfs` or `rook-ceph`, and a bucket per consumer with `external`.
 - **DNS.** With `external.mode: delegated`, `network.domain` is the delegated zone or inside it, and `--live` checks that the parent zone's NS records point at DCiaB's DNS. With `records`, the zone is `network.domain` or a parent of it; `rfc2136` needs a TSIG key, and `webhook` a provider pinned in `bundle.lock`.
 - **IPAM.** A site NetBox's URL, token and CA, with the config's ranges still required.
