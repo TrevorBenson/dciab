@@ -649,10 +649,14 @@ def test_installed_classes_require_tls12():
 
 
 def test_kubelet_csr_approver_skips_the_chart_test_hook():
-    """The hook pulls an unpinned busybox that the archive doesn't carry."""
+    """The hook pulls an unpinned busybox that the archive doesn't carry. Only helm template
+    renders it (the archive's image list); helm upgrade has no --skip-tests and never runs it
+    (lab run 46383370740 failed on "unknown flag: --skip-tests")."""
     text = (ROOT / "addons" / "kubelet-csr-approver" / "install.sh").read_text()
-    calls = [l for l in text.splitlines() if l.strip().startswith(("helm template", "helm upgrade"))]
-    assert len(calls) == 2 and all("--skip-tests" in c for c in calls)
+    calls = [l.strip() for l in text.splitlines() if l.strip().startswith(("helm template", "helm upgrade"))]
+    assert len(calls) == 2
+    assert "--skip-tests" in calls[0] and calls[0].startswith("helm template")
+    assert "--skip-tests" not in calls[1]
 # --- ADR-driven r1 items: structured authentication, failure domains, storage networks ----
 
 AUTHENTICATION_CONFIG = "/etc/kubernetes/authentication/config.yaml"
@@ -775,3 +779,22 @@ def test_variables_with_cel_rules_are_bounded():
         assert found, f.name
         auth = next(v for v in cc["spec"]["variables"] if v["name"] == "authentication")
         assert auth["schema"]["openAPIV3Schema"]["properties"]["issuers"]["maxItems"] == MAX_ISSUERS
+
+
+# A fake helm takes any flag, so a flag helm doesn't have only failed in the lab (#345). Check
+# every flag the add-ons pass to helm template and helm upgrade against helm's own help.
+@pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
+def test_addon_helm_flags_exist_in_helm():
+    helps = {sub: subprocess.run(["helm", sub, "--help"], capture_output=True, text=True, check=True).stdout
+             for sub in ("template", "upgrade")}
+    seen = 0
+    for script in sorted([*(ROOT / "addons").glob("*/install.sh"), *(ROOT / "lib" / "steps").glob("*.sh")]):
+        for line in script.read_text().splitlines():
+            m = re.match(r'\s*(?:on_\w+ |retry \d+ \d+ )*helm (template|upgrade)\b(.*)', line)
+            if not m:
+                continue
+            for flag in re.findall(r'(?<![\w-])(--[a-z][a-z0-9-]*)', m.group(2)):
+                seen += 1
+                assert re.search(rf'(?m)^\s+(?:-\w, )?{re.escape(flag)}\b', helps[m.group(1)]), \
+                    f"{script.relative_to(ROOT)}: helm {m.group(1)} has no {flag}"
+    assert seen > 5
