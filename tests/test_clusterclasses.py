@@ -787,14 +787,18 @@ def test_variables_with_cel_rules_are_bounded():
 def test_addon_helm_flags_exist_in_helm():
     helps = {sub: subprocess.run(["helm", sub, "--help"], capture_output=True, text=True, check=True).stdout
              for sub in ("template", "upgrade")}
-    seen = 0
+    seen, calls = 0, {}
     for script in sorted([*(ROOT / "addons").glob("*/install.sh"), *(ROOT / "lib" / "steps").glob("*.sh")]):
         for line in script.read_text().splitlines():
-            m = re.match(r'\s*(?:on_\w+ |retry \d+ \d+ )*helm (template|upgrade)\b(.*)', line)
-            if not m:
+            # Anywhere on the line (a wrapper such as on_mgmt, or inside $(...)), up to where the
+            # command ends: a pipe, ;, && or the closing parenthesis of a substitution.
+            m = re.search(r'(?<![\w-])helm (template|upgrade)\b([^|;&)]*)', line)
+            if not m or line.lstrip().startswith("#"):
                 continue
             for flag in re.findall(r'(?<![\w-])(--[a-z][a-z0-9-]*)', m.group(2)):
                 seen += 1
+                calls.setdefault(str(script.relative_to(ROOT)), set()).add(flag)
                 assert re.search(rf'(?m)^\s+(?:-\w, )?{re.escape(flag)}\b', helps[m.group(1)]), \
                     f"{script.relative_to(ROOT)}: helm {m.group(1)} has no {flag}"
     assert seen > 5
+    assert "--namespace" in calls.get("lib/steps/capi-providers.sh", set())   # want="$(helm template …)"
