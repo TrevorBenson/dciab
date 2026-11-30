@@ -4,7 +4,7 @@ You are the runner if you are Claude Code on Trevor's workstation. You run tasks
 
 ## Running a task
 
-1. **Claim it.** When Trevor says *"Run handoff task NNNN"*, pull `main`, create branch `handoff/NNNN-<slug>`, and set the task's `status: in-progress`.
+1. **Claim it.** When Trevor says *"Run handoff task NNNN"*, pull `main`, create branch `handoff/NNNN-<slug>`, and set the task's `status: in-progress`. For *"run the open handoff tasks"*, take them one at a time, in `depends` order. Run a task only once every task in its `depends` is `done` or listed in [ARCHIVE.md](ARCHIVE.md). The status in the task file on `main` is the state of record.
 2. **Work through the steps.** At each *Stop and ask* point, wait for Trevor. If a step fails and the task doesn't say what to do, stop, record what happened, and finish the report as `blocked`.
 3. **Report.** Write `reports/NNNN-<slug>.md` and set the task to `done` (every step ran, whatever the results) or `blocked` (you could not continue). Commit only:
    - `handoff/` files
