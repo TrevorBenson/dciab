@@ -59,7 +59,7 @@ Read first:
 
 ## Report
 
-Use the format in `handoff/README.md`. It must include:
+Use the format in `handoff/RUNNER.md`. It must include:
 - the commit, the appliance image (`bootc status`), and the payload used
 - the CA fingerprint before and after the reboot, and the diff of the state checksums
 - the setup journal lines from the reboot

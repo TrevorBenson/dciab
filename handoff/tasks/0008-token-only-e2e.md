@@ -29,7 +29,7 @@ Prove the production access model before production: everything DCiaB does on Pr
 Read first:
 - `docs/PROXMOX.md`: the roles, ACLs and `pveum` commands; `lib/dciab_validate/proxmox_privs.py` is their source
 - `docs/SEED.md`, `lib/steps/mgmt.sh` (as in task 0007)
-- `handoff/README.md` (runner rules)
+- `handoff/RUNNER.md` (runner rules)
 
 **Out of scope:** `dciab hypervisors` (no bare servers in this lab), MGMT's services.
 

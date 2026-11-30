@@ -25,7 +25,7 @@ Prove on real hardware that `managementVLAN: tagged` works (issue #223): a host 
 Read first:
 - `docs/HYPERVISORS.md`: "The management VLAN", the steps, "Post-install"
 - `lib/dciab_hypervisors/firstboot.py` (the first-boot script) and `answer.py`
-- `handoff/README.md` (runner rules); task 0010 (the same server and BMC setup)
+- `handoff/RUNNER.md` (runner rules); task 0010 (the same server and BMC setup)
 
 **Out of scope:** untagged installs (task 0010 covers the server), clustering (#185), ESXi.
 

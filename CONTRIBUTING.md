@@ -59,7 +59,7 @@ DCiaB is built by two agents: a planner that writes the code and docs, and a run
 | Page | What it covers |
 | --- | --- |
 | [CLAUDE.md](CLAUDE.md) | The rules for any change: branches, frozen class revisions, `bundle.lock`, product docs versus lab notes, tests in CI |
-| [handoff/README.md](handoff/README.md) | How the planner and the runner hand work over: tasks, reports, and each one's rules |
+| [handoff/README.md](handoff/README.md) | How the planner and the runner hand work over; each role's rules are in `RUNNER.md` and `PLANNER.md` |
 | [build/README.md](build/README.md) | The archive build: image inventory, payload, packaging and signing |
 | [docs/RELEASING.md](docs/RELEASING.md) | Cutting a release |
 | [docs/VERSIONING.md](docs/VERSIONING.md) | Release names and their SemVer versions, the config schema, class revisions, charts and pins |
