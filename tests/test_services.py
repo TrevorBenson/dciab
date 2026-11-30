@@ -434,12 +434,11 @@ def test_chrony_image_is_built_by_ci_from_the_pinned_base():
     base = yaml.safe_load((ROOT / "bundle.lock").read_text())["day0"]["images"]["chronyBase"]
     containerfile = (build.parent / "Containerfile").read_text()
     assert r.stdout.strip() == hashlib.sha256(f"{base}\n{containerfile}".encode()).hexdigest()[:12]
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    job = ci[ci.index("\n  day0-chrony:"):]
-    job = job[:job.index("\n  frozen-classes:")]
-    assert "images/day0-chrony/build.sh" in job and "packages: write" in job
-    assert "github.ref == 'refs/heads/main'" in job
-    assert job.index("podman login") < job.index("skopeo inspect") < job.index("podman push")
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    job = yaml.safe_dump(ci["jobs"]["day0-chrony"])
+    assert "images/day0-chrony/build.sh" in job and "image-day0-chrony" in job
+    # Publishing (log in, check, push) is the publish job's: tests/test_ci_publish.py.
+    assert {"image": "day0-chrony", "pin": "day0.images.chrony"} in ci["jobs"]["publish"]["strategy"]["matrix"]["include"]
 
 
 def test_pinned_chrony_image_is_built_from_this_recipe():
