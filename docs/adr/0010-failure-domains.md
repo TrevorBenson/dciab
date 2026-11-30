@@ -2,7 +2,7 @@
 
 - Status: Accepted (2026-11-23), amended:
   - 2026-11-23: MachineHealthCheck moves from `r2` to `r1` (decision 10).
-  - 2026-11-23, in the implementation (decisions 2 and 10): vSphere zones are per cluster, selected by label; Proxmox `allowedNodes` are the cluster's domains' nodes; the Metal3 label-sync annotation goes in the template's metadata.
+  - Amendment 2, 2026-11-23, in the implementation (decisions 2 and 10): vSphere zones are per cluster, selected by label; Proxmox `allowedNodes` are the cluster's domains' nodes; the Metal3 label-sync annotation goes in the template's metadata.
 - Date: 2026-11-23
 
 ## Context
