@@ -10,11 +10,11 @@ $ python hack/fetch_crds.py      # CAPI and provider CRDs pinned in bundle.lock;
 $ python -m pytest
 ```
 
-DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, also run `hack/lint.sh` (shellcheck on every shell script, as CI runs it).
+DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, run `hack/check.sh`: what CI's quick jobs run, failing if a test CI runs was skipped (`--allow-skips` to let it). To run it before every push: `git config core.hooksPath .githooks`.
 
 ## What CI checks
 
-On every PR, on GitHub-hosted runners (`.github/workflows/ci.yml`):
+On every PR, on GitHub-hosted runners (`.github/workflows/ci.yml`), summed up in the `ci-ok` check a merge needs. A PR that changes only docs (the top-level pages, `docs/`, `handoff/`, and READMEs outside `charts/`, `addons/` and the code folders; `hack/ci/changes.sh` decides) runs only the pytest suite, shellcheck and the frozen-classes check; every other PR, and every push to `main`, runs all of these:
 
 - the pytest suite, and the schema and `dciab validate` checks;
 - `docs/CONFIG.md` regenerated from the schema (`hack/gen_config_docs.py`): CI fails when they differ, or when a schema key has no description;

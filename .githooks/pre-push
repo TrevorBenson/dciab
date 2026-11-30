@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Opt-in: git config core.hooksPath .githooks. Runs hack/check.sh (CI's quick jobs) before each push.
+# DCIAB_ALLOW_SKIPS=1 git push lets tests skip for a missing tool; git push --no-verify skips the hook.
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/hack/check.sh"
