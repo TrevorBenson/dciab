@@ -646,7 +646,9 @@ jobs:
           TAG: ${{ steps.build.outputs.tag }}
         run: |
           set -euo pipefail
+          # Assign before echo: a failure inside "$(...)" in an echo wouldn't fail the step.
           version="$(podman run --rm --entrypoint dpkg-query "$TAG" -W -f '${Version}' proxmox-auto-install-assistant)"
+          [[ -n "$version" ]] || { echo "::error::no assistant version"; exit 1; }
           echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-pve-assistant:$version" >> "$GITHUB_OUTPUT"
       - name: Save the tested image for the publish job
         # Every run saves it and reads it back as the publish job will, so PRs test that path;
@@ -705,8 +707,11 @@ jobs:
           TAG: ${{ steps.build.outputs.tag }}
         run: |
           set -euo pipefail
+          # Assign before echo: a failure inside "$(...)" in an echo wouldn't fail the step.
           version="$(podman run --rm --entrypoint rpm "$TAG" -q --qf '%{VERSION}-%{RELEASE}' chrony)"
-          echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-day0-chrony:$version-$(images/day0-chrony/build.sh --recipe-id)" >> "$GITHUB_OUTPUT"
+          id="$(images/day0-chrony/build.sh --recipe-id)"
+          [[ -n "$version" && -n "$id" ]] || { echo "::error::no chrony version or recipe id"; exit 1; }
+          echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-day0-chrony:$version-$id" >> "$GITHUB_OUTPUT"
       - name: Save the tested image for the publish job
         # Every run saves it and reads it back as the publish job will, so PRs test that path;
         # only main uploads it.
@@ -768,7 +773,12 @@ jobs:
           fi
       - name: Published name
         id: dest
-        run: echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-backup:$(images/backup/build.sh --recipe-id)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          # Assign before echo: a failure inside "$(...)" in an echo wouldn't fail the step.
+          id="$(images/backup/build.sh --recipe-id)"
+          [[ -n "$id" ]] || { echo "::error::no backup recipe id"; exit 1; }
+          echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-backup:$id" >> "$GITHUB_OUTPUT"
       - name: Save the tested image for the publish job
         # Every run saves it and reads it back as the publish job will, so PRs test that path;
         # only main uploads it.
@@ -1149,6 +1159,11 @@ jobs:
     timeout-minutes: 10
     permissions:
       packages: write
+    # Two quick merges mustn't both find a new tag missing and push it twice with different
+    # digests: one publish per image at a time, never cancelled.
+    concurrency:
+      group: publish-${{ matrix.image }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:

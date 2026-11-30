@@ -22,6 +22,7 @@ def test_only_the_publish_job_can_write_packages():
 
 def test_publish_runs_on_main_after_every_other_job():
     assert PUBLISH["if"] == MAIN
+    assert PUBLISH["concurrency"] == {"group": "publish-${{ matrix.image }}", "cancel-in-progress": False}
     assert set(PUBLISH["needs"]) == set(JOBS) - {"publish"}
 
 
@@ -41,6 +42,9 @@ def test_each_image_job_hands_its_tested_image_to_publish_on_main_only():
     assert matrix == set(IMAGES.values())
     for job, image in IMAGES.items():
         steps = JOBS[job]["steps"]
+        dest = next(s for s in steps if s.get("id") == "dest")
+        assert dest["run"].lstrip().startswith("set -euo pipefail") or "set -euo pipefail" in dest["run"]
+        assert 'echo "dest=' in dest["run"] and '$(' not in dest["run"].split('echo "dest=', 1)[1]
         save = next(s for s in steps if s.get("name", "").startswith("Save the tested image"))
         assert "if" not in save  # PRs save and read it back too
         assert "skopeo inspect" in save["run"] and "podman save" in save["run"]
