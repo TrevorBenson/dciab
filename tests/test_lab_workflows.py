@@ -943,3 +943,31 @@ def test_lab_cluster_values_pass_the_chart_schema(tmp_path):
     assert values["kubernetesVersion"] == lock["kubernetes"]["version"]
     assert values["nodes"]["mirroredRegistries"] == lock["mirroredRegistries"]
     assert values["proxmox"]["templateID"] == 9000
+
+
+# Lab run 46589885522: "wk get ds kube-proxy 2>&1 | grep -q NotFound" failed under pipefail (kubectl
+# exits 1 on the NotFound the check wants), so checks ended the job silently on a healthy cluster.
+def test_cluster_checks_pass_a_healthy_cluster_and_say_what_failed():
+    fake = r'''set -euo pipefail
+lab_die() { echo "lab: $*" >&2; exit 1; }
+lab_get() { case "$1" in *podCIDR) echo 10.244.0.0/16;; esac; }
+wk() {
+  case "$*" in
+    "-n kube-system get ds kube-proxy")
+      [[ "${PROXY:-}" == runs ]] && { echo "kube-proxy 4 4"; return 0; }
+      [[ "${PROXY:-}" == api ]] && { echo "connection refused" >&2; return 1; }
+      echo 'Error from server (NotFound): daemonsets.apps "kube-proxy" not found' >&2; return 1;;
+    *"cilium-dbg status") echo "KubeProxyReplacement:    ${KPR:-True}   [eth0]";;
+    "get nodes -o json") echo '{"items":[{"metadata":{"name":"n1"},"spec":{"podCIDRs":["10.244.1.0/24"]}}]}';;
+    *"get lease plndr-cp-lock"*) echo lab01-abcde-fghij;;
+    *) :;;
+  esac
+}
+''' + _functions_in("cluster.sh", "checks") + "checks\n"
+    r = _run_lab(fake)
+    assert r.returncode == 0 and "checks ok" in r.stdout, r.stdout + r.stderr
+    for env, msg in [({"PROXY": "runs"}, "kube-proxy is running"),
+                     ({"PROXY": "api"}, "can't tell whether kube-proxy runs: connection refused"),
+                     ({"KPR": "False"}, "KubeProxyReplacement isn't True")]:
+        r = _run_lab(fake, **env)
+        assert r.returncode == 1 and msg in r.stderr, (env, r.stdout, r.stderr)
