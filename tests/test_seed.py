@@ -454,9 +454,15 @@ class FakeHost:
             out = "\n".join(self.capi_clusters)
         elif cmd[:3] == ["podman", "ps", "-a"]:
             name = cmd[cmd.index("--filter") + 1].split("^")[1].rstrip("$")
+            rows = []
             if name in self.containers:
                 cid, token = self.containers[name]
-                out = f"{cid} {token}" if "seed-token" in cmd[-1] else cid
+                rows = [{"Id": cid, "Names": [name], "State": "running", "Labels": {"dciab.io/seed-token": token}}]
+            if cmd[-1] == "{{.ID}}":
+                out = "\n".join(r["Id"] for r in rows)
+            else:
+                assert cmd[-2:] == ["--format", "json"], cmd
+                out = json.dumps(rows)
         elif cmd[:2] == ["podman", "rm"]:
             self.containers = {n: c for n, c in self.containers.items() if c[0] != cmd[-1]}
         elif cmd[:3] == ["podman", "pod", "exists"]:
@@ -655,7 +661,11 @@ def registry_env(tmp_path, monkeypatch, persistent=True):
         if cmd[:2] == ["podman", "pull"]:
             out = "sha256:img\n"
         elif cmd[:3] == ["podman", "ps", "-a"]:
-            out = host["have"]
+            # podman ps --format json, as podman 4 and 5 both give it ("spec state" in host).
+            assert cmd[-2:] == ["--format", "json"], cmd
+            spec, _, state = host["have"].partition(" ")
+            out = json.dumps([{"Id": "c" * 64, "Names": ["dciab-registry"], "State": state,
+                               "Labels": {"dciab.io/spec": spec}}] if host["have"] else [])
         elif cmd[:2] == ["systemctl", "restart"]:
             host["active"] = True
         return subprocess.CompletedProcess(cmd, 0, out, "")
@@ -955,3 +965,24 @@ def test_services_prints_elapsed_time_per_step():
                                     "== services: b", "== services: b done in 0s",
                                     "dciab services: stopped after 'b' (--until)", ""]
     assert step.rstrip().endswith("helper check\nstep_done")
+
+
+# Lab run 46603595698: the second dciab seed failed on the lab runner's podman 5, where a --format
+# template's .Labels is a string ("cannot index slice/array with type string"). It passed on the
+# hosted runner's podman 4, and the first run passed: with no container, the template never runs.
+def test_container_reads_podman_ps_json(monkeypatch):
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append([str(c) for c in cmd])
+        rows = {"none": [], "null-labels": [{"Id": "a" * 64, "Names": ["dciab-registry"], "State": "exited", "Labels": None}],
+                "one": [{"Id": "b" * 64, "Names": ["dciab-registry"], "State": "running",
+                         "Labels": {"dciab.io/spec": "s1", "dciab.io/seed-token": "t1"}}]}[case]
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(rows), "")
+    monkeypatch.setattr(cli, "run", fake_run)
+    for case, want in [("none", None), ("null-labels", {"id": "a" * 64, "labels": {}, "state": "exited"}),
+                       ("one", {"id": "b" * 64, "labels": {"dciab.io/spec": "s1", "dciab.io/seed-token": "t1"},
+                                "state": "running"})]:
+        assert cli.container("dciab-registry") == want, case
+    assert all(c[-2:] == ["--format", "json"] and "--no-trunc" in c for c in seen)
+    assert "index .Labels" not in (ROOT / "lib" / "dciab_seed" / "cli.py").read_text()
