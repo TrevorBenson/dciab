@@ -145,22 +145,35 @@ cilium() {
   wk wait node --all --for=condition=Ready --timeout=10m
 }
 
+# Each check says what it checks and why it failed: under pipefail a pipeline takes the exit code
+# of a kubectl that fails on purpose (NotFound), and set -e then ends the job without a word.
 checks() {
-  wk -n kube-system get ds kube-proxy 2>&1 | grep -q NotFound
-  wk -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status | grep -E 'KubeProxyReplacement: +True'
+  local out
+  echo "check: no kube-proxy (the class skips it; Cilium replaces it)"
+  if out="$(wk -n kube-system get ds kube-proxy 2>&1)"; then
+    lab_die "kube-proxy is running: $out"
+  fi
+  grep -q NotFound <<<"$out" || lab_die "can't tell whether kube-proxy runs: $out"
+  echo "check: Cilium's kube-proxy replacement"
+  out="$(wk -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status)" || lab_die "cilium-dbg status failed: $out"
+  grep -E 'KubeProxyReplacement: +True' <<<"$out" || lab_die "KubeProxyReplacement isn't True: $(grep KubeProxyReplacement <<<"$out")"
+  echo "check: node pod CIDRs inside the cluster's pod CIDR"
   python3 - "$(wk get nodes -o json)" "$(lab_get clusters.lab01.podCIDR)" <<'PY'
 import ipaddress, json, sys
 nodes, pod = json.loads(sys.argv[1]), ipaddress.ip_network(sys.argv[2])
 for n in nodes["items"]:
     assert all(ipaddress.ip_network(c).subnet_of(pod) for c in n["spec"]["podCIDRs"]), n["metadata"]["name"]
 PY
+  echo "check: a Service reaches its pods"
   wk create deploy web --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --replicas=2 -- /agnhost netexec --http-port=8080
   wk expose deploy web --port=80 --target-port=8080
   wk rollout status deploy/web --timeout=5m
   wk run cl --restart=Never --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --command -- /agnhost connect web.default.svc.cluster.local:80 --timeout=15s
   wk wait --for=jsonpath='{.status.phase}'=Succeeded pod/cl --timeout=3m
   wk delete deploy/web svc/web pod/cl --wait=false
-  [[ "$(wk -n kube-system get lease plndr-cp-lock -o jsonpath='{.spec.holderIdentity}')" == *lab01* ]]   # exactly one kube-vip leader
+  echo "check: one kube-vip leader holds the VIP"
+  out="$(wk -n kube-system get lease plndr-cp-lock -o jsonpath='{.spec.holderIdentity}')" || lab_die "can't read kube-vip's lease"
+  [[ "$out" == *lab01* ]] || lab_die "kube-vip's lease holder is '$out', not a lab01 node"
   echo "checks ok"
 }
 
