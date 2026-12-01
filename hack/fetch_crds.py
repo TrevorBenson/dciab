@@ -23,6 +23,8 @@ import json
 import os
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Dict, Iterator, Tuple
@@ -85,9 +87,29 @@ def bmo_files(lock: dict, fetch) -> Iterator[Tuple[str, str, str]]:
         yield f"baremetal-operator-{bmo['version']}", Path(resource).name, f"{base}/{folder}/{resource}"
 
 
-def download(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as resp:
-        return resp.read()
+# GitHub's release downloads redirect to a short-lived signed URL, which now and then fails
+# straight away (HTTP 618 "jwt:expired"), so retry what can pass on another try: a fresh request
+# gets a fresh signature. A 4xx other than 408 and 429 won't, so it fails at once.
+RETRIES = 4
+RETRY_DELAY = 5.0
+
+
+def download(url: str, sleep=time.sleep) -> bytes:
+    for attempt in range(1, RETRIES + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if 400 <= e.code < 500 and e.code not in (408, 429) or attempt == RETRIES:
+                raise
+            why = f"HTTP {e.code} {e.reason}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if attempt == RETRIES:
+                raise
+            why = str(getattr(e, "reason", e))
+        print(f"fetch_crds: {url}: {why}; retrying ({attempt}/{RETRIES - 1})", file=sys.stderr)
+        sleep(RETRY_DELAY * attempt)
+    raise AssertionError("unreachable")
 
 
 def verified(url: str, data: bytes, checksums: Dict[str, str]) -> bytes:
