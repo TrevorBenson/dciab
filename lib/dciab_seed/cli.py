@@ -207,6 +207,19 @@ def step_dns(root: Path, config: Path, payload: Path, state: Path, s, timeout: f
         raise SeedError(f"dciab services (DNS only) failed ({result.returncode})")
 
 
+def container(name: str) -> dict | None:
+    """The container called name, any state: its full ID, labels and state, or None. From
+    podman ps's JSON: in a --format template, podman 5 gives .Labels as a string (podman 4 as a
+    map), so indexing it fails on podman 5 once the container exists."""
+    rows = json.loads(run(["podman", "ps", "-a", "--no-trunc", "--filter", f"name=^{name}$",
+                           "--format", "json"]).stdout or "[]")
+    for row in rows or []:
+        names = row.get("Names") or []
+        if not names or name in names:
+            return {"id": row.get("Id", ""), "labels": row.get("Labels") or {}, "state": row.get("State", "")}
+    return None
+
+
 def step_registry(root: Path, payload: Path, state: Path, s) -> None:
     lock = yaml.safe_load((root / "bundle.lock").read_text())
     images = payload_images(payload)
@@ -237,8 +250,8 @@ def step_registry(root: Path, payload: Path, state: Path, s) -> None:
     # The Zot image comes from the payload's OCI layout: the registry can't serve itself.
     image_id = run(["podman", "pull", "-q", f"oci:{payload / 'images'}:{zot['name']}"]).stdout.strip().splitlines()[-1]
     want = spec_hash(image_id.encode(), *files.values(), f"{s.address}:{REGISTRY_PORT}".encode())
-    have = run(["podman", "ps", "-a", "--filter", f"name=^{REGISTRY_CONTAINER}$",
-                "--format", '{{index .Labels "dciab.io/spec"}} {{.State}}']).stdout.split()
+    c = container(REGISTRY_CONTAINER)
+    have = [c["labels"].get("dciab.io/spec", ""), c["state"]] if c else []
     rec = load_created(state).get("registry")
     token = rec.get("token") if isinstance(rec, dict) and rec.get("token") else secrets.token_hex(16)
     if units.persistent():
@@ -476,8 +489,8 @@ def remove_registry(recorded, state: Path) -> None:
             lifecycle.undo(["unit", unit], lambda m: say(f"remove: {m}"))
         except lifecycle.Kept as exc:
             raise SeedError(str(exc)) from None
-    have = run(["podman", "ps", "-a", "--no-trunc", "--filter", f"name=^{REGISTRY_CONTAINER}$",
-                "--format", f'{{{{.ID}}}} {{{{index .Labels "{SEED_TOKEN_LABEL}"}}}}']).stdout.split()
+    c = container(REGISTRY_CONTAINER)
+    have = [c["id"], c["labels"].get(SEED_TOKEN_LABEL, "")] if c else []
     if not have:
         say(f"remove: container {REGISTRY_CONTAINER} is already gone")
         return
