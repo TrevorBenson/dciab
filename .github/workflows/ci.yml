@@ -278,6 +278,16 @@ jobs:
           ./dciab mgmt "$site/dciab.yaml" --bootstrap-kubeconfig "$site/bootstrap.kubeconfig" --until cluster
           kubectl -n cluster-mgmt wait cluster/mgmt --for=condition=TopologyReconciled --timeout=5m
           kubectl -n cluster-mgmt get cluster,kubeadmcontrolplane,secret -o wide
+      - name: clusterctl move finds MGMT's Cluster (dry run)
+        run: |
+          set -euo pipefail
+          # The move to MGMT finds kinds only through CRDs labelled clusterctl.cluster.x-k8s.io,
+          # which lib/steps/capi-providers.sh adds (lab run 46918465636 moved "Clusters=0"). A dry
+          # run discovers what dciab mgmt's move would take from this namespace and changes nothing.
+          out="$(clusterctl move --dry-run --namespace cluster-mgmt 2>&1)"
+          echo "$out"
+          grep -Eq 'Moving Cluster API objects Clusters=1( |$)' <<<"$out" \
+            || { echo "::error::clusterctl move finds no Cluster mgmt in cluster-mgmt: are the provider CRDs labelled clusterctl.cluster.x-k8s.io?"; exit 1; }
       - name: The storage step leaves a cluster without overrides.mgmt untouched (ADR 0008, decision 4a)
         run: |
           set -euo pipefail

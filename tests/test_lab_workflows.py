@@ -1257,3 +1257,16 @@ def test_capi_providers_labels_crds_for_clusterctl_move():
     seed = (ROOT / "lib" / "dciab_seed" / "cli.py").read_text()
     mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
     assert '"capi-providers.sh", "--with-classes"' in seed and 'on_mgmt "$ROOT/lib/steps/capi-providers.sh"' in mgmt
+
+
+def test_ci_checks_clusterctl_move_discovery_on_kind():
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    for job in ci["jobs"].values():
+        names = [s.get("name") for s in job.get("steps", [])]
+        if "clusterctl move finds MGMT's Cluster (dry run)" in names:
+            i = names.index("clusterctl move finds MGMT's Cluster (dry run)")
+            assert names.index("dciab mgmt up to the Cluster (the example infrastructure doesn't exist)") < i
+            run = job["steps"][i]["run"]
+            assert "clusterctl move --dry-run --namespace cluster-mgmt" in run and "Clusters=1" in run
+            return
+    raise AssertionError("no CI step checks clusterctl move's discovery")
