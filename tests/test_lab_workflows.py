@@ -1252,7 +1252,7 @@ def test_capi_providers_labels_crds_for_clusterctl_move():
     apply = text.index('retry 5 15 kubectl apply --server-side --force-conflicts -f "$components"')
     label = text.index("kubectl label crd -l cluster.x-k8s.io/provider clusterctl.cluster.x-k8s.io= --overwrite")
     check = text.index("kubectl get crd -l 'cluster.x-k8s.io/provider,!clusterctl.cluster.x-k8s.io' -o name")
-    cluster = text.index("clusters.cluster.x-k8s.io' \\")
+    cluster = text.index("grep -x 'customresourcedefinition.apiextensions.k8s.io/clusters.cluster.x-k8s.io' >/dev/null")
     assert apply < label < check < cluster
     seed = (ROOT / "lib" / "dciab_seed" / "cli.py").read_text()
     mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
