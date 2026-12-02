@@ -45,4 +45,4 @@ may_change: [bundle.lock]   # files outside handoff/ the runner may edit, if any
 - Trevor gives you the PR number, or list the open `handoff/*` PRs. Read the report before writing the next task; don't assume a result.
 - Merge the report PR, then follow up with fix PRs and new tasks.
 - **To retry a blocked task** after a fix, set it back to `open` and add a **Retry** section saying what changed.
-- **Archive a `done` task** once its findings are in `LAB.md`, the product docs, an ADR, a workflow or an issue. In a PR, remove the task, its report and attachments, and add a row to [ARCHIVE.md](ARCHIVE.md). Only live work stays in `handoff/`.
+- **Archive a `done` task** once its findings are in `hack/lab/README.md`, the product docs, an ADR, a workflow or an issue. In a PR, remove the task, its report and attachments, and add a row to [ARCHIVE.md](ARCHIVE.md). Only live work stays in `handoff/`.

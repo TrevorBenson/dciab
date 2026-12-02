@@ -17,7 +17,6 @@ handoff/
   README.md                 this file: the protocol in brief
   RUNNER.md                 the runner's rules and the report format
   PLANNER.md                the planner's rules and the task format
-  LAB.md                    facts about Trevor's lab that tasks rely on (no secrets)
   tasks/NNNN-<slug>.md      one task per file, written by the planner
   reports/NNNN-<slug>.md    one report per task, written by the runner
   reports/NNNN-<slug>/      optional small attachments (trimmed logs, command output)
@@ -38,9 +37,9 @@ There is one runner, and it runs one task at a time. The status in the task file
 
 ## Product docs vs. test context
 
-DCiaB's docs (`README.md`, `docs/`, and component READMEs such as `images/node-bootc/README.md`) describe the product for any site and any build environment. They state facts and requirements, not the settings one lab happened to need. Everything about our testing stays under `handoff/`:
+DCiaB's docs (`README.md`, `docs/`, and component READMEs such as `images/node-bootc/README.md`) describe the product for any site and any build environment. They state facts and requirements, not the settings one lab happened to need. Everything about our testing stays out of them:
 
-- `LAB.md`: lab facts.
+- The lab and its CI: [hack/lab/README.md](../hack/lab/README.md). Its addresses are the repository variable `LAB_NETWORK`; its credentials are the lab environments' secrets.
 - Task files: run-specific steps and settings.
 - Reports: results.
 

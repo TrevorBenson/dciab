@@ -33,7 +33,7 @@ An earlier version of this task booted the appliance as a Ventoy vDisk. The part
 
 - VM 125 from the earlier run: ask Trevor whether to delete it before step 5, or reuse its VMID for the server-zero VM.
 - Task 0004's Rocky 10 bootc base (`localhost/dciab-rocky-bootc-base:minimal`) in root's podman storage, and `nodeImages.bootc.bootcImageBuilder` pinned. If the base is gone, Trevor rebuilds it with `sudo images/node-bootc/build.sh`.
-- Root builds: the runner can't use `sudo` (`LAB.md`), so Trevor runs `build.sh` for both images.
+- Root builds: the runner can't use `sudo`, so Trevor runs `build.sh` for both images.
 - Rootful podman, exfatprogs, parted and curl on the workstation, and about 40 GB free disk.
 - From Trevor, **before step 4** (the test config needs them):
   - one free IP on untagged `vmbr0` for the appliance, and its gateway and prefix
@@ -66,7 +66,7 @@ An earlier version of this task booted the appliance as a Ventoy vDisk. The part
       - 8 vCPU, 16 GB RAM
       - a virtio NIC on untagged `vmbr0`, with the MAC from step 4
    2. Give it two disks:
-      - the stick image, imported as a SATA disk (raw on `pool0`), using the import method in `LAB.md`
+      - the stick image, imported as a SATA disk (raw on `pool0`): create the disk, then stream the image straight into its zvol without staging it on `local` (about 38 GB free there): `zstd -c image | ssh root@pve1 'zstd -d | dd of=/dev/zvol/pool0/vm-<id>-disk-<n> bs=4M'` (42 GiB took 1m 38s); check it with `head -c <bytes> /dev/zvol/... | sha256sum`
       - an empty 40 GB SCSI disk with `serial=dciab-work`, the work disk
    3. Boot from the stick disk.
       - Enroll Ventoy's key (Trevor at the console).
@@ -117,4 +117,9 @@ Use the format in `handoff/RUNNER.md`. It must include:
 - the end-to-end and safety results (steps 7 and 8), including the storage labels and AVC checks (steps 6 and 7.4)
 - whether the appliance installer is ready to be the documented way to set up server zero
 
-Record durable facts in `LAB.md`, such as how to create a Secure Boot OVMF VM, and a disk with a serial, through the API here.
+Record durable facts in the report, such as how to create a Secure Boot OVMF VM, and a disk with a serial, through the API here.
+
+Notes from the earlier run:
+- A Secure Boot VM on `pve1`: `qm create <id> --machine q35 --bios ovmf --efidisk0 pool0:1,efitype=4m,pre-enrolled-keys=1 --sata0 pool0:<GiB> …`. Proxmox 9.2.3 turns `pre-enrolled-keys=1` into `ms-cert=2023k`. For Secure Boot off, create the EFI disk with `pre-enrolled-keys=0`.
+- Under Secure Boot, a Ventoy stick first shows `Verification failed: (0x1A) Security Violation`. Press OK, choose *Enroll key from disk*, pick `ENROLL_THIS_KEY_IN_MOKMANAGER.cer` on VTOYEFI, confirm, reboot. It needs someone at the Proxmox console.
+- The Proxmox console scales poorly under Ventoy's grub2 mode (a thin black bar); pressing Enter still starts the installer.

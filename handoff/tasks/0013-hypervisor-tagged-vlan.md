@@ -31,7 +31,7 @@ Read first:
 
 ## Needs
 
-- **From Trevor:** the server from task 0010 (a Redfish BMC DCiaB may control), which **may be wiped and reinstalled**, and its switch port changed to a trunk that carries the node VLAN tagged with no native VLAN for it (or a native VLAN that is a different one). Record the port's configuration in `LAB.md` (VLANs, native VLAN; no credentials).
+- **From Trevor:** the server from task 0010 (a Redfish BMC DCiaB may control), which **may be wiped and reinstalled**, and its switch port changed to a trunk that carries the node VLAN tagged with no native VLAN for it (or a native VLAN that is a different one). Record the port's configuration in `hack/lab/README.md` (VLANs, native VLAN; no credentials).
 - A `dciab.yaml` for that one host, as in task 0010, with `spec.hypervisors.managementVLAN: tagged`, `network.nodes.vlan` set to the node VLAN (not 1), `spec.platform.proxmox.vlanTag` equal to it, `spec.platform.proxmox.bridge: vmbr0`, and the host in `spec.platform.proxmox.nodes`. State folder `~/.dciab/0013/state`; pass `--state` every time.
 - `dciab services` running on the bootstrap host **with the same state folder**: `sudo ./dciab services dciab.yaml --state ~/.dciab/0013/state` (its Caddy serves `<state>/host-isos/`, where step 2 writes the host's ISO; a services pod started with another `--state` serves a different folder and the BMC can't fetch the ISO). If one is already running with another state folder, stop and ask before replacing it. The bootstrap host reaches the node network as it does today.
 - An age identity for `spec.bootstrap.recipients` if the root password is generated (`--age-identity` for `post`).

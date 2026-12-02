@@ -25,7 +25,7 @@ Two parts on the same VM: **A**, the DNS-only services and the seed registry (a 
 - The server-zero VM from task 0005, with its appliance image built from a `main` commit that contains #81's change (compare `bootc status` with the merge date; if older, stop and ask). Reachable over SSH.
 - The code and payload on the appliance as in task 0009 step 1 (`/var/lib/dciab/work/dciab-src`, `/var/lib/dciab/work/payload`).
 - Part A: a site config on the appliance without `spec.hypervisors` (so seed runs the DNS-only services), with `generate-root` PKI and a recipient whose identity stays on the workstation, as in task 0009.
-- Part B: a second site config, `/var/lib/dciab/site-full/dciab.yaml`, the same network with `spec.hypervisors` (copy it from `examples/proxmox-bare.yaml` and set the lab's addresses, per `handoff/LAB.md`) and `spec.time.servedBy: dciab`. Its BMC entries are never contacted. The secrets it references may be placeholders.
+- Part B: a second site config, `/var/lib/dciab/site-full/dciab.yaml`, the same network with `spec.hypervisors` (copy it from `examples/proxmox-bare.yaml` and set the lab's addresses, per the repository variable `LAB_NETWORK`) and `spec.time.servedBy: dciab`. Its BMC entries are never contacted. The secrets it references may be placeholders.
 - SELinux enforcing on the appliance (`getenforce` prints `Enforcing`).
 
 ## Steps (part A: DNS-only services and the seed registry)

@@ -1,6 +1,13 @@
 # Lab CI: the infrastructure tests as workflows
 
-What the runner did by hand in tasks 0003, 0006 and 0007 now runs as GitHub Actions workflows on the lab runner (`images/lab-runner/`). The scripts do the work (`hack/lab/`); the workflows only chain them, so each script can also be run by hand with the same environment.
+DCiaB's infrastructure tests run as GitHub Actions workflows on a self-hosted runner next to a real Proxmox VE (`images/lab-runner/`). The scripts do the work (`hack/lab/`); the workflows only chain them, so each script can also be run by hand with the same environment. This page is test tooling: the product docs (`README.md`, `docs/`) describe DCiaB for any site and never refer to it.
+
+## The lab
+
+- **Proxmox VE 9.2.3, one node, `pve1`** (192.168.186.11). Storage: `pool0` (zfspool) and `local-lvm` (lvm-thin) for VM disks, so raw disks only; `local` (dir) for ISOs and imports.
+- **Networks on `vmbr0`:** untagged is the lab network (192.168.186.0/24, gateway and DNS 192.168.186.1, an OPNsense VM), where the runner and every test cluster live. VLAN 150 is routed by the same OPNsense and isn't used by CI.
+- **The lab runner** is VM 120, `dciab-lab-runner`, on `pve1`: `pool0`, 100G disk, 8 vCPU (x86-64-v3), 12 GiB, 192.168.186.73/24, on at boot. It runs the `images/lab-runner` bootc image pinned in `bundle.lock` (`labRunner`); moving to a newer pin is `bootc switch` on the VM. Its registration token is a fine-grained PAT for this repository only (Administration: write; [images/lab-runner/README.md](../../images/lab-runner/README.md) says why) in `/etc/dciab-lab-runner/token` (root, 0600). To rotate it, write the new token over that file (root, mode 0600, from stdin, never as an argument), then `systemctl restart dciab-lab-runner` between jobs: a restart stops a running job. 12 GiB leaves room on `pve1` for lab01's four 4 GiB VMs.
+- **The site backup target** is an NFS export on `pve1`: ZFS dataset `pool0/dciab-backup` (quota 50G) mounted at `/exports/longhorn`, exported by `nfs-kernel-server` to 192.168.186.0/24 with `rw,sync,no_subtree_check,no_root_squash` (the bootstrap host, the backup jobs and Longhorn write as root). `LAB_NETWORK`'s `backup.site` points the lab's site config at it.
 
 ## Workflows
 
@@ -10,7 +17,9 @@ What the runner did by hand in tasks 0003, 0006 and 0007 now runs as GitHub Acti
 | `lab-template.yml` | reusable | build the node image (root), lay it out as an archive payload (`build/archive.py nodes --local-disk`), publish it with `dciab templates` (the publisher token as the site's `templateImport` token) and again (it must be kept), test a 25G clone (growth, SELinux module, `guest-exec cloud-init status`, iSCSI, reboot); on a failure, the clone's cloud-init diagnosis before it is dropped | 0006 |
 | `lab-cluster.yml` | reusable | kind management cluster, `lab01` (3 control plane + 1 worker), Cilium, checks, replace a worker and a control plane node, always clean up | 0003 |
 | `lab-mgmt.yml` | reusable | payload (cached by `bundle.lock`), the capmox token checked live (`validate --live`), `dciab seed` twice, `dciab mgmt` with each step timed, MGMT manages itself, replace a node on MGMT, re-run changes nothing, no permission failure in CAPMOX's logs, always clean up and check that nothing is left | 0007, 0008 |
-| `.github/actions/lab-pve` | composite action | checks the TLS fingerprint, the token and the node; masks the secret | all |
+| `lab-appliance.yml` | on a push to `main` or by hand | build the bootstrap appliance's bootc image (no installer ISO) and check it | |
+| `lab-runner-smoke.yml` | by hand | the runner's own checks: pinned tools, nothing left from an earlier job, state left for the next run to check | |
+| `.github/actions/lab-pve` | composite action | writes and checks `LAB_NETWORK`, then checks the TLS fingerprint, the token and the node; masks the secret | all |
 
 `lab-node-image.yml` and `lab-runner-image.yml` build and publish the node image and the lab runner image to GHCR, once per tag. They read and push with a fresh login of the job's own (`hack/lab/ghcr.sh`: an auth file under `$RUNNER_TEMP`, removed in the job's cleanup), never a login saved by an earlier job, whose `GITHUB_TOKEN` has expired (#299: a published tag read as half published). Root's saved GHCR login is dropped before anything pulls as root, and again in the cleanup. A read that fails for any reason but "manifest unknown", "name unknown" or "not found" fails the step with the registry's message.
 
@@ -22,14 +31,29 @@ Both runs that hand `dciab` a site config, `mgmt.sh config` and `template.sh dci
 
 Templates are found **by name**, never by VMID (VMIDs changed on every template build), on the lab node only. Lookups by name and the teardown checks (`cluster.sh down`, `mgmt.sh down` and `leftovers`) read each node's own VM list (`pve_vms` in `hack/lab/pve.sh`), never `/cluster/resources`: it lags, and can list a VM made or deleted seconds ago without its name. A list that can't be read fails the lookup or the check rather than reading as "nothing left"; `cluster.sh down` deletes the kind cluster first, then fails if a `lab01-` VM is still there. `dciab templates` names each after its disk, `dciab-node-<sha256[:12]>`; `lab-template.yml` outputs that name for the later stages.
 
-## Environments and credentials
+## Environments, secrets and variables
 
-| Environment | Reviewers | Used by | Secrets | Variables |
+| Where | Reviewers | Used by | Secrets | Variables |
 | --- | --- | --- | --- | --- |
-| `lab-write` | TrevorBenson (each job waits for approval) | the three reusable workflows | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET`, `JANITOR_TOKEN_ID/SECRET` (unused yet) | `PVE_URL`, `PVE_TLS_FINGERPRINT` |
-| `lab-read` | none | nothing yet (smoke checks, `validate --live`) | `PVE_TOKEN_ID/SECRET` (audit) | the same two |
+| Repository | | the lab workflows | | `LAB_NETWORK` (below) |
+| Environment `lab-write` | TrevorBenson (each job waits for approval) | `lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml` | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET` (capmox), `JANITOR_TOKEN_ID/SECRET` (janitor: `cluster.sh sweep`) | `PVE_URL` (`https://192.168.186.11:8006`), `PVE_TLS_FINGERPRINT` |
+| Environment `lab-read` | none | nothing yet (meant for smoke checks and `validate --live`) | `PVE_TOKEN_ID/SECRET` (audit) | the same two |
 
-Both deploy from `main` only. The tokens and their privileges are in `handoff/LAB.md`. Nothing here uses SSH to a Proxmox host.
+Both environments deploy from `main` only. Nothing here uses SSH to a Proxmox host.
+
+### Proxmox users and tokens
+
+One user and privilege-separated token per purpose, each with only the privileges its job needs, granted on both the user and the token as [docs/PROXMOX.md](../../docs/PROXMOX.md) says. The secrets are in the environments above, never in Git.
+
+| Purpose | Token ID | Privileges | Use |
+| --- | --- | --- | --- |
+| capmox | `capmox@pve!dciab` | exactly [docs/PROXMOX.md](../../docs/PROXMOX.md) | CAPMOX and `dciab mgmt`, the clusters (`lab-write`) |
+| publisher | `dciab-publisher@pve!ci` | the same as capmox, a separate identity | publish node templates, test clones (`lab-write`) |
+| janitor | `dciab-janitor@pve!ci` | `VM.Audit,VM.Allocate,VM.PowerMgmt` on `/vms`; delete on `/storage/local`; free space on `/storage/pool0` | remove leftover CI VMs and `user-data-*.iso` (`lab-write`) |
+| audit | `dciab-audit@pve!ci` | `PVEAuditor` on `/` | read-only checks (`lab-read`) |
+| netadmin | `dciab-netadmin@pve!setup` | `PVESDNAdmin` on `/sdn`; `Sys.Audit,Sys.Modify` on `/nodes`; `PVEPoolAdmin` on `/pool` | one-time network setup (SDN, EVPN, pools); expires 2026-12-23; in no environment |
+
+Roles: `DCiaBNodes`, `DCiaBVMs`, `DCiaBStorage`, `DCiaBBootstrapISO`, `DCiaBNetwork`, `DCiaBJanitorVMs`, `DCiaBJanitorISO`, `DCiaBNetAdmin`. Other users and tokens on this Proxmox VE belong to other projects; leave them alone.
 
 ## The lab's network settings
 
@@ -39,13 +63,12 @@ To run a script by hand, save the variable's value to a file and export `LAB_NET
 
 ## Prerequisites on the lab (one time)
 
-- **The lab runner VM exists** (task 0011). Until then these workflows can't run.
 - **`local` storage allows the content type `import`**, so the publish can upload a disk image through the API and create the VM with `import-from`. `dciab templates` adds it itself (the publisher token has `Datastore.Allocate` on `local`); for `hack/lab/template.sh publish` by hand, as a Proxmox admin: `pvesm set local --content backup,vztmpl,iso,snippets,import` (keep the current list and add `import`).
 - The addresses in `LAB_NETWORK` are free: lab jobs and hand runs share them, so don't run both at once.
 
 ## Not done yet
 
-- A **janitor** workflow: delete leftover CI VMs and `user-data-*.iso` files after a cancelled job. It needs its own Environment without reviewers so it can run on a schedule.
+- A scheduled **janitor** workflow for what a cancelled job leaves (CI VMs, `user-data-*.iso`). `cluster.sh sweep` covers lab01; a scheduled run needs an environment without reviewers.
 - A scheduled run, and per-job approval fatigue: `lab-write` asks for approval on each of the three stages of an `all` run.
 - The `untaint-control-plane` input on `lab.yml` and `lab-mgmt.yml` is a workaround for issue #112 (a worker-less MGMT can't schedule cert-manager). It is off by default so CI shows the failure.
-- The `mgmt` flow has not run yet. The move fix (#126) and the worker-less control plane fix (#112) are in; its first run is task 0007's Retry 2 (#113).
+- `lab-mgmt.yml` doesn't pass yet: the latest runs reach `dciab mgmt`'s move (#113, #212, #252).

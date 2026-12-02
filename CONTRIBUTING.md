@@ -23,7 +23,7 @@ On every PR, on GitHub-hosted runners (`.github/workflows/ci.yml`), summed up in
 - `bundle.lock` image digests still match their registries, and ClusterClass revisions released in a GA release (`vN.0.0`) are unchanged ([docs/VERSIONING.md](docs/VERSIONING.md));
 - every relative link in a page the archive ships resolves to a path the archive ships (`tests/test_docs_links.py`).
 
-Anything that needs real infrastructure runs on the self-hosted lab runner, from `main` only ([CLAUDE.md](CLAUDE.md), "Test in CI, on the right runner").
+Anything that needs real infrastructure runs on the self-hosted lab runner, from `main` only ([CLAUDE.md](CLAUDE.md), "Test in CI, on the right runner"). [hack/lab/README.md](hack/lab/README.md) has the lab, its workflows, and their environments, secrets and variables.
 
 ## Repository layout
 
@@ -43,14 +43,14 @@ docs/                    the product docs: operators' pages, reference, roadmap,
 images/                  image recipes: node-bootc (nodes), day0-chrony, backup, pve-assistant,
                          bootstrap-bootc (the appliance), usb (the DCiaB stick), lab-runner (test tooling)
 build/                   the archive build and the release (build/README.md)
-hack/                    checks, the kind e2e test, lab and Redfish tooling
-handoff/                 planner and runner tasks, reports, lab facts, CI reviews
+hack/                    checks, the kind e2e test, lab CI (hack/lab/README.md) and Redfish tooling
+handoff/                 planner and runner tasks and reports
 tests/                   the pytest suite
 ```
 
 ## Writing docs
 
-`README.md`, `docs/` and component READMEs ship to sites, so they describe DCiaB for any site: lab specifics and test nuances go under `handoff/`. [docs/ROADMAP.md](docs/ROADMAP.md) is the one place that says what is built; other pages link to it. A shipped page links to a repository-only path by its GitHub URL (`https://github.com/TrevorBenson/dciab/blob/main/...`).
+`README.md`, `docs/` and component READMEs ship to sites, so they describe DCiaB for any site: lab specifics go in [hack/lab/README.md](hack/lab/README.md), and run-specific steps in `handoff/` tasks. [docs/ROADMAP.md](docs/ROADMAP.md) is the one place that says what is built; other pages link to it. A shipped page links to a repository-only path by its GitHub URL (`https://github.com/TrevorBenson/dciab/blob/main/...`).
 
 ## How DCiaB is built
 
@@ -60,6 +60,7 @@ DCiaB is built by two agents: a planner that writes the code and docs, and a run
 | --- | --- |
 | [CLAUDE.md](CLAUDE.md) | The rules for any change: branches, frozen class revisions, `bundle.lock`, product docs versus lab notes, tests in CI |
 | [handoff/README.md](handoff/README.md) | How the planner and the runner hand work over; each role's rules are in `RUNNER.md` and `PLANNER.md` |
+| [hack/lab/README.md](hack/lab/README.md) | The lab and its CI: workflows, scripts, environments, secrets and variables, Proxmox tokens |
 | [build/README.md](build/README.md) | The archive build: image inventory, payload, packaging and signing |
 | [docs/RELEASING.md](docs/RELEASING.md) | Cutting a release |
 | [docs/VERSIONING.md](docs/VERSIONING.md) | Release names and their SemVer versions, the config schema, class revisions, charts and pins |

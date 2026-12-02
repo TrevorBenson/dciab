@@ -21,9 +21,17 @@ You are the runner if you are Claude Code on Trevor's workstation. You run tasks
 - **No large files.** Never commit templates, disk images, ISOs or full logs. Attachments are trimmed text, under 200 KB per task. Name artifacts by identifier instead, such as "template VMID 9010 on pve01".
 - **Don't fix DCiaB in the task branch.** If a chart, class, script or doc is wrong, describe it in the report: the exact error, where it happened, what you suspect. The planner fixes it in its own PR, so the fix goes through CI and review. A local workaround is fine only to get further, and the report must say exactly what it was.
 - **Ask before creating or destroying infrastructure,** unless the task says that step is pre-approved.
-- **Record durable lab facts in `LAB.md`,** in the report PR: storage names, networks, how API access is set up, versions. Lab facts never go in the product docs ([README.md](README.md#product-docs-vs-test-context)).
+- **Record durable facts in the report PR:** about the lab (storage, networks, tokens, versions) in [hack/lab/README.md](../hack/lab/README.md), about your workstation under "Your workstation" below. Lab facts never go in the product docs ([README.md](README.md#product-docs-vs-test-context)).
 - **Clean up what the task created,** unless the task says to keep it (a built template, for example). The report lists anything left behind.
 - Record the commit you ran against (`git rev-parse --short HEAD`), tool versions, and how long each step took.
+
+## Your workstation
+
+- Fedora Linux 43 with Docker and Podman; kind uses Docker. kind, helm and kubectl at the versions pinned in `bundle.lock`. A long-lived kind cluster `dciab-e2e` may exist from earlier runs: ask before deleting it.
+- **Files outside the repo** live under `~/.dciab/` (directories mode 700, files 600). Credentials by purpose, `~/.dciab/<purpose>/<credential>` (such as `~/.dciab/lab-runner/admin_key`, the lab runner VM's SSH key for user `rocky`), outlive tasks and cleanup never removes them. Task scratch goes in `~/.dciab/NNNN/`; the task's cleanup says what to keep.
+- **The Proxmox API** for hand work is user `claude@pam`, token `claude-dciab`, with privilege separation off: on this install, roles granted to a privilege-separated token alone gave it nothing, so the roles are on the user. CI never uses it; its tokens are in [hack/lab/README.md](../hack/lab/README.md).
+- `~/.ssh/id_ed25519` has a passphrase, so batch SSH uses a dedicated key, with a private `known_hosts` file where the shared one has a stale key (the lab runner's address does).
+- The lab network (untagged `vmbr0`) reaches the workstation; VLAN 150 doesn't route back to it.
 
 ## A report file
 

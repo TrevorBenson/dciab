@@ -49,7 +49,7 @@ Read first:
 
 ## Needs
 
-- **From Trevor:** a server with a Redfish BMC that DCiaB may control, already running a Proxmox VE install made by `dciab hypervisors` (or one it may install in step 1). This lab has no bare servers today (`LAB.md`), so ask Trevor which machine to use and record it in `LAB.md` (name, BMC model and firmware; no credentials).
+- **From Trevor:** a server with a Redfish BMC that DCiaB may control, already running a Proxmox VE install made by `dciab hypervisors` (or one it may install in step 1). This lab has no bare servers today (`hack/lab/README.md`), so ask Trevor which machine to use and record it in `hack/lab/README.md` (name, BMC model and firmware; no credentials).
 - A `dciab.yaml` with that one host in `spec.hypervisors.hosts`, its BMC credentials in `~/.dciab/0010/` (mode 600), and the state folder `~/.dciab/0010/state` (pass `--state` every time). `dciab services` running on the bootstrap host, as `docs/HYPERVISORS.md` says.
 - Root on the bootstrap host (`sudo`), which Trevor runs or approves.
 - Below, `<host>` is the host's `name` and `<bmc>` its BMC address.
