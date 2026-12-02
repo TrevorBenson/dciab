@@ -11,8 +11,8 @@
 #
 # Environment: PVE_* (hack/lab/pve.sh: the publisher token, which `dciab` gets as the site's
 # templateImport token), CAPMOX_TOKEN_ID (the site's CAPMOX token ID; dciab templates never
-# uses it), handoff/lab/network.yaml. `publish` needs the storage `import_storage` to allow
-# the content type "import" (see handoff/LAB.md); `dciab templates` adds it to `local` itself.
+# uses it), LAB_NETWORK (hack/lab/pve.sh lab_get). `publish` needs the storage `import_storage` to allow
+# the content type "import" (see hack/lab/README.md); `dciab templates` adds it to `local` itself.
 # `dciab` prints the template's name and `publish` its VMID on the last line; `test` fails
 # on any check.
 set -euo pipefail

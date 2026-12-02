@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - uses: ./.github/actions/lab-pve
         with:
+          network: ${{ vars.LAB_NETWORK }}
           url: ${{ vars.PVE_URL }}
           fingerprint: ${{ vars.PVE_TLS_FINGERPRINT }}
           token-id: ${{ secrets.CAPMOX_TOKEN_ID }}

@@ -1,6 +1,9 @@
 name: Check the Proxmox token
-description: Checks that the lab's Proxmox API token works (TLS fingerprint, token, node), and masks its secret. Run after actions/checkout.
+description: Writes the lab's network settings (LAB_NETWORK) for the job's later steps, then checks that the lab's Proxmox API token works (TLS fingerprint, token, node), and masks its secret. Run after actions/checkout.
 inputs:
+  network:
+    description: The lab's network settings, YAML (the repository variable LAB_NETWORK)
+    required: true
   url:
     description: Proxmox API URL (PVE_URL)
     required: true
@@ -16,8 +19,21 @@ inputs:
 runs:
   using: composite
   steps:
+    # First, so a later step's cleanup (if: always()) can read the lab's addresses even when the
+    # token check below fails. The scripts read the file LAB_NETWORK names (hack/lab/pve.sh lab_get).
+    - shell: bash
+      env:
+        NETWORK: ${{ inputs.network }}
+      run: |
+        if [[ -z "$NETWORK" ]]; then
+          echo "::error::lab-pve: input network is empty. Check that the repository variable LAB_NETWORK exists (Settings, Secrets and variables, Actions, Variables) and that the workflow passes vars.LAB_NETWORK."
+          exit 1
+        fi
+        printf '%s\n' "$NETWORK" > "$RUNNER_TEMP/lab-network.yaml"
+        echo "LAB_NETWORK=$RUNNER_TEMP/lab-network.yaml" >> "$GITHUB_ENV"
+        hack/lab/check-network.py "$RUNNER_TEMP/lab-network.yaml"
     # An empty input means the secret or variable didn't reach the job: missing from its
-    # environment (lab-write or lab-read, handoff/LAB.md) under that exact name, or, in a
+    # environment (lab-write or lab-read, hack/lab/README.md) under that exact name, or, in a
     # reusable workflow, a caller without secrets: inherit. Say so, not pve.sh's "not set".
     - shell: bash
       env:
@@ -43,4 +59,5 @@ runs:
         PVE_TLS_FINGERPRINT: ${{ inputs.fingerprint }}
         PVE_TOKEN_ID: ${{ inputs.token-id }}
         PVE_TOKEN_SECRET: ${{ inputs.token-secret }}
+        LAB_NETWORK: ${{ runner.temp }}/lab-network.yaml
       run: hack/lab/check-token.sh

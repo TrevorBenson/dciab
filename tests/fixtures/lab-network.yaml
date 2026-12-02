@@ -1,0 +1,36 @@
+# A stand-in for the repository variable LAB_NETWORK (hack/lab/README.md), for the hosted tests:
+# the same keys, with documentation addresses (RFC 5737, RFC 3849-style) instead of the lab's.
+proxmox:
+  node: pve1
+  storage: pool0
+  import_storage: local
+  bridge: vmbr0
+network:
+  prefix: 24
+  gateway: 198.51.100.1
+  dns: [198.51.100.1]
+  ntp: [pool.ntp.org]
+vmid:
+  template: {first: 9000, last: 9099}
+  test: {first: 9100, last: 9199}
+backup:
+  site: nfs://198.51.100.11:/exports/longhorn
+testVM:
+  ip: 198.51.100.210
+clusters:
+  lab01: &c
+    apiVIP: 198.51.100.199
+    nodeIPRange: 198.51.100.200-198.51.100.209
+    podCIDR: 10.250.0.0/16
+    serviceCIDR: 10.251.0.0/16
+  mgmt: *c
+site:
+  domain: lab.invalid
+  lbPool: 198.51.100.180-198.51.100.189
+  dnsServiceIPs: [198.51.100.170, 198.51.100.171]
+  infra:
+    apiVIP: 198.51.100.198
+    nodeIPRange: 198.51.100.211-198.51.100.219
+    lbPool: 198.51.100.220-198.51.100.229
+    podCIDR: 10.252.0.0/16
+    serviceCIDR: 10.253.0.0/16
