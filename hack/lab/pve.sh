@@ -170,13 +170,22 @@ pve_sweep() {
   : "${JANITOR_TOKEN_ID:?the janitor token (lab-write)}" "${JANITOR_TOKEN_SECRET:?the janitor token (lab-write)}"
   local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  local ids id isos left Q="/nodes/$PVE_NODE/qemu"
+  local ids id isos left upid Q="/nodes/$PVE_NODE/qemu"
   ids="$(pve_vms_named "$prefix" "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE"
   for id in $ids; do
     echo "sweep: destroying VM $id (${prefix}*) on $PVE_NODE"
     # A stopped VM refuses stop: that's fine, the delete below is what has to work.
     ( pve_wait "$(pve POST "$Q/$id/status/stop" | tr -d '"')" 120 ) >/dev/null 2>&1 || true
-    pve_wait "$(pve DELETE "$Q/$id?purge=1&destroy-unreferenced-disks=1" | tr -d '"')" 300
+    # CAPMOX may delete it after the list (MGMT's clean-up sweeps while it may still be at it):
+    # no task, and no VM, means it's gone. No task with the VM still there fails the sweep.
+    upid="$(pve DELETE "$Q/$id?purge=1&destroy-unreferenced-disks=1" 2>/dev/null | tr -d '"')" || upid=""
+    if [[ -n "$upid" && "$upid" != null ]]; then
+      pve_wait "$upid" 300
+    elif pve GET "$Q/$id/config" >/dev/null 2>&1; then
+      lab_die "sweep: VM $id is still on $PVE_NODE and its delete started no task"
+    else
+      echo "sweep: VM $id is already gone"
+    fi
     # CAPMOX may have deleted it already: the check below is what decides.
     pve DELETE "/nodes/$PVE_NODE/storage/local/content/local:iso/user-data-$id.iso" >/dev/null 2>&1 || true
   done

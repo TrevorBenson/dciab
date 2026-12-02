@@ -79,7 +79,9 @@ kubectl get deployments -A
 kubectl label crd -l cluster.x-k8s.io/provider clusterctl.cluster.x-k8s.io= --overwrite >/dev/null
 unlabelled="$(kubectl get crd -l 'cluster.x-k8s.io/provider,!clusterctl.cluster.x-k8s.io' -o name)"
 [[ -z "$unlabelled" ]] || { echo "capi-providers.sh: still without clusterctl's label: $unlabelled" >&2; exit 1; }
-kubectl get crd -l clusterctl.cluster.x-k8s.io -o name | grep -qx 'customresourcedefinition.apiextensions.k8s.io/clusters.cluster.x-k8s.io' \
+# grep reads the whole list (no -q): stopping at the first match could cut kubectl off with
+# SIGPIPE, which pipefail would report as a failure.
+kubectl get crd -l clusterctl.cluster.x-k8s.io -o name | grep -x 'customresourcedefinition.apiextensions.k8s.io/clusters.cluster.x-k8s.io' >/dev/null \
   || { echo "capi-providers.sh: the Cluster CRD has no clusterctl label: clusterctl move would find no Cluster" >&2; exit 1; }
 endgroup
 

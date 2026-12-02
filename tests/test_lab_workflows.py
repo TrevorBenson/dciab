@@ -1270,3 +1270,36 @@ def test_ci_checks_clusterctl_move_discovery_on_kind():
             assert "clusterctl move --dry-run --namespace cluster-mgmt" in run and "Clusters=1" in run
             return
     raise AssertionError("no CI step checks clusterctl move's discovery")
+
+
+# CodeRabbit on #373: CAPMOX can delete a VM after pve_sweep listed it (MGMT's clean-up sweeps
+# while it may still be at it). No task and no VM means it's gone: go on with its ISO and the
+# other VMs. No task with the VM still there must fail.
+def test_pve_sweep_treats_a_vm_gone_since_the_list_as_destroyed(tmp_path):
+    fake = NODE_LISTS.replace('''    *) echo "unexpected $*" >&2; return 22;;''', '''    "DELETE /nodes/pve/qemu/9201?purge=1&destroy-unreferenced-disks=1") echo "PVE DELETE 9201" >>"$LOG"; return 22;;
+    "DELETE /nodes/pve/qemu/9202?purge=1&destroy-unreferenced-disks=1") echo "PVE DELETE 9202" >>"$LOG"; echo '"UPID:x"';;
+    "GET /nodes/pve/qemu/9201/config") [[ -n "${STILL_THERE:-}" ]] && echo '{}' || return 22;;
+    POST*) return 22;;
+    DELETE*) echo "PVE $1 $2" >>"$LOG"; echo null;;
+    *) echo "unexpected $*" >&2; return 22;;''')
+    assert fake != NODE_LISTS
+    script = "set -euo pipefail\n" + fake + r'''
+pve_wait() { [[ -n "$1" && "$1" != null ]] || { echo "pve_wait without a task" >&2; return 1; }; }
+pve_wait_vms_gone() { :; }
+lab_get() { echo pve; }
+pve_init() { :; }
+pve_sweep lab01-
+'''
+    for case, env, ok in [("gone", {}, True), ("still there", {"STILL_THERE": "1"}, False)]:
+        log = tmp_path / case.replace(" ", "-")
+        log.touch()
+        r = _run_lab(script, LOG=str(log), JANITOR_TOKEN_ID="j", JANITOR_TOKEN_SECRET="s", **env)
+        assert (r.returncode == 0) is ok, (case, r.stdout, r.stderr)
+        lines = log.read_text().splitlines()
+        if ok:
+            assert "sweep: VM 9201 is already gone" in r.stdout
+            # Its ISO and the next VM are still handled.
+            assert "PVE DELETE /nodes/pve/storage/local/content/local:iso/user-data-9201.iso" in lines
+            assert "PVE DELETE 9202" in lines
+        else:
+            assert "VM 9201 is still on pve and its delete started no task" in r.stderr
