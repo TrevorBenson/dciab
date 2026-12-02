@@ -6,6 +6,7 @@ A Rocky Linux 10 image-mode (bootc) system that runs the whole DCiaB bootstrap. 
 
 - Rocky Linux 10, on the same bootc base as [`images/node-bootc/`](../node-bootc/README.md)
 - podman, skopeo, NetworkManager, firewalld, OpenSSH
+- the NFS client, for an NFS site backup target (`dciab mgmt` mounts it around the pivot)
 - kind, helm and kubectl at the `bundle.lock` versions
 - dciab, read-only under `/usr/share/dciab` (`dciab` on the PATH)
 

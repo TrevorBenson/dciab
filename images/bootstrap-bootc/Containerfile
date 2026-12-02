@@ -10,8 +10,9 @@ FROM ${BASE_IMAGE}
 
 # exfatprogs: the USB's data partition. xorriso: unpacking and preparing installer ISOs.
 # python3-pyyaml/jsonschema: dciab validate. NetworkManager: dciab-bootstrap-setup.
+# nfs-utils: dciab mgmt mounts an NFS site backup target around the pivot (docs/BACKUP.md).
 RUN dnf -y install \
-      podman skopeo NetworkManager openssh-server firewalld sudo \
+      podman skopeo NetworkManager openssh-server firewalld sudo nfs-utils \
       python3 python3-pyyaml python3-jsonschema \
       exfatprogs xorriso git jq tar gzip curl ca-certificates iproute bind-utils \
       policycoreutils-python-utils \

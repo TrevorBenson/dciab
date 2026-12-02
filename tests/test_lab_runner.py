@@ -388,3 +388,13 @@ def test_the_runner_drops_cloud_inits_package_module_with_the_node_images_script
     assert (ROOT / "images/node-bootc/no-package-module.py").is_file()
     # The runner image's tag covers the script (it hashes images/node-bootc's tree), so a change to it rebuilds the runner.
     assert "HEAD:images/node-bootc" in (ROOT / "hack/lab/runner-image-id.sh").read_text()
+
+
+# Lab run 46818682301: dciab mgmt's backup before the move couldn't mount the NFS site target
+# ("NFS: mount program didn't pass remote address": no mount.nfs). docs/BACKUP.md has dciab mgmt
+# mount it on the bootstrap host, so the appliance and the runner standing in for it need it.
+def test_bootstrap_host_and_runner_have_the_nfs_client():
+    for f in ("images/bootstrap-bootc/Containerfile", "images/lab-runner/Containerfile"):
+        text = (ROOT / f).read_text()
+        installs = " ".join(m for m in re.findall(r"dnf -y install((?:[^\n]*\\\n)*[^\n]*)", text))
+        assert re.search(r"(?<![\w-])nfs-utils(?![\w-])", installs), f
