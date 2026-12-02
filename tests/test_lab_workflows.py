@@ -126,7 +126,8 @@ def test_mgmt_run_is_also_the_token_only_end_to_end():
     assert denials["if"] == "${{ !cancelled() }}"  # the evidence matters most after a failure
     script = (ROOT / "hack/lab/mgmt.sh").read_text()
     down = script[script.index("\ndown() {"):]
-    assert "\n  leftovers\n}" in down[:down.index("\n}\n") + 3]
+    # The verdicts come last, after every cleanup step: leftovers, then seed's units (#355).
+    assert "\n  leftovers\n  (( unseeded )) || lab_die" in down[:down.index("\n}\n") + 3]
     assert "--live --output json" in script
     # Only the CAPMOX token reaches dciab: the site config carries no other Proxmox credential.
     builder = (ROOT / "hack/lab/site_config.py").read_text()
@@ -971,3 +972,54 @@ wk() {
                      ({"KPR": "False"}, "KubeProxyReplacement isn't True")]:
         r = _run_lab(fake, **env)
         assert r.returncode == 1 and msg in r.stderr, (env, r.stdout, r.stderr)
+
+
+# Lab run 46770526232 waited for a runner for over an hour: mgmt down ran podman rm on seed's
+# registry, systemd started it again (Restart=always), and the runner's cleanup (no root
+# containers left) never passed. down now runs seed --remove, then unseed, before podman rm.
+def test_mgmt_down_removes_seeds_units_before_its_containers(tmp_path):
+    fakes = r'''set -euo pipefail
+lab_die() { echo "lab: $*" >&2; exit 1; }
+lab_get() { case "$1" in proxmox.node) echo pve;; site.dnsServiceIPs) echo '[]';; network.prefix) echo 24;; esac; }
+lab_route_to_gateway() { echo eth0; }
+pve_init() { :; }; pve_wait_vms_gone() { :; }; leftovers() { echo LEFTOVERS >>"$LOG"; }
+sk() { return 1; }
+rootenv() { echo "ROOTENV $*" >>"$LOG"; }
+systemctl() {
+  echo "SYSTEMCTL $*" >>"$LOG"
+  [[ "$1" == daemon-reload ]] && { [[ -z "${RELOAD_FAILS:-}" ]]; return; }
+  [[ "$1 ${2:-}" == "is-active --quiet" ]] && [[ "${3:-}" == "${STUCK:-none}" ]]
+}
+sudo() {
+  case "$1" in
+    test) [[ "$*" == "test -d /etc/containers/systemd" ]] || [[ -n "${HAVE_STATE:-}" ]];;
+    find) echo "SUDO $*" >>"$LOG"; [[ " $* " == *" -delete "* ]] || echo "${LEFT:-}";;
+    rm) echo "SUDO $*" >>"$LOG";;
+    systemctl) shift; systemctl "$@";;
+    podman) echo "PODMAN ${*:2}" >>"$LOG"; [[ "${2:-} ${3:-}" == "ps -a" ]] && echo dciab-registry; return 0;;
+    *) echo "SUDO $*" >>"$LOG";;
+  esac
+}
+''' + f'ROOT=/repo STATE=/root/.dciab/ci-state CONFIG="{tmp_path}/dciab.yaml"\n' \
+        + _functions_in("mgmt.sh", "unseed", "down") + "down\n"
+    (tmp_path / "dciab.yaml").write_text("x: 1\n")
+    for case, env, ok in [("state", {"HAVE_STATE": "1"}, True), ("no state", {}, True),
+                          ("stuck", {"HAVE_STATE": "1", "STUCK": "dciab-registry.service"}, False),
+                          ("file left", {"HAVE_STATE": "1", "LEFT": "/etc/containers/systemd/dciab-registry.container"}, False),
+                          ("reload fails", {"HAVE_STATE": "1", "RELOAD_FAILS": "1"}, False)]:
+        log = tmp_path / case.replace(" ", "-")
+        log.touch()
+        r = _run_lab(fakes, LOG=str(log), **env)
+        assert (r.returncode == 0) is ok, (case, r.stdout, r.stderr)
+        lines = log.read_text().splitlines()
+        remove = [i for i, l in enumerate(lines) if l.startswith("ROOTENV /repo/dciab seed") and "--remove" in l]
+        stop = lines.index("SYSTEMCTL stop dciab-registry.service")
+        rm = lines.index("PODMAN rm -f dciab-registry")
+        assert (bool(remove) == bool(env.get("HAVE_STATE"))), (case, lines)
+        assert all(i < stop for i in remove) and stop < rm, (case, lines)
+        if case != "file left":
+            assert stop < lines.index("SYSTEMCTL daemon-reload") < rm, (case, lines)
+        assert any("find /etc/containers/systemd -maxdepth 1 -name dciab-* -delete" in l for l in lines), lines
+        assert "LEFTOVERS" in lines, case      # the rest of the cleanup still ran
+        if not ok:
+            assert "seed's systemd units are still there" in r.stderr, r.stderr
