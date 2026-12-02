@@ -610,6 +610,26 @@ def test_mgmt_approves_kubelet_certificates_before_waiting_for_nodes():
     assert order == sorted(order), step
 
 
+# Lab run 46783318155: dciab mgmt's Cilium install (--no-wait, before kubelet-csr-approver)
+# timed out on "cilium-operator not ready, Available: 1/2". helm's --wait wants both operator
+# replicas, and the second needs a second control plane node, which only joins after the
+# approver. Install waits for what can be ready on the nodes there are; --wait for the rest.
+def test_cilium_install_waits_only_for_what_one_node_can_run():
+    script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
+    body = script[script.index("    if (( install )); then"):]
+    install = body[:body.index("(( wait )) || exit 0")]
+    helm = next(l for l in install.splitlines() if "helm upgrade --install cilium" in l)
+    assert "--wait" not in helm
+    assert install.index(helm) < install.index("rollout status ds/cilium") \
+        < install.index("wait deploy/cilium-operator --for=condition=Available")
+    rest = body[body.index("(( wait )) || exit 0"):]
+    assert rest.index("wait node --all --for=condition=Ready") < rest.index("rollout status ds/cilium") \
+        < rest.index("rollout status deploy/cilium-operator")
+    # Available with one of two replicas: the chart lets half be missing (checked against the
+    # rendered chart in the PR; values.yaml doesn't override it).
+    assert "updateStrategy" not in (ROOT / "addons" / "cilium" / "values.yaml").read_text()
+
+
 def test_csr_approver_runs_before_the_cpi_initializes_a_node():
     values = yaml.safe_load((ROOT / "addons" / "kubelet-csr-approver" / "values.yaml").read_text())
     assert {"key": "node.cloudprovider.kubernetes.io/uninitialized", "operator": "Exists",

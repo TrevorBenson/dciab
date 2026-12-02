@@ -47,7 +47,8 @@ for key in ("name", "apiVIP"):
     if not cluster.get(key):
         sys.exit(f"install.sh: {sys.argv[2]} has no {key}")
 # The operator's replicas refuse to share a node, and while Cilium installs only control
-# plane nodes may exist: one replica per control plane node, at most two.
+# plane nodes may exist: one replica per control plane node, at most two. With --no-wait only
+# the first may exist yet: install waits for one replica, and --wait for both (below).
 cp = cluster.get("controlPlane", {}).get("replicas", 1)
 values = {
     "k8sServiceHost": cluster["apiVIP"],
@@ -105,7 +106,14 @@ case "$mode" in
     if (( install )); then
       echo "== cilium $version on $(KUBECONFIG="$kubeconfig" kubectl config current-context)"
       tgz="$(fetch_chart)"
-      helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig" --wait --timeout 10m
+      # Not helm's --wait: it wants every replica, and the operator's replicas each need a
+      # node of their own, so on a control plane that is still growing (it grows only once
+      # kubelet-csr-approver runs, after this) the second can't start. Wait instead for what
+      # can be ready now: the agent on every node there is, and the operator Available (its
+      # rollout lets half its replicas be missing). --wait waits for the rest, below.
+      helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig"
+      kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=10m
+      kubectl --kubeconfig "$kubeconfig" -n kube-system wait deploy/cilium-operator --for=condition=Available --timeout=10m
     fi
     (( wait )) || exit 0
     # Nodes still joining aren't listed yet, so wait for the expected count, then Ready.
@@ -123,6 +131,9 @@ case "$mode" in
       exit 1
     fi
     kubectl --kubeconfig "$kubeconfig" wait node --all --for=condition=Ready --timeout=10m
+    # Every node is there now, so every agent and operator replica can be.
+    kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=10m
+    kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status deploy/cilium-operator --timeout=10m
     kubectl --kubeconfig "$kubeconfig" get nodes -o wide
     ;;
 esac
