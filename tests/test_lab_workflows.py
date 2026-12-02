@@ -620,14 +620,27 @@ def test_cilium_install_waits_only_for_what_one_node_can_run():
     install = body[:body.index("(( wait )) || exit 0")]
     helm = next(l for l in install.splitlines() if "helm upgrade --install cilium" in l)
     assert "--wait" not in helm
-    assert install.index(helm) < install.index("rollout status ds/cilium") \
-        < install.index("wait deploy/cilium-operator --for=condition=Available")
+    assert install.index(helm) < install.index("rollout status ds/cilium") < install.index("operator_ready one")
     rest = body[body.index("(( wait )) || exit 0"):]
     assert rest.index("wait node --all --for=condition=Ready") < rest.index("rollout status ds/cilium") \
-        < rest.index("rollout status deploy/cilium-operator")
-    # Available with one of two replicas: the chart lets half be missing (checked against the
-    # rendered chart in the PR; values.yaml doesn't override it).
-    assert "updateStrategy" not in (ROOT / "addons" / "cilium" / "values.yaml").read_text()
+        < rest.index("operator_ready all")
+    # Not Available (true with no replica on a 1-node control plane) nor rollout status on the
+    # operator (it fails at once past the progress deadline): operator_ready polls the counts.
+    assert "condition=Available" not in script and "rollout status deploy/cilium-operator" not in script
+
+
+def test_cilium_operator_ready_counts_replicas():
+    script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
+    start = script.index("\noperator_ready() {") + 1
+    func = script[start:script.index("\n}\n", start) + 3]
+    for counts, want, ok in [("1 0 1", "one", False), ("2 1 2", "one", True), ("2 1 2", "all", False),
+                             ("2 2 2", "all", True), ("2 2 1", "all", False), ("", "one", False)]:
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\nkubeconfig=k\nsleep() { :; }\n"
+                            f"kubectl() {{ case \"$*\" in *jsonpath*) echo '{counts}';; esac; }}\n"
+                            + func + f"operator_ready {want}\n"], capture_output=True, text=True)
+        assert (r.returncode == 0) is ok, (counts, want, r.stderr)
+        if not ok:
+            assert f"wanted {want}" in r.stderr
 
 
 def test_csr_approver_runs_before_the_cpi_initializes_a_node():
