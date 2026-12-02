@@ -72,6 +72,17 @@ python3 "$ROOT/hack/render_components.py" \
 retry 5 15 kubectl apply --server-side --force-conflicts -f "$components"
 kubectl wait --for=condition=Available deployment --all -A --timeout=10m
 kubectl get deployments -A
+# clusterctl move (the pivot to MGMT, and the backups' --to-directory) finds the kinds to move
+# only through CRDs labelled clusterctl.cluster.x-k8s.io, which clusterctl init adds and a
+# plain apply doesn't: without it a move finds no Cluster and moves nothing. Every provider CRD
+# carries cluster.x-k8s.io/provider; a label set here stays through later server-side applies.
+kubectl label crd -l cluster.x-k8s.io/provider clusterctl.cluster.x-k8s.io= --overwrite >/dev/null
+unlabelled="$(kubectl get crd -l 'cluster.x-k8s.io/provider,!clusterctl.cluster.x-k8s.io' -o name)"
+[[ -z "$unlabelled" ]] || { echo "capi-providers.sh: still without clusterctl's label: $unlabelled" >&2; exit 1; }
+# grep reads the whole list (no -q): stopping at the first match could cut kubectl off with
+# SIGPIPE, which pipefail would report as a failure.
+kubectl get crd -l clusterctl.cluster.x-k8s.io -o name | grep -x 'customresourcedefinition.apiextensions.k8s.io/clusters.cluster.x-k8s.io' >/dev/null \
+  || { echo "capi-providers.sh: the Cluster CRD has no clusterctl label: clusterctl move would find no Cluster" >&2; exit 1; }
 endgroup
 
 # The classes release, deployed, renders exactly what this chart renders now, and every object

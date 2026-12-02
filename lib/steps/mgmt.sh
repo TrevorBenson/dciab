@@ -194,7 +194,7 @@ if [[ "$pivot" != mgmt ]]; then
   seed_hint="run dciab seed (or: KUBECONFIG=$bootstrap $ROOT/lib/steps/capi-providers.sh --with-classes)"
   on_bootstrap kubectl -n capi-system get deployment capi-controller-manager >/dev/null 2>&1 \
     || die "the bootstrap cluster has no Cluster API; $seed_hint"
-  on_bootstrap kubectl -n "$CLASS_NS" get clusterclasses -o name | grep -q "dciab-$platform-" \
+  on_bootstrap kubectl -n "$CLASS_NS" get clusterclasses -o name | grep "dciab-$platform-" >/dev/null \
     || die "the bootstrap cluster has no dciab-$platform ClusterClass; $seed_hint"
 fi
 finish_if preflight

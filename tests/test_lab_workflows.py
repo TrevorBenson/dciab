@@ -772,12 +772,29 @@ def test_cluster_values_sweeps_before_it_builds():
 
 
 def test_sweep_destroys_as_the_janitor_token():
-    sweep = _functions_in("cluster.sh", "sweep")
+    pve = (ROOT / "hack" / "lab" / "pve.sh").read_text()
+    sweep = pve[pve.index("\npve_sweep() {"):]
+    sweep = sweep[:sweep.index("\n}\n") + 3]
     assert 'local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"' in sweep
+    assert '\nsweep() { pve_sweep "$NAME-"; }\n' in (ROOT / "hack" / "lab" / "cluster.sh").read_text()
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "lab-cluster.yml").read_text())
     steps = {s.get("name"): s for s in wf["jobs"]["cluster"]["steps"]}
     for name in ("Values, secrets and CA", "Clean up"):
         assert steps[name]["env"]["JANITOR_TOKEN_ID"] == "${{ secrets.JANITOR_TOKEN_ID }}", name
+
+
+# A moved MGMT deletes itself, and the controllers doing it run on the machines they delete, so
+# its last VMs stay (no run had got past the move to show it). mgmt.sh down sweeps mgmt-* as
+# the janitor after its wait, before leftovers checks; the Clean up step has the janitor token.
+def test_mgmt_down_sweeps_what_a_self_deleting_mgmt_leaves():
+    down = _functions_in("mgmt.sh", "down")
+    wait = down.index('pve_wait_vms_gone mgmt- "$PVE_NODE" 900')
+    sweep = down.index("( pve_sweep mgmt- ) ||")
+    assert wait < sweep < down.index("\n  leftovers\n")
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "lab-mgmt.yml").read_text())
+    steps = {s.get("name"): s for s in wf["jobs"]["mgmt"]["steps"]}
+    assert steps["Clean up"]["env"]["JANITOR_TOKEN_ID"] == "${{ secrets.JANITOR_TOKEN_ID }}"
+    assert steps["Clean up"]["env"]["JANITOR_TOKEN_SECRET"] == "${{ secrets.JANITOR_TOKEN_SECRET }}"
 
 
 def test_mgmt_leftovers_reads_the_nodes_own_lists():
@@ -1224,3 +1241,65 @@ def test_cilium_counts_nodes_from_stdout_and_keeps_to_its_deadline():
                         + func + "until_ok 25 false\n"], capture_output=True, text=True)
     assert r.returncode == 1 and "still failing after 25s: false" in r.stderr
     assert [l for l in r.stdout.splitlines() if l.startswith("SLEEP")] == ["SLEEP 10", "SLEEP 10", "SLEEP 5"]
+
+
+# Lab run 46918465636: clusterctl move found "Clusters=0" and moved nothing. Its discovery lists
+# only CRDs labelled clusterctl.cluster.x-k8s.io (clusterctl v1.14 getCRDList), which clusterctl
+# init adds and DCiaB's plain apply didn't. capi-providers.sh, which installs the providers on the
+# bootstrap cluster (dciab seed) and on MGMT, labels every provider CRD and checks it did.
+def test_capi_providers_labels_crds_for_clusterctl_move():
+    text = (ROOT / "lib" / "steps" / "capi-providers.sh").read_text()
+    apply = text.index('retry 5 15 kubectl apply --server-side --force-conflicts -f "$components"')
+    label = text.index("kubectl label crd -l cluster.x-k8s.io/provider clusterctl.cluster.x-k8s.io= --overwrite")
+    check = text.index("kubectl get crd -l 'cluster.x-k8s.io/provider,!clusterctl.cluster.x-k8s.io' -o name")
+    cluster = text.index("grep -x 'customresourcedefinition.apiextensions.k8s.io/clusters.cluster.x-k8s.io' >/dev/null")
+    assert apply < label < check < cluster
+    seed = (ROOT / "lib" / "dciab_seed" / "cli.py").read_text()
+    mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
+    assert '"capi-providers.sh", "--with-classes"' in seed and 'on_mgmt "$ROOT/lib/steps/capi-providers.sh"' in mgmt
+
+
+def test_ci_checks_clusterctl_move_discovery_on_kind():
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    for job in ci["jobs"].values():
+        names = [s.get("name") for s in job.get("steps", [])]
+        if "clusterctl move finds MGMT's Cluster (dry run)" in names:
+            i = names.index("clusterctl move finds MGMT's Cluster (dry run)")
+            assert names.index("dciab mgmt up to the Cluster (the example infrastructure doesn't exist)") < i
+            run = job["steps"][i]["run"]
+            assert "clusterctl move --dry-run --namespace cluster-mgmt" in run and "Clusters=1" in run
+            return
+    raise AssertionError("no CI step checks clusterctl move's discovery")
+
+
+# CodeRabbit on #373: CAPMOX can delete a VM after pve_sweep listed it (MGMT's clean-up sweeps
+# while it may still be at it). No task and no VM means it's gone: go on with its ISO and the
+# other VMs. No task with the VM still there must fail.
+def test_pve_sweep_treats_a_vm_gone_since_the_list_as_destroyed(tmp_path):
+    fake = NODE_LISTS.replace('''    *) echo "unexpected $*" >&2; return 22;;''', '''    "DELETE /nodes/pve/qemu/9201?purge=1&destroy-unreferenced-disks=1") echo "PVE DELETE 9201" >>"$LOG"; return 22;;
+    "DELETE /nodes/pve/qemu/9202?purge=1&destroy-unreferenced-disks=1") echo "PVE DELETE 9202" >>"$LOG"; echo '"UPID:x"';;
+    "GET /nodes/pve/qemu/9201/config") [[ -n "${STILL_THERE:-}" ]] && echo '{}' || return 22;;
+    POST*) return 22;;
+    DELETE*) echo "PVE $1 $2" >>"$LOG"; echo null;;
+    *) echo "unexpected $*" >&2; return 22;;''')
+    assert fake != NODE_LISTS
+    script = "set -euo pipefail\n" + fake + r'''
+pve_wait() { [[ -n "$1" && "$1" != null ]] || { echo "pve_wait without a task" >&2; return 1; }; }
+pve_wait_vms_gone() { :; }
+lab_get() { echo pve; }
+pve_init() { :; }
+pve_sweep lab01-
+'''
+    for case, env, ok in [("gone", {}, True), ("still there", {"STILL_THERE": "1"}, False)]:
+        log = tmp_path / case.replace(" ", "-")
+        log.touch()
+        r = _run_lab(script, LOG=str(log), JANITOR_TOKEN_ID="j", JANITOR_TOKEN_SECRET="s", **env)
+        assert (r.returncode == 0) is ok, (case, r.stdout, r.stderr)
+        lines = log.read_text().splitlines()
+        if ok:
+            assert "sweep: VM 9201 is already gone" in r.stdout
+            # Its ISO and the next VM are still handled.
+            assert "PVE DELETE /nodes/pve/storage/local/content/local:iso/user-data-9201.iso" in lines
+            assert "PVE DELETE 9202" in lines
+        else:
+            assert "VM 9201 is still on pve and its delete started no task" in r.stderr

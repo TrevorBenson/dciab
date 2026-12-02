@@ -385,7 +385,11 @@ def providers_run(tmp_path, *, deployed, have, want, missing=False):
     bin_dir.mkdir(exist_ok=True)
     (bin_dir / "helm").write_text(FAKE_HELM)
     (bin_dir / "kubectl").write_text('#!/usr/bin/env bash\necho "kubectl $*" >> "$FAKE_LOG"\n'
-                                     '[[ "$*" == *"get -f -"* && -n "${FAKE_MISSING:-}" ]] && exit 1\nexit 0\n')
+                                     '[[ "$*" == *"get -f -"* && -n "${FAKE_MISSING:-}" ]] && exit 1\n'
+                                     # The provider CRDs after capi-providers.sh labels them for clusterctl move.
+                                     '[[ "$*" == "get crd -l clusterctl.cluster.x-k8s.io -o name" ]] && '
+                                     'echo customresourcedefinition.apiextensions.k8s.io/clusters.cluster.x-k8s.io\n'
+                                     'exit 0\n')
     for f in bin_dir.iterdir():
         f.chmod(0o755)
     m = tmp_path / "manifests"
@@ -986,3 +990,14 @@ def test_container_reads_podman_ps_json(monkeypatch):
         assert cli.container("dciab-registry") == want, case
     assert all(c[-2:] == ["--format", "json"] and "--no-trunc" in c for c in seen)
     assert "index .Labels" not in (ROOT / "lib" / "dciab_seed" / "cli.py").read_text()
+
+
+def test_providers_are_labelled_for_clusterctl_move_after_they_are_applied(tmp_path):
+    """clusterctl move discovers kinds only through CRDs labelled clusterctl.cluster.x-k8s.io
+    (lab run 46918465636 moved "Clusters=0"): labelled after the apply, then checked."""
+    providers_run(tmp_path, deployed=True, have=MANIFEST, want=MANIFEST)   # asserts it succeeded
+    lines = (tmp_path / "log").read_text().splitlines()
+    apply = next(i for i, l in enumerate(lines) if l.startswith("kubectl apply --server-side --force-conflicts -f "))
+    label = lines.index("kubectl label crd -l cluster.x-k8s.io/provider clusterctl.cluster.x-k8s.io= --overwrite")
+    check = lines.index("kubectl get crd -l cluster.x-k8s.io/provider,!clusterctl.cluster.x-k8s.io -o name")
+    assert apply < label < check

@@ -160,3 +160,40 @@ lab_site_config() {
   python3 "$(dirname "${BASH_SOURCE[0]}")/site_config.py" "$purpose" --template-id "$tpl" \
     --address "$addr" --interface "$iface" --admin-key "$(cat "$key")" "${args[@]}"
 }
+
+# pve_sweep PREFIX: destroys every VM on the lab's node whose name starts with PREFIX, and the
+# bootstrap ISOs CAPMOX made for them (user-data-<vmid>.iso), as the lab's janitor token
+# (JANITOR_TOKEN_ID/SECRET, hack/lab/README.md), the identity for removing leftover CI VMs.
+# Only for what CAPI didn't delete, and only a prefix no other job uses (the dciab-lab group).
+pve_sweep() {
+  local prefix="${1:?a VM name prefix, such as lab01-}"
+  : "${JANITOR_TOKEN_ID:?the janitor token (lab-write)}" "${JANITOR_TOKEN_SECRET:?the janitor token (lab-write)}"
+  local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"
+  export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
+  local ids id isos left upid Q="/nodes/$PVE_NODE/qemu"
+  ids="$(pve_vms_named "$prefix" "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE"
+  for id in $ids; do
+    echo "sweep: destroying VM $id (${prefix}*) on $PVE_NODE"
+    # A stopped VM refuses stop: that's fine, the delete below is what has to work.
+    ( pve_wait "$(pve POST "$Q/$id/status/stop" | tr -d '"')" 120 ) >/dev/null 2>&1 || true
+    # CAPMOX may delete it after the list (MGMT's clean-up sweeps while it may still be at it):
+    # no task, and no VM, means it's gone. No task with the VM still there fails the sweep.
+    upid="$(pve DELETE "$Q/$id?purge=1&destroy-unreferenced-disks=1" 2>/dev/null | tr -d '"')" || upid=""
+    if [[ -n "$upid" && "$upid" != null ]]; then
+      pve_wait "$upid" 300
+    elif pve GET "$Q/$id/config" >/dev/null 2>&1; then
+      lab_die "sweep: VM $id is still on $PVE_NODE and its delete started no task"
+    else
+      echo "sweep: VM $id is already gone"
+    fi
+    # CAPMOX may have deleted it already: the check below is what decides.
+    pve DELETE "/nodes/$PVE_NODE/storage/local/content/local:iso/user-data-$id.iso" >/dev/null 2>&1 || true
+  done
+  pve_wait_vms_gone "$prefix" "$PVE_NODE" 60
+  [[ -n "$ids" ]] || return 0
+  # Once the VM is gone nothing ties its ISO to that cluster any more, so a failed delete is reported now.
+  isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")" || lab_die "can't list the ISOs on $PVE_NODE's local storage"
+  left="$(jq -r --arg ids "$ids" '($ids | split("\n") | map("local:iso/user-data-" + . + ".iso")) as $want
+    | .[] | .volid | select(. as $v | $want | index($v))' <<<"$isos")"
+  [[ -z "$left" ]] || lab_die "sweep: delete these by hand, their VMs are gone: $(tr '\n' ' ' <<<"$left")"
+}
