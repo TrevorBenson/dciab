@@ -217,7 +217,22 @@ denials() {
   echo "CAPMOX's Proxmox calls: no permission failures ($checked cluster(s) checked)"
 }
 
+# Stops and removes the systemd units dciab seed installs (dciab-registry from its Quadlet
+# .container, dciab-services from its .kube, dciab-services-addresses), whatever left them.
+unseed() {
+  local units=(dciab-registry.service dciab-services.service dciab-services-addresses.service) u
+  for u in "${units[@]}"; do sudo systemctl stop "$u" 2>/dev/null || true; done
+  # Every dciab-* file in Quadlet's folder: the .kube unit has its YAML beside it.
+  sudo find /etc/containers/systemd -maxdepth 1 -name 'dciab-*' -delete 2>/dev/null || true
+  sudo rm -f /etc/systemd/system/dciab-services-addresses.service
+  sudo systemctl daemon-reload
+  for u in "${units[@]}"; do
+    if systemctl is-active --quiet "$u"; then lab_die "$u still runs after unseed"; fi
+  done
+}
+
 down() {
+  local unseeded=1
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"
   if sk mgmt -n cluster-mgmt get cluster mgmt >/dev/null 2>&1; then sk mgmt -n cluster-mgmt delete cluster mgmt --wait=false
   elif sk bootstrap -n cluster-mgmt get cluster mgmt >/dev/null 2>&1; then sk bootstrap -n cluster-mgmt delete cluster mgmt --wait=false; fi
@@ -225,11 +240,20 @@ down() {
   # not skip the rest of the cleanup.
   ( pve_init && pve_wait_vms_gone mgmt- "$PVE_NODE" 900 ) || true
   sudo env KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name dciab-bootstrap || true
+  # seed's registry and DNS run as systemd units (Restart=always): podman rm alone lets systemd
+  # start them again, and the runner then never passes its cleanup (no root containers left), so
+  # no job is picked up. seed --remove stops and removes them; unseed is the fallback for what
+  # it can't remove (no state, or a seed that stopped half-way).
+  if [[ -f "$CONFIG" ]] && sudo test -d "$STATE"; then
+    rootenv "$ROOT/dciab" seed "$CONFIG" --remove --state "$STATE" 2>&1 || true
+  fi
+  ( unseed ) || unseeded=0   # a subshell: its lab_die must not skip the rest of the cleanup
   for n in $(sudo podman ps -a --format '{{.Names}}' | grep -E '^dciab' || true); do sudo podman rm -f "$n"; done
   for p in $(sudo podman pod ps --format '{{.Name}}' | grep -E '^dciab' || true); do sudo podman pod rm -f "$p"; done
   for a in $(lab_get site.dnsServiceIPs | jq -r '.[]'); do sudo ip addr del "$a/$(lab_get network.prefix)" dev "$(lab_route_to_gateway dev)" 2>/dev/null || true; done
   sudo firewall-cmd --reload || true
   leftovers
+  (( unseeded )) || lab_die "seed's systemd units are still there (above): the runner can't clean up until they go"
 }
 
 # After down: MGMT's VMs are gone and CAPMOX deleted every bootstrap ISO it uploaded
