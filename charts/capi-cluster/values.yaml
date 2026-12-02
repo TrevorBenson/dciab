@@ -6,6 +6,11 @@
 # class: vsphere                    # vsphere | proxmox | metal3
 classRevision: r1                   # ClusterClass revision (dciab-<class>-<classRevision>); see docs/VERSIONING.md
 classNamespace: dciab-clusterclasses  # where capi-clusterclasses is installed
+# How long Cluster API keeps trying to delete a removed Machine's Node before it gives up and
+# leaves it (Cluster API's default is 10 seconds). Removing a control plane node can take the
+# API at the VIP away for longer than that while the VIP moves and etcd drops the member, which
+# left a NotReady ghost Node behind. 0 retries without limit.
+nodeDeletionTimeoutSeconds: 300
 # kubernetesVersion: v1.36.6        # must match the node template or image
 # apiVIP: 10.20.110.12
 # podCIDR: 10.244.0.0/16

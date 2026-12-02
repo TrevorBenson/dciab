@@ -802,3 +802,21 @@ def test_addon_helm_flags_exist_in_helm():
                     f"{script.relative_to(ROOT)}: helm {m.group(1)} has no {flag}"
     assert seen > 5
     assert "--namespace" in calls.get("lib/steps/capi-providers.sh", set())   # want="$(helm template …)"
+
+
+# Lab run 46967235625: after a control plane node was replaced, its Node stayed (NotReady), and
+# the next dciab mgmt waited for a Cilium pod on it. Cluster API gives up deleting a removed
+# Machine's Node after 10 seconds by default; removing a control plane node can take the API at
+# the VIP away for longer. The chart gives every machine nodeDeletionTimeoutSeconds (300).
+@pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
+@pytest.mark.parametrize("ci_file", ["proxmox-values.yaml", "vsphere-values.yaml", "metal3-values.yaml"])
+def test_capi_cluster_gives_node_deletion_time(ci_file):
+    out = subprocess.run(["helm", "template", "t", str(ROOT / "charts" / "capi-cluster"), "-f",
+                          str(ROOT / "charts" / "capi-cluster" / "ci" / ci_file)],
+                         check=True, capture_output=True, text=True).stdout
+    cluster = next(d for d in yaml.safe_load_all(out) if d and d.get("kind") == "Cluster")
+    topo = cluster["spec"]["topology"]
+    assert topo["controlPlane"]["deletion"] == {"nodeDeletionTimeoutSeconds": 300}
+    for md in topo.get("workers", {}).get("machineDeployments", []):
+        assert md["deletion"] == {"nodeDeletionTimeoutSeconds": 300}, md["name"]
+    assert yaml.safe_load((ROOT / "charts" / "capi-cluster" / "values.yaml").read_text())["nodeDeletionTimeoutSeconds"] == 300

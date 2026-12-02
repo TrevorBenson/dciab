@@ -26,6 +26,8 @@ spec:
     version: {{ $v.kubernetesVersion | quote }}
     controlPlane:
       replicas: {{ $v.controlPlane.replicas }}
+      deletion:
+        nodeDeletionTimeoutSeconds: {{ $v.nodeDeletionTimeoutSeconds }}
     {{- with $v.workerPools }}
     workers:
       machineDeployments:
@@ -33,6 +35,8 @@ spec:
         - class: default
           name: {{ .name | quote }}
           replicas: {{ .replicas }}
+          deletion:
+            nodeDeletionTimeoutSeconds: {{ $v.nodeDeletionTimeoutSeconds }}
           {{- if .failureDomain }}
           {{- if eq $v.class "metal3" }}
           failureDomain: {{ .failureDomain | quote }}

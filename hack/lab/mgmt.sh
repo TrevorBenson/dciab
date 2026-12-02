@@ -124,6 +124,18 @@ checks() {
     (( $(date +%s) - start < 1500 )) || lab_die "MGMT did not replace $machine in 25 minutes"; sleep 10
   done
   echo "MGMT replaced $machine in $(( $(date +%s) - start ))s"
+  # The replaced machine's Node goes too: a Node Cluster API gave up deleting stays NotReady,
+  # and the next dciab mgmt waits for a Cilium pod on it (lab run 46967235625). Cluster API
+  # retries the delete for the chart's nodeDeletionTimeoutSeconds (300s).
+  local nodes
+  start="$(date +%s)"
+  # Each request is bounded too: the loop's deadline can't stop one that hangs.
+  until nodes="$(sk mgmt --request-timeout=20s get nodes --no-headers 2>/dev/null)" && [[ "$(grep -c . <<<"$nodes")" == 3 ]] \
+     && ! grep -qv ' Ready ' <<<"$nodes"; do
+    (( $(date +%s) - start < 360 )) || { sk mgmt --request-timeout=20s get nodes -o wide || true; lab_die "MGMT doesn't have exactly 3 Ready nodes after replacing $machine (above)"; }
+    sleep 10
+  done
+  sk mgmt --request-timeout=20s get nodes -o wide
 }
 
 # MGMT keeps no volumes (ADR 0008, decision 4a): the config sets no overrides.mgmt, so the
