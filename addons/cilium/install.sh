@@ -91,16 +91,19 @@ values=(--namespace kube-system --values "$HERE/values.yaml" --values "$override
 # until_ok SECONDS COMMAND...: runs COMMAND until it succeeds, for up to SECONDS. For waits on a
 # cluster whose API can drop out for a moment (a control plane node joining etcd): kubectl
 # fails on that at once, where the wait itself would have passed a few seconds later.
+# Each try is bounded by the command's own --timeout; no try starts after the deadline.
 until_ok() {
-  local limit="$1" deadline=$(( SECONDS + $1 ))
+  local limit="$1" deadline=$(( SECONDS + $1 )) left
   shift
   until "$@"; do
-    if (( SECONDS >= deadline )); then
+    left=$(( deadline - SECONDS ))
+    if (( left <= 0 )); then
       echo "install.sh: still failing after ${limit}s: $*" >&2
       return 1
     fi
-    echo "install.sh: retrying in 10s: $*" >&2
-    sleep 10
+    (( left > 10 )) && left=10
+    echo "install.sh: retrying in ${left}s: $*" >&2
+    sleep "$left"
   done
 }
 
@@ -160,16 +163,18 @@ case "$mode" in
     # The control plane grows while this waits, and its API drops out for a moment as each
     # node joins etcd: a failed kubectl here means "not yet", not a failure (lab run
     # 46906109955 ended at the first one, silently, under set -e and pipefail).
-    last_err=""
+    # Nodes are counted from stdout only: a successful call can still warn on stderr.
+    last_err="" err_file="$(mktemp)"
     for _ in $(seq 1 $(( wait_minutes * 6 ))); do
-      if out="$(kubectl --kubeconfig "$kubeconfig" get nodes --no-headers 2>&1)"; then
+      if out="$(kubectl --kubeconfig "$kubeconfig" get nodes --no-headers 2>"$err_file")"; then
         registered="$(grep -c . <<<"$out" || true)"
         (( registered >= nodes )) && break
       else
-        last_err="$out"
+        last_err="$(<"$err_file")"
       fi
       sleep 10
     done
+    rm -f "$err_file"
     if (( registered < nodes )); then
       echo "install.sh: only $registered of $nodes nodes registered after $wait_minutes minutes${last_err:+ (last error: $last_err)}" >&2
       exit 1

@@ -1190,7 +1190,7 @@ echo "$*" >> "$LOG"
 key="$(echo "$*" | sha256sum | cut -c1-16)"
 if [[ ! -e "$STATE/$key" ]]; then touch "$STATE/$key"; echo "The connection to the server was refused" >&2; exit 1; fi
 case "$*" in
-  *"get nodes --no-headers"*) printf 'a Ready\nb Ready\nc Ready\n';;
+  *"get nodes --no-headers"*) echo "Warning: a server warning on stderr" >&2; printf 'a Ready\nb Ready\nc Ready\n';;
   *jsonpath*) echo "2 2 2";;
   *) :;;
 esac
@@ -1211,3 +1211,16 @@ esac
     assert sum("wait node --all" in c for c in calls) == 2
     assert sum("rollout status ds/cilium" in c for c in calls) == 2
     assert "retrying in 10s" in r.stderr
+
+
+def test_cilium_counts_nodes_from_stdout_and_keeps_to_its_deadline():
+    script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
+    poll = script[script.index('last_err="" err_file='):script.index('rm -f "$err_file"')]
+    assert '2>"$err_file"' in poll and "2>&1" not in poll   # a warning on stderr isn't a node
+    start = script.index("\nuntil_ok() {") + 1
+    func = script[start:script.index("\n}\n", start) + 3]
+    # A command that always fails: until_ok gives up at its deadline, never sleeping past it.
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\nSECONDS=0\nsleep() { echo \"SLEEP $1\"; SECONDS=$(( SECONDS + $1 )); }\n"
+                        + func + "until_ok 25 false\n"], capture_output=True, text=True)
+    assert r.returncode == 1 and "still failing after 25s: false" in r.stderr
+    assert [l for l in r.stdout.splitlines() if l.startswith("SLEEP")] == ["SLEEP 10", "SLEEP 10", "SLEEP 5"]
