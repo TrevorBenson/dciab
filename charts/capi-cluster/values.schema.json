@@ -15,7 +15,8 @@
     "podSecurity",
     "encryption",
     "controlPlane",
-    "workerPools"
+    "workerPools",
+    "nodeDeletionTimeoutSeconds"
   ],
   "properties": {
     "name": {
@@ -470,6 +471,11 @@
     "clusterModules": {
       "type": "boolean",
       "description": "vsphere: false only on a site without DRS"
+    },
+    "nodeDeletionTimeoutSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How long Cluster API keeps trying to delete a removed Machine's Node before leaving it; 0 retries without limit"
     }
   },
   "allOf": [

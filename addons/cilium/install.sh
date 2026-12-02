@@ -107,6 +107,13 @@ until_ok() {
   done
 }
 
+# cilium_state: what a wait that gave up was waiting for (the nodes, Cilium's pods), then fails.
+cilium_state() {
+  kubectl --kubeconfig "$kubeconfig" get nodes -o wide >&2 || true
+  kubectl --kubeconfig "$kubeconfig" -n kube-system get pods -l k8s-app=cilium -o wide >&2 || true
+  exit 1
+}
+
 # operator_ready one|all: waits up to 10 minutes for one, or every, cilium-operator replica to
 # be available and up to date. Polled, not kubectl wait: Available can be true with none (a
 # 1-node control plane allows 100% unavailable), and rollout status fails at once once the
@@ -179,9 +186,9 @@ case "$mode" in
       echo "install.sh: only $registered of $nodes nodes registered after $wait_minutes minutes${last_err:+ (last error: $last_err)}" >&2
       exit 1
     fi
-    until_ok 600 kubectl --kubeconfig "$kubeconfig" wait node --all --for=condition=Ready --timeout=60s
+    until_ok 600 kubectl --kubeconfig "$kubeconfig" wait node --all --for=condition=Ready --timeout=60s || cilium_state
     # Every node is there now, so every agent and operator replica can be.
-    until_ok 600 kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=60s
+    until_ok 600 kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=60s || cilium_state
     operator_ready all
     kubectl --kubeconfig "$kubeconfig" get nodes -o wide || true   # for the log only
     ;;

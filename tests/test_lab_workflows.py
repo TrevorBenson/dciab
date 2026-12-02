@@ -1303,3 +1303,19 @@ pve_sweep lab01-
             assert "PVE DELETE 9202" in lines
         else:
             assert "VM 9201 is still on pve and its delete started no task" in r.stderr
+
+
+def test_mgmt_checks_wait_for_three_ready_nodes_after_the_replacement():
+    checks = _functions_in("mgmt.sh", "checks")
+    replaced = checks.index('echo "MGMT replaced $machine')
+    wait = checks.index('[[ "$(grep -c . <<<"$nodes")" == 3 ]]')
+    assert replaced < wait and "! grep -qv ' Ready ' <<<\"$nodes\"" in checks
+    assert "doesn't have exactly 3 Ready nodes after replacing" in checks
+
+
+def test_cilium_waits_show_what_they_waited_for():
+    script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
+    assert script.count("--timeout=60s || cilium_state") == 2
+    start = script.index("\ncilium_state() {") + 1
+    func = script[start:script.index("\n}\n", start) + 3]
+    assert "get nodes -o wide" in func and "-l k8s-app=cilium" in func and func.rstrip().endswith("exit 1\n}")
