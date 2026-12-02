@@ -222,10 +222,16 @@ denials() {
 unseed() {
   local units=(dciab-registry.service dciab-services.service dciab-services-addresses.service) u
   for u in "${units[@]}"; do sudo systemctl stop "$u" 2>/dev/null || true; done
-  # Every dciab-* file in Quadlet's folder: the .kube unit has its YAML beside it.
-  sudo find /etc/containers/systemd -maxdepth 1 -name 'dciab-*' -delete 2>/dev/null || true
-  sudo rm -f /etc/systemd/system/dciab-services-addresses.service
-  sudo systemctl daemon-reload
+  # Every dciab-* file in Quadlet's folder: the .kube unit has its YAML beside it. Each step
+  # checks itself: down calls this as "( unseed ) ||", where set -e doesn't stop on a failure.
+  local left
+  if sudo test -d /etc/containers/systemd; then
+    sudo find /etc/containers/systemd -maxdepth 1 -name 'dciab-*' -delete || lab_die "can't delete seed's Quadlet files"
+    left="$(sudo find /etc/containers/systemd -maxdepth 1 -name 'dciab-*')"
+    [[ -z "$left" ]] || lab_die "seed's Quadlet files are still there: $left"
+  fi
+  sudo rm -f /etc/systemd/system/dciab-services-addresses.service || lab_die "can't delete dciab-services-addresses.service"
+  sudo systemctl daemon-reload || lab_die "systemctl daemon-reload failed"
   for u in "${units[@]}"; do
     if systemctl is-active --quiet "$u"; then lab_die "$u still runs after unseed"; fi
   done

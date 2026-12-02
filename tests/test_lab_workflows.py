@@ -985,10 +985,16 @@ lab_route_to_gateway() { echo eth0; }
 pve_init() { :; }; pve_wait_vms_gone() { :; }; leftovers() { echo LEFTOVERS >>"$LOG"; }
 sk() { return 1; }
 rootenv() { echo "ROOTENV $*" >>"$LOG"; }
-systemctl() { echo "SYSTEMCTL $*" >>"$LOG"; [[ "$1 ${2:-}" == "is-active --quiet" ]] && [[ "${3:-}" == "${STUCK:-none}" ]]; }
+systemctl() {
+  echo "SYSTEMCTL $*" >>"$LOG"
+  [[ "$1" == daemon-reload ]] && { [[ -z "${RELOAD_FAILS:-}" ]]; return; }
+  [[ "$1 ${2:-}" == "is-active --quiet" ]] && [[ "${3:-}" == "${STUCK:-none}" ]]
+}
 sudo() {
   case "$1" in
-    test) [[ -n "${HAVE_STATE:-}" ]];;
+    test) [[ "$*" == "test -d /etc/containers/systemd" ]] || [[ -n "${HAVE_STATE:-}" ]];;
+    find) echo "SUDO $*" >>"$LOG"; [[ " $* " == *" -delete "* ]] || echo "${LEFT:-}";;
+    rm) echo "SUDO $*" >>"$LOG";;
     systemctl) shift; systemctl "$@";;
     podman) echo "PODMAN ${*:2}" >>"$LOG"; [[ "${2:-} ${3:-}" == "ps -a" ]] && echo dciab-registry; return 0;;
     *) echo "SUDO $*" >>"$LOG";;
@@ -998,7 +1004,9 @@ sudo() {
         + _functions_in("mgmt.sh", "unseed", "down") + "down\n"
     (tmp_path / "dciab.yaml").write_text("x: 1\n")
     for case, env, ok in [("state", {"HAVE_STATE": "1"}, True), ("no state", {}, True),
-                          ("stuck", {"HAVE_STATE": "1", "STUCK": "dciab-registry.service"}, False)]:
+                          ("stuck", {"HAVE_STATE": "1", "STUCK": "dciab-registry.service"}, False),
+                          ("file left", {"HAVE_STATE": "1", "LEFT": "/etc/containers/systemd/dciab-registry.container"}, False),
+                          ("reload fails", {"HAVE_STATE": "1", "RELOAD_FAILS": "1"}, False)]:
         log = tmp_path / case.replace(" ", "-")
         log.touch()
         r = _run_lab(fakes, LOG=str(log), **env)
@@ -1006,10 +1014,11 @@ sudo() {
         lines = log.read_text().splitlines()
         remove = [i for i, l in enumerate(lines) if l.startswith("ROOTENV /repo/dciab seed") and "--remove" in l]
         stop = lines.index("SYSTEMCTL stop dciab-registry.service")
-        reload_ = lines.index("SYSTEMCTL daemon-reload")
         rm = lines.index("PODMAN rm -f dciab-registry")
         assert (bool(remove) == bool(env.get("HAVE_STATE"))), (case, lines)
-        assert all(i < stop for i in remove) and stop < reload_ < rm, (case, lines)
+        assert all(i < stop for i in remove) and stop < rm, (case, lines)
+        if case != "file left":
+            assert stop < lines.index("SYSTEMCTL daemon-reload") < rm, (case, lines)
         assert any("find /etc/containers/systemd -maxdepth 1 -name dciab-* -delete" in l for l in lines), lines
         assert "LEFTOVERS" in lines, case      # the rest of the cleanup still ran
         if not ok:
