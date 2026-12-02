@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that the Proxmox API token works: the TLS fingerprint matches, the token is accepted,
 # and (optionally) the node and storage the lab uses are visible to it.
-# Environment: PVE_* (hack/lab/pve.sh), handoff/lab/network.yaml.
+# Environment: PVE_* and LAB_NETWORK (hack/lab/pve.sh).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091

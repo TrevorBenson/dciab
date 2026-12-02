@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The lab's site config (dciab.yaml): examples/proxmox.yaml with handoff/lab/network.yaml's
+"""The lab's site config (dciab.yaml): examples/proxmox.yaml with LAB_NETWORK's
 lab filled in. One builder for every lab run that gives dciab a site config:
 
     site_config.py mgmt --template-id N --address A --interface I --admin-key PUB --recipient R [--recipient R]
@@ -9,7 +9,7 @@ lab filled in. One builder for every lab run that gives dciab a site config:
         hack/lab/template.sh dciab: dciab templates, with the publisher token as templateImport.
 
 Environment: PVE_URL, PVE_TLS_FINGERPRINT, CAPMOX_TOKEN_ID; PVE_TOKEN_ID for templates;
-LAB_NETWORK (default handoff/lab/network.yaml). The token secrets never appear: the config
+LAB_NETWORK (the file hack/lab/pve.sh lab_get reads). The token secrets never appear: the config
 names the environment variables dciab reads them from (DCIAB_PVE_TOKEN, DCIAB_TEMPLATE_TOKEN).
 Prints the YAML on stdout.
 """
@@ -31,7 +31,7 @@ def env(name):
 
 
 def build(purpose, template_id, address, interface, admin_key, recipients=()):
-    n = yaml.safe_load(Path(os.environ.get("LAB_NETWORK") or ROOT / "handoff/lab/network.yaml").read_text())
+    n = yaml.safe_load(Path(env("LAB_NETWORK")).read_text())
     c = yaml.safe_load((ROOT / "examples/proxmox.yaml").read_text())
     s, px, net, site, m = c["spec"], c["spec"]["platform"]["proxmox"], n["network"], n["site"], n["clusters"]["mgmt"]
     node = n["proxmox"]["node"]
@@ -77,7 +77,7 @@ def build(purpose, template_id, address, interface, admin_key, recipients=()):
                              external={"issuer": "https://sso.lab.invalid/realms/dciab",
                                        "claims": {"username": "preferred_username", "groups": "groups"},
                                        "clients": {"kubernetes": {"clientID": "dciab-lab"}}})
-    s["backup"]["targets"]["site"] = {"url": "nfs://%s:/exports/longhorn" % net["gateway"]}
+    s["backup"]["targets"]["site"] = {"url": n["backup"]["site"]}
     return c
 
 

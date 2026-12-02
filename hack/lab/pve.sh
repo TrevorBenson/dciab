@@ -129,11 +129,15 @@ pve_wait_vms_gone() {
   done
 }
 
-# lab_get KEY.PATH: reads handoff/lab/network.yaml (for example lab_get network.gateway).
+# lab_get KEY.PATH: reads the lab's network settings from the file LAB_NETWORK names (for example
+# lab_get network.gateway). In CI, .github/actions/lab-pve writes it from the repository variable
+# LAB_NETWORK; by hand, point LAB_NETWORK at a copy of that variable (hack/lab/README.md).
 lab_get() {
+  [[ -n "${LAB_NETWORK:-}" && -f "$LAB_NETWORK" ]] \
+    || lab_die "LAB_NETWORK must name a file with the lab's network settings (the repository variable LAB_NETWORK)"
   python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1]))
 for k in sys.argv[2].split("."): d = d[k]
-print(d if not isinstance(d, (list, dict)) else __import__("json").dumps(d))' "${LAB_NETWORK:-handoff/lab/network.yaml}" "$1"
+print(d if not isinstance(d, (list, dict)) else __import__("json").dumps(d))' "$LAB_NETWORK" "$1"
 }
 
 # lab_route_to_gateway src|dev: this host's address (src) or interface (dev) on its route to the

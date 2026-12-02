@@ -18,7 +18,7 @@ Rules every lab workflow follows (`tests/test_lab_runner.py`, `tests/test_lab_wo
 
 Every Proxmox API call is bounded (`hack/lab/pve.sh`): 10 seconds to connect and 120 for the call (`PVE_CONNECT_TIMEOUT`, `PVE_MAX_TIME`), so a call that hangs fails its step instead of holding the job and its cleanup until the job's timeout. The disk upload in `template.sh publish` gets 30 minutes. When the template test fails, the clone's cloud-init state is printed before it is dropped, for any failure but a cancelled job (exit status 130 or 143).
 
-Both runs that hand `dciab` a site config, `mgmt.sh config` and `template.sh dciab`, build it with one builder (`hack/lab/site_config.py`, called through `lab_site_config` in `hack/lab/pve.sh`): `examples/proxmox.yaml` with `handoff/lab/network.yaml`'s lab filled in and the runner as the bootstrap host. `mgmt` adds the bootstrap's age recipients, MGMT's size and a site OIDC issuer; `templates` adds the publisher token as `templateImport`.
+Both runs that hand `dciab` a site config, `mgmt.sh config` and `template.sh dciab`, build it with one builder (`hack/lab/site_config.py`, called through `lab_site_config` in `hack/lab/pve.sh`): `examples/proxmox.yaml` with the lab's network settings (`LAB_NETWORK`, below) filled in and the runner as the bootstrap host. `mgmt` adds the bootstrap's age recipients, MGMT's size and a site OIDC issuer; `templates` adds the publisher token as `templateImport`.
 
 Templates are found **by name**, never by VMID (VMIDs changed on every template build), on the lab node only. Lookups by name and the teardown checks (`cluster.sh down`, `mgmt.sh down` and `leftovers`) read each node's own VM list (`pve_vms` in `hack/lab/pve.sh`), never `/cluster/resources`: it lags, and can list a VM made or deleted seconds ago without its name. A list that can't be read fails the lookup or the check rather than reading as "nothing left"; `cluster.sh down` deletes the kind cluster first, then fails if a `lab01-` VM is still there. `dciab templates` names each after its disk, `dciab-node-<sha256[:12]>`; `lab-template.yml` outputs that name for the later stages.
 
@@ -31,11 +31,17 @@ Templates are found **by name**, never by VMID (VMIDs changed on every template 
 
 Both deploy from `main` only. The tokens and their privileges are in `handoff/LAB.md`. Nothing here uses SSH to a Proxmox host.
 
+## The lab's network settings
+
+The lab's fixed, non-secret addresses and IDs (the Proxmox node, storage and bridge, the node network, the VMID ranges CI may use, each cluster's VIP, node range and CIDRs, the site backup target) are one YAML document in the repository variable **`LAB_NETWORK`**. `.github/actions/lab-pve` writes it to `$RUNNER_TEMP/lab-network.yaml`, exports `LAB_NETWORK` with that path for the job's later steps, and checks it with `hack/lab/check-network.py`, which lists every key the scripts read and fails the job on a missing or mistyped one before anything is created. The scripts read it through `lab_get` (`hack/lab/pve.sh`); `site_config.py` and `cluster.sh values` read the same file.
+
+To run a script by hand, save the variable's value to a file and export `LAB_NETWORK=<file>`. `tests/fixtures/lab-network.yaml` is a stand-in with documentation addresses, for the hosted tests only.
+
 ## Prerequisites on the lab (one time)
 
 - **The lab runner VM exists** (task 0011). Until then these workflows can't run.
 - **`local` storage allows the content type `import`**, so the publish can upload a disk image through the API and create the VM with `import-from`. `dciab templates` adds it itself (the publisher token has `Datastore.Allocate` on `local`); for `hack/lab/template.sh publish` by hand, as a Proxmox admin: `pvesm set local --content backup,vztmpl,iso,snippets,import` (keep the current list and add `import`).
-- The addresses in `handoff/lab/network.yaml` are free: lab jobs and hand runs share them, so don't run both at once.
+- The addresses in `LAB_NETWORK` are free: lab jobs and hand runs share them, so don't run both at once.
 
 ## Not done yet
 

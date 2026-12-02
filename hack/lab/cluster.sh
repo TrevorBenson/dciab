@@ -15,7 +15,7 @@
 #
 # Environment: PVE_* (hack/lab/pve.sh: to look at VMs), JANITOR_TOKEN_ID and
 # JANITOR_TOKEN_SECRET (for sweep, values and down), CAPMOX_TOKEN_ID and CAPMOX_TOKEN_SECRET (the
-# credentials Secret CAPMOX uses), handoff/lab/network.yaml.
+# credentials Secret CAPMOX uses), LAB_NETWORK (hack/lab/pve.sh lab_get).
 # State lives in $LAB_DIR (default ~/.dciab-ci); nothing is written to the repository.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -46,7 +46,7 @@ lab_values() {
 import os, yaml
 from dciab_cluster.values import POD_SECURITY_EXEMPT, load_lock
 lock = load_lock()
-n = yaml.safe_load(open(os.environ.get("LAB_NETWORK", "handoff/lab/network.yaml")))
+n = yaml.safe_load(open(os.environ["LAB_NETWORK"]))
 c, net, px = n["clusters"]["lab01"], n["network"], n["proxmox"]
 machine = {"cpu": 2, "memoryGiB": 4, "diskGiB": 25}
 print(yaml.safe_dump({
@@ -207,7 +207,7 @@ replace() {
 # sweep: destroys every VM named lab01-* on the Proxmox node, and the bootstrap ISOs CAPMOX
 # made for them. Only for what CAPI didn't delete: before a build (a run that died left them)
 # and after down's wait. Only lab01's own names: no other job uses them (the dciab-lab group).
-# As the lab's janitor token (handoff/LAB.md), the identity for removing leftover CI VMs.
+# As the lab's janitor token (hack/lab/README.md), the identity for removing leftover CI VMs.
 sweep() {
   : "${JANITOR_TOKEN_ID:?the janitor token (lab-write)}" "${JANITOR_TOKEN_SECRET:?the janitor token (lab-write)}"
   local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"

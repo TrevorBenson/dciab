@@ -16,7 +16,7 @@
 #   hack/lab/mgmt.sh leftovers                  no MGMT VM and no orphaned user-data ISO left on Proxmox
 #
 # Environment: PVE_* (hack/lab/pve.sh), CAPMOX_TOKEN_ID/CAPMOX_TOKEN_SECRET (MGMT's token),
-# handoff/lab/network.yaml. MGMT's token is the only credential dciab and CAPMOX get, and
+# LAB_NETWORK (hack/lab/pve.sh lab_get). MGMT's token is the only credential dciab and CAPMOX get, and
 # nothing here uses SSH to a Proxmox host: the run is task 0008's token-only end-to-end.
 # UNTAINT_CONTROL_PLANE=1 removes the control plane NoSchedule taint on MGMT after Cilium,
 # the workaround for issue #112 (off by default, so CI shows the failure).

@@ -1,4 +1,5 @@
 """The lab CI workflows (.github/workflows/lab*.yml) and their scripts (hack/lab/)."""
+import importlib.util
 import os
 import re
 import subprocess
@@ -62,7 +63,7 @@ def test_token_check_action_wraps_the_script():
     assert action["runs"]["using"] == "composite"
     assert action["runs"]["steps"][-1]["run"] == "hack/lab/check-token.sh"
     assert all("${{" not in step["run"] for step in action["runs"]["steps"])
-    assert set(action["inputs"]) == {"url", "fingerprint", "token-id", "token-secret"}
+    assert set(action["inputs"]) == {"network", "url", "fingerprint", "token-id", "token-secret"}
 
 
 def test_environments_match_what_the_lab_has():
@@ -102,15 +103,13 @@ def test_masking_only_happens_inside_actions():
 
 
 def test_the_lab_network_file_has_what_the_scripts_read():
-    n = yaml.safe_load((ROOT / "handoff/lab/network.yaml").read_text())
-    assert {"proxmox", "network", "vmid", "testVM", "clusters", "site"} <= set(n)
-    assert {"node", "storage", "import_storage", "bridge"} <= set(n["proxmox"])
-    assert n["clusters"]["lab01"] == n["clusters"]["mgmt"]  # one lab: these never run together
-    assert n["vmid"]["template"]["last"] < n["vmid"]["test"]["first"] and n["vmid"]["test"]["last"] < 9900
-    assert n["vmid"]["template"]["first"] >= 900  # hand-made VMs stay below
-    # lab_get reads it from the shell.
+    # The fixture passes the checker that runs on LAB_NETWORK in every lab job, which also holds
+    # the rules the lab relies on (VMID ranges, lab01 == mgmt); lab_get reads it from the shell.
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    assert _check_network().problems(n) == []
     out = subprocess.run(["bash", "-c", ". hack/lab/pve.sh; lab_get network.gateway; lab_get vmid.test.first"],
-                         cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+                         cwd=ROOT, capture_output=True, text=True, check=True,
+                         env={**os.environ, "LAB_NETWORK": LAB_NETWORK}).stdout.split()
     assert out == [n["network"]["gateway"], str(n["vmid"]["test"]["first"])]
 
 
@@ -222,12 +221,120 @@ def test_lab_yml_lets_the_reusable_workflows_read_lab_write_secrets():
 def test_lab_pve_action_names_empty_inputs_before_running_the_check():
     action = yaml.safe_load((ROOT / ".github/actions/lab-pve/action.yml").read_text())
     steps = action["runs"]["steps"]
-    assert "::error::lab-pve: input" in steps[0]["run"]
+    assert "::error::lab-pve: input network is empty" in steps[0]["run"]
+    assert "::error::lab-pve: input" in steps[1]["run"]
     assert steps[-1]["run"] == "hack/lab/check-token.sh"
 
 
+# The lab's addresses are the repository variable LAB_NETWORK, not a file in the repository.
+# lab-pve writes it before anything else (a later cleanup step, if: always(), reads it too),
+# exports its path and checks it; check-token.sh reads proxmox.node from it.
+def test_lab_pve_writes_and_checks_lab_network_first():
+    action = yaml.safe_load((ROOT / ".github/actions/lab-pve/action.yml").read_text())
+    assert action["inputs"]["network"]["required"] is True
+    first = action["runs"]["steps"][0]
+    assert first["env"]["NETWORK"] == "${{ inputs.network }}"
+    run = first["run"]
+    assert run.index('> "$RUNNER_TEMP/lab-network.yaml"') < run.index('LAB_NETWORK=$RUNNER_TEMP/lab-network.yaml" >> "$GITHUB_ENV"') \
+        < run.index('hack/lab/check-network.py "$RUNNER_TEMP/lab-network.yaml"')
+    assert action["runs"]["steps"][-1]["env"]["LAB_NETWORK"] == "${{ runner.temp }}/lab-network.yaml"
+    for w in ("lab-cluster.yml", "lab-mgmt.yml", "lab-template.yml"):
+        steps = load(w)["jobs"][next(iter(load(w)["jobs"]))]["steps"]
+        i = next(n for n, s in enumerate(steps) if s.get("uses") == "./.github/actions/lab-pve")
+        assert steps[i]["with"]["network"] == "${{ vars.LAB_NETWORK }}", w
+        # No step before it runs a lab script (they all read LAB_NETWORK).
+        assert not any("hack/lab/" in str(s.get("run", "")) for s in steps[:i]), w
+    # Workflows that run hack/lab scripts without lab-pve read no lab address.
+    for w in ("lab-node-image.yml", "lab-runner-image.yml"):
+        text = (ROOT / ".github/workflows" / w).read_text()
+        for script in set(re.findall(r"hack/lab/[\w.-]+", text)):
+            body = (ROOT / script).read_text()
+            assert "lab_get" not in body and "LAB_NETWORK" not in body and "pve.sh" not in body, (w, script)
+
+
+def test_no_lab_script_reads_a_repository_file_for_the_lab_network():
+    for f in (ROOT / "hack" / "lab").iterdir():
+        if f.is_file() and f.suffix in ("", ".sh", ".py"):
+            assert "network.yaml" not in f.read_text(), f.name
+    assert not (ROOT / "handoff" / "lab" / "network.yaml").exists()
+
+
+def _check_network():
+    spec = importlib.util.spec_from_file_location("check_network", ROOT / "hack" / "lab" / "check-network.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# check-network.py fails a job on a key the scripts read before anything is created; every key
+# they read must be on its list.
+def test_check_network_lists_every_key_the_lab_scripts_read():
+    required = set(_check_network().REQUIRED)
+    used = set()
+    for f in (ROOT / "hack" / "lab").iterdir():
+        if f.is_file():
+            used |= set(re.findall(r"lab_get ([a-zA-Z]\w*(?:\.\w+)+)", f.read_text()))
+    # site_config.py and cluster.sh lab_values index the parsed document directly.
+    site = (ROOT / "hack" / "lab" / "site_config.py").read_text()
+    lab_values = _functions_in("cluster.sh", "lab_values")
+    for section, keys in [("network", ["prefix", "gateway", "dns", "ntp"]), ("proxmox", ["node", "storage", "bridge"])]:
+        for k in keys:
+            if f'["{k}"]' in site or f'["{k}"]' in lab_values:
+                used.add(f"{section}.{k}")
+    for k in re.findall(r'm\["(\w+)"\]', site):
+        used.add(f"clusters.mgmt.{k}")
+    for k in re.findall(r'site\["(\w+)"\]', site):
+        if k != "infra":
+            used.add(f"site.{k}")
+    for k in re.findall(r'site\["infra"\]\["(\w+)"\]', site):
+        used.add(f"site.infra.{k}")
+    for k in re.findall(r'c\["(\w+)"\]', lab_values):
+        used.add(f"clusters.lab01.{k}")
+    if 'n["backup"]["site"]' in site:
+        used.add("backup.site")
+    used.discard("KEY.PATH")
+    assert used and used <= required, sorted(used - required)
+    assert "backup.site" in used and "clusters.lab01.nodeIPRange" in used and "site.infra.serviceCIDR" in used
+
+
+def test_check_network_fails_on_a_missing_or_mistyped_key(tmp_path):
+    cn = _check_network()
+    good = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    assert cn.problems(good) == []
+    bad = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    del bad["backup"]
+    bad["network"]["prefix"] = "24"
+    bad["clusters"]["lab01"] = dict(bad["clusters"]["lab01"], apiVIP="not-an-ip")
+    found = cn.problems(bad)
+    assert "backup.site: missing" in found
+    rules = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    rules["vmid"]["template"]["first"] = 800
+    rules["clusters"]["mgmt"] = dict(rules["clusters"]["mgmt"], apiVIP="198.51.100.250")
+    found_rules = cn.problems(rules)
+    assert any(p.startswith("vmid:") for p in found_rules) and any(p.startswith("clusters:") for p in found_rules)
+    assert any(p.startswith("network.prefix:") for p in found)
+    assert any(p.startswith("clusters.lab01.apiVIP:") for p in found)
+    f = tmp_path / "n.yaml"
+    f.write_text(yaml.safe_dump(bad))
+    r = subprocess.run([sys.executable, str(ROOT / "hack/lab/check-network.py"), str(f)], capture_output=True, text=True)
+    assert r.returncode == 1 and "LAB_NETWORK backup.site: missing" in r.stderr
+
+
+def test_lab_get_needs_lab_network():
+    script = ". hack/lab/pve.sh\nlab_get proxmox.node\n"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT, env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode != 0 and "LAB_NETWORK must name a file" in r.stderr
+    r = _run_lab(script)
+    assert r.returncode == 0 and r.stdout.strip() == "pve1"
+
+
+# The repository variable LAB_NETWORK's stand-in (hack/lab/README.md): the scripts read no default.
+LAB_NETWORK = str(ROOT / "tests" / "fixtures" / "lab-network.yaml")
+
+
 def _bash(script: str) -> str:
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={**os.environ, "LAB_NETWORK": LAB_NETWORK})
     assert r.returncode == 0, r.stderr
     return r.stdout
 
@@ -503,7 +610,7 @@ pve() {
 
 def _run_lab(script: str, **env):
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
-                          env={"PATH": "/usr/bin:/bin", **env})
+                          env={"PATH": "/usr/bin:/bin", "LAB_NETWORK": LAB_NETWORK, **env})
 
 
 def test_pve_vms_named_reads_the_nodes_own_lists():
@@ -873,7 +980,7 @@ def test_runner_image_publish_stops_when_it_cannot_tell_rather_than_pushing(tmp_
 
 # #288: one site-config builder for mgmt.sh config and template.sh dciab.
 SITE_ENV = {"PVE_URL": "https://pve.invalid:8006", "CAPMOX_TOKEN_ID": "capmox@pve!dciab", "PVE_TOKEN_ID": "pub@pve!x",
-            "PVE_TLS_FINGERPRINT": ":".join(["AB"] * 32)}
+            "PVE_TLS_FINGERPRINT": ":".join(["AB"] * 32), "LAB_NETWORK": LAB_NETWORK}
 ADMIN_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBcZ ci"
 AGE = ["age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
        "age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj"]
@@ -883,7 +990,7 @@ def _site(tmp_path, purpose, *recipients, **env):
     """lab_site_config from pve.sh, with an `ip` that answers as the lab runner's route does."""
     key = tmp_path / "admin-key.pub"
     key.write_text(ADMIN_KEY + "\n")
-    gw = yaml.safe_load((ROOT / "handoff/lab/network.yaml").read_text())["network"]["gateway"]
+    gw = yaml.safe_load(Path(LAB_NETWORK).read_text())["network"]["gateway"]
     host = gw.rsplit(".", 1)[0] + ".50"
     fake_ip = 'ip() { [[ "$*" == "-4 route get %s" ]] && echo "%s dev enp6s19 src %s uid 1000"; }\n' % (gw, gw, host)
     script = ". hack/lab/pve.sh\n" + fake_ip + \
@@ -909,7 +1016,7 @@ def test_the_site_configs_share_the_lab_and_differ_only_where_their_runs_do(tmp_
     r, _ = _site(tmp_path, "mgmt", *AGE)
     assert r.returncode == 0, r.stderr
     mgmt = yaml.safe_load(r.stdout)
-    n = yaml.safe_load((ROOT / "handoff/lab/network.yaml").read_text())
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
     for c in (tpl, mgmt):
         s, px = c["spec"], c["spec"]["platform"]["proxmox"]
         assert px["templateID"] == 9005 and px["nodes"] == [n["proxmox"]["node"]] and "vlanTag" not in px
@@ -1056,3 +1163,12 @@ sudo() {
         assert "LEFTOVERS" in lines, case      # the rest of the cleanup still ran
         if not ok:
             assert "seed's systemd units are still there" in r.stderr, r.stderr
+
+
+# Lab run 46818682301 pointed the site backup target at the gateway (OPNsense), which serves no
+# NFS. The target is LAB_NETWORK's backup.site (the lab's export on pve1).
+def test_lab_site_config_backs_up_to_lab_networks_target(tmp_path):
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    r, _ = _site(tmp_path, "mgmt", *AGE)
+    assert r.returncode == 0, r.stderr
+    assert yaml.safe_load(r.stdout)["spec"]["backup"]["targets"]["site"] == {"url": n["backup"]["site"]}
