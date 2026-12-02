@@ -1172,3 +1172,42 @@ def test_lab_site_config_backs_up_to_lab_networks_target(tmp_path):
     r, _ = _site(tmp_path, "mgmt", *AGE)
     assert r.returncode == 0, r.stderr
     assert yaml.safe_load(r.stdout)["spec"]["backup"]["targets"]["site"] == {"url": n["backup"]["site"]}
+
+
+# Lab run 46906109955: install.sh --wait ended silently 88s into the node wait: the API dropped
+# out as a control plane node joined etcd, and under set -e and pipefail the failed kubectl in
+# the poll ended the script (its error sent to /dev/null). It now waits through API blips.
+def test_cilium_node_wait_survives_api_blips(tmp_path):
+    values = tmp_path / "values.yaml"
+    values.write_text("name: mgmt\nclass: proxmox\napiVIP: 198.51.100.80\npodCIDR: 10.244.0.0/16\n"
+                      "serviceCIDR: 10.96.0.0/12\ncontrolPlane: {replicas: 3}\nworkerPools: []\n")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    # Each kind of call fails once (connection refused) before it answers.
+    (bin_ / "kubectl").write_text(r'''#!/bin/bash
+echo "$*" >> "$LOG"
+key="$(echo "$*" | sha256sum | cut -c1-16)"
+if [[ ! -e "$STATE/$key" ]]; then touch "$STATE/$key"; echo "The connection to the server was refused" >&2; exit 1; fi
+case "$*" in
+  *"get nodes --no-headers"*) printf 'a Ready\nb Ready\nc Ready\n';;
+  *jsonpath*) echo "2 2 2";;
+  *) :;;
+esac
+''')
+    for f in ("sleep", "kubectl"):
+        (bin_ / f).chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    log = tmp_path / "log"
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "LOG": str(log), "STATE": str(state)}
+    kc = tmp_path / "kubeconfig"
+    kc.write_text("apiVersion: v1\nkind: Config\n")
+    r = subprocess.run(["bash", str(ROOT / "addons/cilium/install.sh"), str(values), "--wait", str(kc)],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = log.read_text().splitlines()
+    assert sum("get nodes --no-headers" in c for c in calls) == 2       # one blip, then 3 nodes
+    assert sum("wait node --all" in c for c in calls) == 2
+    assert sum("rollout status ds/cilium" in c for c in calls) == 2
+    assert "retrying in 10s" in r.stderr
