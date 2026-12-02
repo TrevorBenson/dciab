@@ -67,7 +67,7 @@ def test_token_check_action_wraps_the_script():
 
 
 def test_environments_match_what_the_lab_has():
-    # handoff/LAB.md: lab-write holds the publisher, capmox and janitor tokens; both have the variables.
+    # hack/lab/README.md: lab-write holds the publisher, capmox and janitor tokens; both have the variables.
     text = "\n".join((WF / n).read_text() for n in REUSABLE)
     for secret in ("PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID", "CAPMOX_TOKEN_SECRET"):
         assert f"secrets.{secret}" in text

@@ -26,7 +26,7 @@ Read first:
 ## Needs
 
 - `bundle.lock` on `main` with `images.backup` pinned by digest. CI publishes it from `images/backup` on `main`, and a planner PR pins it. If it's still `""`, stop and ask (see below).
-- A site target the lab's nodes and the workstation can reach: an S3 bucket with credentials, or an NFS export (with root allowed to write, see `docs/BACKUP.md`). Ask Trevor which, and record its kind (not its credentials) in `LAB.md`.
+- A site target the lab's nodes and the workstation can reach: an S3 bucket with credentials, or an NFS export (with root allowed to write, see `docs/BACKUP.md`). Ask Trevor which, and record its kind (not its credentials) in `hack/lab/README.md`.
 - Two age identities for `spec.bootstrap.recipients`, kept in `~/.dciab/0012/` (mode 600). Leave `spec.backup.key` unset, so `dciab mgmt` generates the backup key.
 - The lab config from task 0007, with `spec.backup` added: `targets.site` as above, and `targets.offsite: {mode: none, reason: "lab"}` with `tiers.infra.target: site`. `dciab validate` must report no errors.
 - `kind`, `kubectl`, `clusterctl` (the version `bundle.lock` pins), `age`, `rclone` (for S3), `podman`.
