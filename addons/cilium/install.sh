@@ -88,6 +88,25 @@ fetch_chart() {
 }
 values=(--namespace kube-system --values "$HERE/values.yaml" --values "$overrides")
 
+# until_ok SECONDS COMMAND...: runs COMMAND until it succeeds, for up to SECONDS. For waits on a
+# cluster whose API can drop out for a moment (a control plane node joining etcd): kubectl
+# fails on that at once, where the wait itself would have passed a few seconds later.
+# Each try is bounded by the command's own --timeout; no try starts after the deadline.
+until_ok() {
+  local limit="$1" deadline=$(( SECONDS + $1 )) left
+  shift
+  until "$@"; do
+    left=$(( deadline - SECONDS ))
+    if (( left <= 0 )); then
+      echo "install.sh: still failing after ${limit}s: $*" >&2
+      return 1
+    fi
+    (( left > 10 )) && left=10
+    echo "install.sh: retrying in ${left}s: $*" >&2
+    sleep "$left"
+  done
+}
+
 # operator_ready one|all: waits up to 10 minutes for one, or every, cilium-operator replica to
 # be available and up to date. Polled, not kubectl wait: Available can be true with none (a
 # 1-node control plane allows 100% unavailable), and rollout status fails at once once the
@@ -132,7 +151,7 @@ case "$mode" in
       # can be ready now: the agent on every node there is, and one operator replica. --wait
       # waits for the rest, below.
       helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig"
-      kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=10m
+      until_ok 600 kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=60s
       operator_ready one
     fi
     (( wait )) || exit 0
@@ -141,19 +160,29 @@ case "$mode" in
     registered=0
     wait_minutes="${DCIAB_NODE_WAIT_MINUTES:-20}"
     [[ "$wait_minutes" =~ ^[1-9][0-9]*$ ]] || { echo "install.sh: DCIAB_NODE_WAIT_MINUTES must be a whole number of minutes" >&2; exit 2; }
+    # The control plane grows while this waits, and its API drops out for a moment as each
+    # node joins etcd: a failed kubectl here means "not yet", not a failure (lab run
+    # 46906109955 ended at the first one, silently, under set -e and pipefail).
+    # Nodes are counted from stdout only: a successful call can still warn on stderr.
+    last_err="" err_file="$(mktemp)"
     for _ in $(seq 1 $(( wait_minutes * 6 ))); do
-      registered="$(kubectl --kubeconfig "$kubeconfig" get nodes --no-headers 2>/dev/null | wc -l)"
-      (( registered >= nodes )) && break
+      if out="$(kubectl --kubeconfig "$kubeconfig" get nodes --no-headers 2>"$err_file")"; then
+        registered="$(grep -c . <<<"$out" || true)"
+        (( registered >= nodes )) && break
+      else
+        last_err="$(<"$err_file")"
+      fi
       sleep 10
     done
+    rm -f "$err_file"
     if (( registered < nodes )); then
-      echo "install.sh: only $registered of $nodes nodes registered after $wait_minutes minutes" >&2
+      echo "install.sh: only $registered of $nodes nodes registered after $wait_minutes minutes${last_err:+ (last error: $last_err)}" >&2
       exit 1
     fi
-    kubectl --kubeconfig "$kubeconfig" wait node --all --for=condition=Ready --timeout=10m
+    until_ok 600 kubectl --kubeconfig "$kubeconfig" wait node --all --for=condition=Ready --timeout=60s
     # Every node is there now, so every agent and operator replica can be.
-    kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=10m
+    until_ok 600 kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=60s
     operator_ready all
-    kubectl --kubeconfig "$kubeconfig" get nodes -o wide
+    kubectl --kubeconfig "$kubeconfig" get nodes -o wide || true   # for the log only
     ;;
 esac
