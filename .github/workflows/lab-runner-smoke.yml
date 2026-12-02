@@ -45,6 +45,8 @@ jobs:
           ip link show dciab-smoke0 >/dev/null 2>&1 && left+=("link dciab-smoke0")
           ip -4 addr show | grep -q '192\.0\.2\.1/32' && left+=("address 192.0.2.1/32")
           [[ -z "$(sudo podman ps -aq)" ]] || left+=("containers: $(sudo podman ps -a --format '{{.Names}}' | paste -sd,)")
+          [[ ! -e /etc/containers/systemd/dciab-smoke-unit.container ]] || left+=("unit file dciab-smoke-unit.container")
+          systemctl is-active --quiet dciab-smoke-unit.service && left+=("unit dciab-smoke-unit.service running")
           if (( ${#left[@]} )); then
             printf 'left from an earlier job (the runner cleanup missed it): %s\n' "${left[@]}" >&2
             exit 1
@@ -85,6 +87,17 @@ jobs:
           sudo ip link add dciab-smoke0 type dummy
           sudo ip addr add 192.0.2.1/32 dev dciab-smoke0   # TEST-NET-1 (RFC 5737)
           sudo podman run -d --name dciab-smoke-left "$PAUSE_IMAGE" >/dev/null
+          # A Quadlet unit that starts its container again, as dciab seed's registry does (#356).
+          # Only on a runner whose loop removes job units: an older image's loop can't, and its
+          # cleanup would then never pass, so no runner would register for the next job.
+          if grep -q '^remove_job_units()' /usr/libexec/dciab-lab-runner/loop; then
+            printf '[Container]\nImage=%s\nContainerName=dciab-smoke-unit\n[Service]\nRestart=always\n' "$PAUSE_IMAGE" \
+              | sudo tee /etc/containers/systemd/dciab-smoke-unit.container >/dev/null
+            sudo systemctl daemon-reload
+            sudo systemctl start dciab-smoke-unit.service
+          else
+            echo "::notice::this runner's loop doesn't remove job units yet (an older image): no unit left for the next run"
+          fi
       # A refused job (job-started hook) must never reach this step, even though it runs
       # after failures. Task 0011 checks that.
       - name: Always runs (refused jobs must never get here)
