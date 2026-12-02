@@ -204,32 +204,10 @@ replace() {
   wk get nodes
 }
 
-# sweep: destroys every VM named lab01-* on the Proxmox node, and the bootstrap ISOs CAPMOX
-# made for them. Only for what CAPI didn't delete: before a build (a run that died left them)
-# and after down's wait. Only lab01's own names: no other job uses them (the dciab-lab group).
-# As the lab's janitor token (hack/lab/README.md), the identity for removing leftover CI VMs.
-sweep() {
-  : "${JANITOR_TOKEN_ID:?the janitor token (lab-write)}" "${JANITOR_TOKEN_SECRET:?the janitor token (lab-write)}"
-  local PVE_TOKEN_ID="$JANITOR_TOKEN_ID" PVE_TOKEN_SECRET="$JANITOR_TOKEN_SECRET"
-  export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
-  local ids id isos left Q="/nodes/$PVE_NODE/qemu"
-  ids="$(pve_vms_named "$NAME-" "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE"
-  for id in $ids; do
-    echo "sweep: destroying VM $id ($NAME-*) on $PVE_NODE"
-    # A stopped VM refuses stop: that's fine, the delete below is what has to work.
-    ( pve_wait "$(pve POST "$Q/$id/status/stop" | tr -d '"')" 120 ) >/dev/null 2>&1 || true
-    pve_wait "$(pve DELETE "$Q/$id?purge=1&destroy-unreferenced-disks=1" | tr -d '"')" 300
-    # CAPMOX may have deleted it already: the check below is what decides.
-    pve DELETE "/nodes/$PVE_NODE/storage/local/content/local:iso/user-data-$id.iso" >/dev/null 2>&1 || true
-  done
-  pve_wait_vms_gone "$NAME-" "$PVE_NODE" 60
-  [[ -n "$ids" ]] || return 0
-  # Once the VM is gone nothing ties its ISO to lab01 any more, so a failed delete is reported now.
-  isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")" || lab_die "can't list the ISOs on $PVE_NODE's local storage"
-  left="$(jq -r --arg ids "$ids" '($ids | split("\n") | map("local:iso/user-data-" + . + ".iso")) as $want
-    | .[] | .volid | select(. as $v | $want | index($v))' <<<"$isos")"
-  [[ -z "$left" ]] || lab_die "sweep: delete these by hand, their VMs are gone: $(tr '\n' ' ' <<<"$left")"
-}
+# sweep: destroys every VM named lab01-* that CAPI didn't delete (hack/lab/pve.sh pve_sweep):
+# before a build (a run that died left them) and after down's wait. Only lab01's own names: no
+# other job uses them (the dciab-lab group).
+sweep() { pve_sweep "$NAME-"; }
 
 # Deletes the Cluster (the chart keeps it on uninstall, so uninstalling alone leaves the VMs),
 # uninstalls, and deletes kind. Fails if lab01's VMs had to be swept, or if that can't be told

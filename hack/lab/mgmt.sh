@@ -245,6 +245,10 @@ down() {
   # Wait for MGMT's VMs to go; leftovers (below) decides. A subshell: pve_init's lab_die must
   # not skip the rest of the cleanup.
   ( pve_init && pve_wait_vms_gone mgmt- "$PVE_NODE" 900 ) || true
+  # A moved MGMT deletes itself: the controllers deleting its machines run on them, and stop
+  # when the last control plane nodes go, so its last VMs stay. Destroy what is left as the
+  # janitor (pve_sweep), as cluster.sh does for lab01; leftovers still checks afterwards.
+  ( pve_sweep mgmt- ) || echo "down: couldn't destroy every MGMT VM (above); leftovers decides" >&2
   sudo env KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name dciab-bootstrap || true
   # seed's registry and DNS run as systemd units (Restart=always): podman rm alone lets systemd
   # start them again, and the runner then never passes its cleanup (no root containers left), so

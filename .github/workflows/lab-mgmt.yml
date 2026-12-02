@@ -71,4 +71,7 @@ jobs:
       # down ends with the leftovers check: no MGMT VM and no orphaned bootstrap ISO.
       - name: Clean up
         if: always()
+        env:
+          JANITOR_TOKEN_ID: ${{ secrets.JANITOR_TOKEN_ID }}
+          JANITOR_TOKEN_SECRET: ${{ secrets.JANITOR_TOKEN_SECRET }}
         run: hack/lab/mgmt.sh down
