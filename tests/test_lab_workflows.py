@@ -610,6 +610,39 @@ def test_mgmt_approves_kubelet_certificates_before_waiting_for_nodes():
     assert order == sorted(order), step
 
 
+# Lab run 46783318155: dciab mgmt's Cilium install (--no-wait, before kubelet-csr-approver)
+# timed out on "cilium-operator not ready, Available: 1/2". helm's --wait wants both operator
+# replicas, and the second needs a second control plane node, which only joins after the
+# approver. Install waits for what can be ready on the nodes there are; --wait for the rest.
+def test_cilium_install_waits_only_for_what_one_node_can_run():
+    script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
+    body = script[script.index("    if (( install )); then"):]
+    install = body[:body.index("(( wait )) || exit 0")]
+    helm = next(l for l in install.splitlines() if "helm upgrade --install cilium" in l)
+    assert "--wait" not in helm
+    assert install.index(helm) < install.index("rollout status ds/cilium") < install.index("operator_ready one")
+    rest = body[body.index("(( wait )) || exit 0"):]
+    assert rest.index("wait node --all --for=condition=Ready") < rest.index("rollout status ds/cilium") \
+        < rest.index("operator_ready all")
+    # Not Available (true with no replica on a 1-node control plane) nor rollout status on the
+    # operator (it fails at once past the progress deadline): operator_ready polls the counts.
+    assert "condition=Available" not in script and "rollout status deploy/cilium-operator" not in script
+
+
+def test_cilium_operator_ready_counts_replicas():
+    script = (ROOT / "addons" / "cilium" / "install.sh").read_text()
+    start = script.index("\noperator_ready() {") + 1
+    func = script[start:script.index("\n}\n", start) + 3]
+    for counts, want, ok in [("1 0 1", "one", False), ("2 1 2", "one", True), ("2 1 2", "all", False),
+                             ("2 2 2", "all", True), ("2 2 1", "all", False), ("", "one", False)]:
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\nkubeconfig=k\nsleep() { :; }\n"
+                            f"kubectl() {{ case \"$*\" in *jsonpath*) echo '{counts}';; esac; }}\n"
+                            + func + f"operator_ready {want}\n"], capture_output=True, text=True)
+        assert (r.returncode == 0) is ok, (counts, want, r.stderr)
+        if not ok:
+            assert f"wanted {want}" in r.stderr
+
+
 def test_csr_approver_runs_before_the_cpi_initializes_a_node():
     values = yaml.safe_load((ROOT / "addons" / "kubelet-csr-approver" / "values.yaml").read_text())
     assert {"key": "node.cloudprovider.kubernetes.io/uninitialized", "operator": "Exists",

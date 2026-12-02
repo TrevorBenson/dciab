@@ -47,7 +47,8 @@ for key in ("name", "apiVIP"):
     if not cluster.get(key):
         sys.exit(f"install.sh: {sys.argv[2]} has no {key}")
 # The operator's replicas refuse to share a node, and while Cilium installs only control
-# plane nodes may exist: one replica per control plane node, at most two.
+# plane nodes may exist: one replica per control plane node, at most two. With --no-wait only
+# the first may exist yet: install waits for one replica, and --wait for both (below).
 cp = cluster.get("controlPlane", {}).get("replicas", 1)
 values = {
     "k8sServiceHost": cluster["apiVIP"],
@@ -87,6 +88,26 @@ fetch_chart() {
 }
 values=(--namespace kube-system --values "$HERE/values.yaml" --values "$overrides")
 
+# operator_ready one|all: waits up to 10 minutes for one, or every, cilium-operator replica to
+# be available and up to date. Polled, not kubectl wait: Available can be true with none (a
+# 1-node control plane allows 100% unavailable), and rollout status fails at once once the
+# Deployment passes its progress deadline, which a replica waiting for its node can.
+operator_ready() {
+  local want="$1" s spec avail updated
+  for _ in $(seq 1 60); do
+    s="$(kubectl --kubeconfig "$kubeconfig" -n kube-system get deploy cilium-operator \
+      -o jsonpath='{.spec.replicas} {.status.availableReplicas} {.status.updatedReplicas}' 2>/dev/null || true)"
+    read -r spec avail updated <<<"$s"
+    spec="${spec:-0}" avail="${avail:-0}" updated="${updated:-0}"
+    if [[ "$want" == one ]] && (( avail >= 1 )); then return 0; fi
+    if [[ "$want" == all ]] && (( spec >= 1 && avail >= spec && updated >= spec )); then return 0; fi
+    sleep 10
+  done
+  echo "install.sh: cilium-operator: $avail of $spec replicas available ($updated up to date) after 10 minutes, wanted $want" >&2
+  kubectl --kubeconfig "$kubeconfig" -n kube-system get pods -l io.cilium/app=operator -o wide >&2 || true
+  exit 1
+}
+
 case "$mode" in
   --print-values)
     echo "# cilium $version from $repo"
@@ -105,7 +126,14 @@ case "$mode" in
     if (( install )); then
       echo "== cilium $version on $(KUBECONFIG="$kubeconfig" kubectl config current-context)"
       tgz="$(fetch_chart)"
-      helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig" --wait --timeout 10m
+      # Not helm's --wait: it wants every replica, and the operator's replicas each need a
+      # node of their own, so on a control plane that is still growing (it grows only once
+      # kubelet-csr-approver runs, after this) the second can't start. Wait instead for what
+      # can be ready now: the agent on every node there is, and one operator replica. --wait
+      # waits for the rest, below.
+      helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig"
+      kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=10m
+      operator_ready one
     fi
     (( wait )) || exit 0
     # Nodes still joining aren't listed yet, so wait for the expected count, then Ready.
@@ -123,6 +151,9 @@ case "$mode" in
       exit 1
     fi
     kubectl --kubeconfig "$kubeconfig" wait node --all --for=condition=Ready --timeout=10m
+    # Every node is there now, so every agent and operator replica can be.
+    kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=10m
+    operator_ready all
     kubectl --kubeconfig "$kubeconfig" get nodes -o wide
     ;;
 esac
