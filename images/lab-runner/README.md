@@ -16,6 +16,7 @@ It uses the same base as the node image and the bootstrap appliance (`nodeImages
 - podman, buildah, skopeo; bootc-image-builder runs from its pinned image (`nodeImages.bootc.bootcImageBuilder`)
 - the archive's binaries, from `build/archive.py binaries`: kind, kubectl, helm, clusterctl, oras, age, cosign
 - python3 with PyYAML and jsonschema (for `dciab`), qemu-img, xorriso, git, jq
+- the NFS client, as on the bootstrap appliance (`dciab mgmt` mounts an NFS site backup target)
 - cloud-init and qemu-guest-agent, so a clone gets its address, SSH key and runner config at first boot
 - the GitHub Actions runner (`labRunner.actionsRunner`), read-only under `/usr/lib/dciab-lab-runner/`
 - `dciab-lab-runner.service`, which runs `/usr/libexec/dciab-lab-runner/loop`
