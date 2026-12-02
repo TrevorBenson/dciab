@@ -129,12 +129,13 @@ checks() {
   # retries the delete for the chart's nodeDeletionTimeoutSeconds (300s).
   local nodes
   start="$(date +%s)"
-  until nodes="$(sk mgmt get nodes --no-headers 2>/dev/null)" && [[ "$(grep -c . <<<"$nodes")" == 3 ]] \
+  # Each request is bounded too: the loop's deadline can't stop one that hangs.
+  until nodes="$(sk mgmt --request-timeout=20s get nodes --no-headers 2>/dev/null)" && [[ "$(grep -c . <<<"$nodes")" == 3 ]] \
      && ! grep -qv ' Ready ' <<<"$nodes"; do
-    (( $(date +%s) - start < 360 )) || { sk mgmt get nodes -o wide || true; lab_die "MGMT doesn't have exactly 3 Ready nodes after replacing $machine (above)"; }
+    (( $(date +%s) - start < 360 )) || { sk mgmt --request-timeout=20s get nodes -o wide || true; lab_die "MGMT doesn't have exactly 3 Ready nodes after replacing $machine (above)"; }
     sleep 10
   done
-  sk mgmt get nodes -o wide
+  sk mgmt --request-timeout=20s get nodes -o wide
 }
 
 # MGMT keeps no volumes (ADR 0008, decision 4a): the config sets no overrides.mgmt, so the

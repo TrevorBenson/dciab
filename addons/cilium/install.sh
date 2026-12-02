@@ -109,8 +109,9 @@ until_ok() {
 
 # cilium_state: what a wait that gave up was waiting for (the nodes, Cilium's pods), then fails.
 cilium_state() {
-  kubectl --kubeconfig "$kubeconfig" get nodes -o wide >&2 || true
-  kubectl --kubeconfig "$kubeconfig" -n kube-system get pods -l k8s-app=cilium -o wide >&2 || true
+  # Bounded: a stalled API must not keep the failure from being reported.
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=20s get nodes -o wide >&2 || true
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=20s -n kube-system get pods -l k8s-app=cilium -o wide >&2 || true
   exit 1
 }
 
@@ -158,7 +159,7 @@ case "$mode" in
       # can be ready now: the agent on every node there is, and one operator replica. --wait
       # waits for the rest, below.
       helm upgrade --install cilium "$tgz" "${values[@]}" --kubeconfig "$kubeconfig"
-      until_ok 600 kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=60s
+      until_ok 600 kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status ds/cilium --timeout=60s || cilium_state
       operator_ready one
     fi
     (( wait )) || exit 0
