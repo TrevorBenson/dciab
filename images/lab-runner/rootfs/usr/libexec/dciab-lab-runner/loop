@@ -6,6 +6,11 @@
 #   1. Cleans up after the last job, and stops the round if any required step fails (the
 #      next round retries; a runner never registers on a VM that isn't clean):
 #      - kills the runner user's processes
+#      - stops and removes the systemd units jobs install under /etc: every Quadlet file in
+#        /etc/containers/systemd and every dciab-* unit file in /etc/systemd/system (dciab
+#        seed's registry and DNS). The image ships its own units under /usr/lib, so these are
+#        all a job's. Stopped first: their containers have Restart=always, so removing only
+#        the containers lets systemd start them again and the check below never passes
 #      - removes root's containers, pods, volumes and networks (kind nodes, the seed
 #        registry, test pods), and checks none are left
 #      - reloads firewalld (drops runtime-only ports)
@@ -42,6 +47,8 @@ STATE=/var/lib/dciab-lab-runner
 RUN=/run/dciab-lab-runner
 RUNNER_USER=dciab-runner
 SRC=/usr/lib/dciab-lab-runner/actions-runner
+QUADLET_DIR=/etc/containers/systemd
+UNIT_DIR=/etc/systemd/system
 HOOK=/usr/libexec/dciab-lab-runner/job-started.sh
 API=https://api.github.com
 
@@ -72,10 +79,50 @@ baseline() {
   fi
 }
 
+# The systemd units a job installed under /etc, by file: every Quadlet file, and every
+# dciab-* unit file (not a directory: an operator's drop-in such as dciab-lab-runner.service.d
+# stays, and so do the image's own units, which live under /usr/lib).
+job_unit_files() {
+  if [[ -d "$QUADLET_DIR" ]]; then find "$QUADLET_DIR" -mindepth 1 -maxdepth 1 -type f; fi
+  find "$UNIT_DIR" -maxdepth 1 -type f -name 'dciab-*' ! -name 'dciab-lab-runner*' ! -name 'dciab-growroot*'
+}
+
+# The service a unit file makes: Quadlet's stem.container and stem.kube make stem.service,
+# stem.pod makes stem-pod.service, and so on; a unit file is its own. Nothing for a file
+# that isn't a unit (the YAML a .kube unit runs).
+unit_of() {
+  local base="${1##*/}"
+  case "$base" in
+    *.container|*.kube) echo "${base%.*}.service" ;;
+    *.pod|*.network|*.volume|*.image|*.build) echo "${base%.*}-${base##*.}.service" ;;
+    *.service|*.socket|*.timer|*.path|*.mount|*.target) echo "$base" ;;
+  esac
+}
+
+# Stops and removes the units a job installed, then the links that enabled them.
+remove_job_units() {
+  local files f
+  files="$(job_unit_files)" || return 1
+  [[ -n "$files" ]] || return 0
+  local u
+  while read -r f; do
+    u="$(unit_of "$f")"
+    log "removing $f (installed by a job)${u:+, after stopping $u}"
+    if [[ -n "$u" ]]; then
+      systemctl stop "$u" || [[ $? == 5 ]] || return 1   # 5: no such unit
+    fi
+    rm -f "$f" || return 1
+  done <<<"$files"
+  # The links enabling them (multi-user.target.wants/...) now point nowhere.
+  find "$UNIT_DIR" -xtype l -delete || return 1
+  systemctl daemon-reload || return 1
+}
+
 # Every step that leaves state behind when it fails returns non-zero.
 cleanup() {
   local ifname addr
   pkill -KILL -u "$RUNNER_USER" || [[ $? == 1 ]] || return 1   # 1: no processes
+  remove_job_units || return 1   # before the containers: their units would start them again
   podman rm --all --force --time 0 >/dev/null || return 1
   podman pod rm --all --force --time 0 >/dev/null || return 1
   podman volume prune --force >/dev/null || return 1

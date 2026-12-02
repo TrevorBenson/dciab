@@ -26,6 +26,7 @@ When the service starts (once per boot), the loop records the VM's IPv4 addresse
 
 1. **Clean.**
    - Kill the job user's processes.
+   - Stop and remove the systemd units jobs install under `/etc`: every Quadlet file in `/etc/containers/systemd` and every `dciab-*` unit file in `/etc/systemd/system` (`dciab seed`'s registry and DNS), then the links that enabled them. The image's own units live under `/usr/lib`, so these are all a job's. This comes before the containers, because those units restart their containers.
    - Remove all of root's containers, pods, volumes and networks, and check none are left.
    - Reload firewalld, which drops runtime-only ports.
    - Remove IPv4 addresses and dummy links added since boot. `dciab seed`, for example, adds its DNS service addresses to the host NIC.

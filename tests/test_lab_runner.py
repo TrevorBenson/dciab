@@ -199,6 +199,61 @@ def test_loop_starts_every_round_clean():
     assert "/var/cache/dciab" not in clean  # the download cache survives
 
 
+def _loop_functions(*names):
+    text = LOOP.read_text()
+    out = []
+    for n in names:
+        start = text.index(f"\n{n}() {{") + 1
+        out.append(text[start:text.index("\n}\n", start) + 3])
+    return "".join(out)
+
+
+# Lab run 46770526232 waited an hour for a runner: a job left dciab seed's units (the registry
+# has Restart=always), so systemd started the registry again after cleanup removed it, and the
+# "no containers left" check never passed. Cleanup now removes the units a job installed first.
+def test_cleanup_removes_the_units_jobs_install(tmp_path):
+    quadlet, units = tmp_path / "containers-systemd", tmp_path / "systemd-system"
+    (units / "multi-user.target.wants").mkdir(parents=True)
+    quadlet.mkdir()
+    for f in ("dciab-registry.container", "dciab-services.kube", "dciab-services.yaml", "x.pod"):
+        (quadlet / f).write_text("[Unit]\n")
+    (units / "dciab-services-addresses.service").write_text("[Unit]\n")
+    (units / "multi-user.target.wants" / "dciab-services-addresses.service").symlink_to(
+        units / "dciab-services-addresses.service")
+    # Not a job's: the operator's drop-in and units, and a mask (a link that resolves).
+    (units / "dciab-lab-runner.service.d").mkdir()
+    (units / "dciab-lab-runner.service.d" / "override.conf").write_text("[Service]\n")
+    (units / "chronyd.service").write_text("[Unit]\n")
+    (units / "masked.service").symlink_to("/dev/null")
+    log = tmp_path / "systemctl.log"
+    script = f"""set -euo pipefail
+QUADLET_DIR={quadlet} UNIT_DIR={units}
+log() {{ echo "LOG $*"; }}
+systemctl() {{ echo "$*" >>{log}; [[ "$1 ${{2:-}}" != "stop x-pod.service" ]] || return 5; }}
+""" + _loop_functions("job_unit_files", "unit_of", "remove_job_units") + "remove_job_units\nremove_job_units\n"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert not list(quadlet.iterdir())
+    assert sorted(p.name for p in units.iterdir()) == ["chronyd.service", "dciab-lab-runner.service.d",
+                                                       "masked.service", "multi-user.target.wants"]
+    assert not list((units / "multi-user.target.wants").iterdir())
+    calls = log.read_text().splitlines()
+    assert sorted(c for c in calls if c.startswith("stop ")) == [
+        "stop dciab-registry.service", "stop dciab-services-addresses.service", "stop dciab-services.service",
+        "stop x-pod.service"]   # nothing for the .kube unit's YAML
+    assert calls[-1] == "daemon-reload" and calls.count("daemon-reload") == 1   # the second round had nothing
+
+
+def test_cleanup_removes_job_units_before_containers():
+    clean = cleanup_body()
+    assert clean.index("remove_job_units || return 1") < clean.index("podman rm --all")
+    funcs = _loop_functions("remove_job_units")
+    assert "|| true" not in funcs and "2>/dev/null" not in funcs
+    for line in funcs.splitlines():
+        if line.strip().startswith(("systemctl ", "rm ", "find ")):
+            assert line.rstrip().split("#")[0].rstrip().endswith("|| return 1"), line
+
+
 def test_cleanup_failures_stop_the_round():
     clean = cleanup_body()
     assert "|| true" not in clean and "2>/dev/null" not in clean
@@ -287,10 +342,15 @@ def test_smoke_leaves_state_that_the_next_run_checks():
     wf = yaml.safe_load((ROOT / ".github/workflows/lab-runner-smoke.yml").read_text())
     steps = {s.get("name"): s for s in wf["jobs"]["smoke"]["steps"]}
     check, leave = steps["Nothing left from an earlier job"]["run"], steps["Leave state for the next run to check"]["run"]
-    for marker in ("/tmp/dciab-smoke-root", "/var/tmp/dciab-smoke-root", "dciab-smoke0", "192.0.2.1/32", "$HOME/.dciab-smoke"):
+    for marker in ("/tmp/dciab-smoke-root", "/var/tmp/dciab-smoke-root", "dciab-smoke0", "192.0.2.1/32", "$HOME/.dciab-smoke",
+                   "dciab-smoke-unit.container", "dciab-smoke-unit.service"):
         assert marker in leave and marker.replace(".", "\\.") in check or marker in check, marker
     assert steps["Always runs (refused jobs must never get here)"]["if"] == "always()"
     assert "$PAUSE_IMAGE" in leave
+    # The unit is only left where the installed loop can remove it (#356).
+    assert leave.index("grep -q '^remove_job_units()' /usr/libexec/dciab-lab-runner/loop") \
+        < leave.index("dciab-smoke-unit.container")
+    assert "\nremove_job_units() {" in LOOP.read_text()
 
 
 def test_runner_unit_is_not_ordered_after_cloud_final_from_multi_user():
