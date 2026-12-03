@@ -18,10 +18,11 @@ the state folder) is an error, never pending: nothing can say post will create t
 A host whose Proxmox VE API already answered when `dciab hypervisors` reached it is left as it
 is: its install record says installed but names no install ISO (`iso`), and post never sets it
 up. That is no pending: the token and tlsFingerprint are required, as for any Proxmox VE DCiaB
-didn't install. A host `dciab hypervisors` held (it found another OS there, or can't tell) has
-no install record, exactly like one it hasn't reached yet, so nothing tells the two apart: it
-stays pending, and the pending note says so. Such a host needs its token and tlsFingerprint
-given by hand, which ends the pending notes (docs/VALIDATE.md).
+didn't install. A host `dciab hypervisors` held on signs of an existing install (an OS
+answering, a boot entry that may load one) has no install record but a held marker
+(<state>/installs/<host>.held): no pending either, the token and tlsFingerprint are required. A
+host it held because it can't tell (no record, no boot options, no --first-install) has neither,
+exactly like one it hasn't reached yet: it stays pending, and the pending note says so.
 
 Standard library only.
 """
@@ -61,6 +62,7 @@ class ApiState(NamedTuple):
     record: Optional[dict]        # its install record
     fingerprint: Optional[str]    # the pin to trust the API by, or None while pending
     source: str                   # "config", "install record" or "" (none yet)
+    marker: Optional[dict] = None  # its held marker (dciab_state.read_held), when it has no record
 
     @property
     def unreadable(self) -> bool:
@@ -75,12 +77,22 @@ class ApiState(NamedTuple):
                 and not self.record.get("iso"))
 
     @property
+    def held(self) -> bool:
+        """No install record, but dciab hypervisors held the host on signs of an existing install
+        (its held marker): post never sets it up."""
+        return self.host is not None and self.record is None and self.marker is not None
+
+    @property
+    def held_why(self) -> str:
+        return str((self.marker or {}).get("why") or "signs of an existing install")
+
+    @property
     def pending(self) -> bool:
         """DCiaB will create the token and pin the certificate, and hasn't finished: the URL
         names a host post sets up, DCiaB installs it (its record names an install ISO) or
         hasn't reached it (no record: not installed yet, or held), and the record doesn't say
         post: done."""
-        return (self.host is not None and not self.unreadable and not self.foreign
+        return (self.host is not None and not self.unreadable and not self.foreign and not self.held
                 and (self.record or {}).get("post") != "done")
 
     @property
@@ -95,14 +107,15 @@ class ApiState(NamedTuple):
 
 def proxmox_api(spec: dict, state: Optional[os.PathLike]) -> ApiState:
     """Where the Proxmox VE API stands: its host, install record and the fingerprint to trust."""
-    from dciab_state import read_install
+    from dciab_state import read_held, read_install
     px = spec["platform"]["proxmox"]
     host = api_host(spec)
     record = read_install(state, host["name"]) if host and state is not None else None
+    marker = read_held(state, host["name"]) if host and state is not None and record is None else None
     if px.get("tlsFingerprint"):
-        return ApiState(host, record, px["tlsFingerprint"], "config")
+        return ApiState(host, record, px["tlsFingerprint"], "config", marker)
     pinned = (record or {}).get("api_fingerprint") if (record or {}).get("outcome") == "installed" else None
-    return ApiState(host, record, pinned or None, "install record" if pinned else "")
+    return ApiState(host, record, pinned or None, "install record" if pinned else "", marker)
 
 
 def secret_files(node, config_dir: Path, skip: tuple, path: tuple = ()) -> List[Tuple[tuple, Path]]:
@@ -173,8 +186,8 @@ def default_state(config: os.PathLike) -> Path:
 
 
 def held_hint(api: ApiState) -> str:
-    """For a pending note while there is no install record: a held host looks the same."""
+    """For a pending note while there is no install record (nor held marker)."""
     if not api.no_record:
         return ""
-    return (f". If dciab hypervisors held {api.name} (it found an OS already there) or you set it up some other way, "
-            "give the token and tlsFingerprint by hand: this stays pending until then")
+    return (f". If you set {api.name} up some other way, give the token and tlsFingerprint by hand: this stays "
+            "pending until then")

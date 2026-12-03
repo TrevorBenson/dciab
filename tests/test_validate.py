@@ -1129,16 +1129,60 @@ def test_a_real_unreadable_state_folder(site):
         state.chmod(0o700)
 
 
-def test_no_record_pending_note_says_a_held_host_needs_its_token(site):
+def test_no_record_pending_note_says_a_host_set_up_otherwise_needs_its_token(site):
     code, report = site.validate(load_example("proxmox-bare"))
     assert code == 0
     notes = [n for n in report["notes"] if "pending" in n]
-    assert notes and all("held pve01" in n and "by hand" in n for n in notes)
+    assert notes and all("set pve01 up some other way" in n and "by hand" in n for n in notes)
     # With a record (installed, post not done yet), the note doesn't need the hint.
     _record(site, outcome="installed", iso="http://x/pve01.iso")
     code, report = site.validate(load_example("proxmox-bare"))
     notes = [n for n in report["notes"] if "pending" in n]
-    assert code == 0 and notes and not any("held" in n for n in notes)
+    assert code == 0 and notes and not any("some other way" in n for n in notes)
+
+
+def _held(site, why="10.30.110.6:22 answered: an OS is running there"):
+    import json
+    d = site.dir / ".dciab" / "state" / "installs"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "pve01.held").write_text(json.dumps({"outcome": "held", "why": why, "at": "2026-12-02T00:00:00+00:00"}))
+
+
+def test_a_host_held_on_signs_of_an_install_needs_its_token_and_fingerprint(site):
+    # #289: dciab hypervisors' held marker: post never sets the host up, so nothing is pending.
+    _held(site)
+    code, report = site.validate(load_example("proxmox-bare"))
+    assert code == 1 and not any("pending" in n for n in report["notes"])
+    by_path = {e["path"]: e for e in errors(report)}
+    fp = by_path["spec.platform.proxmox.tlsFingerprint"]
+    assert "held pve01" in fp["found"] and ":22 answered" in fp["found"] and "pve01.held" in fp["found"]
+    assert "--reinstall pve01" in fp["fix"] and "docs/PROXMOX.md" in fp["fix"]
+    tok = by_path["spec.platform.proxmox.credentials.tokenSecret.file"]
+    assert "held pve01" in tok["fix"] and "docs/PROXMOX.md" in tok["fix"]
+    # Given both by hand: valid.
+    doc = load_example("proxmox-bare")
+    doc["spec"]["platform"]["proxmox"]["tlsFingerprint"] = ":".join(["AB"] * 32)
+    token = site.dir / "secrets" / "pve" / "token"
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text("s3cret\n")
+    token.chmod(0o600)
+    code, report = site.validate(doc)
+    assert code == 0 and errors(report) == [] and not any("pending" in n for n in report["notes"])
+
+
+def test_an_install_record_wins_over_a_held_marker(site):
+    _held(site)
+    _record(site, outcome="installed", iso="http://x/pve01.iso")
+    code, report = site.validate(load_example("proxmox-bare"))
+    assert code == 0 and any("pending: the CAPMOX token" in n for n in report["notes"])
+
+
+def test_live_checks_of_a_held_host_are_not_pending(site):
+    from dciab_validate import live
+    _held(site)
+    doc = load_example("proxmox-bare")
+    pin, why = live.proxmox_pending(doc["spec"], site.dir, site.dir / ".dciab" / "state")
+    assert why is None and pin is None             # not pending: --live reports the missing pin
 
 
 def test_a_held_host_given_its_token_and_fingerprint_is_not_pending(site):

@@ -17,11 +17,13 @@ readable on any laptop), and the site copy is replaced at each sync. So it goes 
 those files over the stick's file of the same path in the new site copy.
 
 Install records (read_install) are read here too, so `dciab validate` can tell a Proxmox VE
-host that `dciab hypervisors` hasn't installed yet from one it has.
+host that `dciab hypervisors` hasn't installed yet from one it has, and held markers
+(read_held) from one it held.
 
 Standard library only: dciab-bootstrap-setup imports it on the appliance at boot. The shell
 steps call `python3 -m dciab_state <config>`, so the default lives only here.
 """
+import contextlib
 import json
 import os
 import shutil
@@ -53,6 +55,19 @@ def site_local(site: PathLike) -> Path:
     return site.parent / f"{site.name}-local"
 
 
+@contextlib.contextmanager
+def site_lock(site: PathLike):
+    """Hold the sync'd site's lock, .<site>.lock beside the `site` link: sync_site holds it while
+    it makes and swaps the site copy, post while it writes the CAPMOX token there, so a token
+    write never lands in a copy a sync is replacing."""
+    import fcntl
+    parent, base = os.path.split(os.path.abspath(site).rstrip("/"))
+    os.makedirs(parent, exist_ok=True)
+    with open(os.path.join(parent, f".{base}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def synced_site(config: PathLike, site: PathLike = SITE) -> Optional[Path]:
     """`site` when `config` is the sync'd site's copy (the appliance), else None."""
     config_dir = Path(os.path.abspath(config)).parent
@@ -67,6 +82,29 @@ def read_install(state: PathLike, name: str) -> Optional[dict]:
     a record of unknown state ({"outcome": "unreadable"}), never "never installed"; so is a path
     that can't be looked at (no permission on the state folder)."""
     return read_record(Path(os.path.abspath(state)) / "installs" / f"{name}.json")
+
+
+HELD_SUFFIX = ".held"
+
+
+def read_held(state: PathLike, name: str) -> Optional[dict]:
+    """The held marker <state>/installs/<name>.held that `dciab hypervisors` writes for a host it
+    held on signs of an existing install (an OS answering, a boot entry that may load one), or
+    None. Not an install record: read_install never reads it, so the host stays one DCiaB
+    didn't install. Anything at the path counts as held; its JSON ({"outcome": "held", "why",
+    "at"}) only says why."""
+    path = Path(os.path.abspath(state)) / "installs" / f"{name}{HELD_SUFFIX}"
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {"outcome": "held", "why": "its held marker can't be read"}
+    try:
+        marker = json.loads(path.read_text())
+    except (ValueError, OSError):
+        marker = None
+    return marker if isinstance(marker, dict) and marker else {"outcome": "held", "why": "its held marker can't be read"}
 
 
 def read_record(path: PathLike) -> Optional[dict]:

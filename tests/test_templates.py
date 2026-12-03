@@ -113,6 +113,11 @@ class FakePVE:
                 if p.startswith("/nodes/pve01/tasks/"):
                     upid = unquote(p.split("/")[4])
                     return self._send(200, {"status": "stopped", "exitstatus": fake.tasks[upid]})
+                if p.startswith("/nodes/pve01/qemu/") and p.endswith("/status/current"):
+                    vm = fake.vms.get(int(p.split("/")[4]))
+                    if not vm or vm["node"] != "pve01":
+                        return self._send(500)
+                    return self._send(200, {"status": vm.get("status", "stopped"), "template": vm["template"]})
                 if p.startswith("/nodes/pve01/qemu/") and p.endswith("/config"):
                     vm = fake.vms.get(int(p.split("/")[4]))
                     if not vm or vm["node"] != "pve01":
@@ -696,3 +701,96 @@ def test_a_disk_named_cloudinit_publishes(fake_pve, cert, tmp_path):
     assert publish.publish(api_for(f, cert), "pve01", doc_for(), write_disk(tmp_path), SHA, "local:cloudinit.qcow2",
                            logs.append, sleep=lambda s: None) == "published"
     assert "cloudinit.qcow2" in f.vms[9010]["config"]["description"]
+
+
+# --- #282: a running VM of DCiaB's own that isn't a template yet ------------------------------
+
+@pytest.mark.parametrize("scsi0, then", [("local-lvm:vm-9010-disk-0", "run again to finish it"),
+                                         (None, "run again to make it again")])
+def test_a_running_vm_of_this_disk_is_named_not_converted(fake_pve, cert, tmp_path, scsi0, then):
+    conf = {"description": publish.description(SHA, "")}
+    if scsi0:
+        conf["scsi0"] = scsi0
+    # /cluster/resources lags and says stopped; the node's current status says running.
+    vms = {9010: {"node": "pve01", "name": f"dciab-node-{SHA[:12]}", "template": 0, "status": "running",
+                  "config": conf}}
+    for replace in (False, True):
+        f = fake_pve(vms=vms, stale_resources=True, local_content="iso,import")
+        with pytest.raises(publish.PublishError) as err:
+            run_publish(f, cert, tmp_path, replace=replace)
+        msg = str(err.value)
+        assert "a VM DCiaB made from this node disk, not yet a template, and it is running" in msg
+        assert f"Stop it, then {then}" in msg and "another DCiaB node disk" not in msg
+        assert f.writes == []
+
+
+def test_a_running_vm_of_another_dciab_disk_is_named_too(fake_pve, cert, tmp_path):
+    vms = {9010: {"node": "pve01", "name": "dciab-node-old", "template": 0, "status": "running",
+                  "config": {"scsi0": "x", "description": publish.description("0" * 64, "")}}}
+    f = fake_pve(vms=vms, stale_resources=True)
+    with pytest.raises(publish.PublishError, match="from another node disk, not yet a template, and it is running.*"
+                                                   "--replace"):
+        run_publish(f, cert, tmp_path, replace=True)
+    assert f.writes == []
+    # Stopped, it is a VM (not a template) of another disk: --replace replaces it.
+    vms[9010]["status"] = "stopped"
+    f = fake_pve(vms=vms)
+    with pytest.raises(publish.PublishError, match="a VM of another DCiaB node disk, not a template"):
+        run_publish(f, cert, tmp_path)
+    assert run_publish(f, cert, tmp_path, replace=True)[0] == "published"
+
+
+def test_running_comes_from_the_nodes_current_status(fake_pve, cert, tmp_path):
+    # The cluster listing lags (says stopped): --replace still never deletes a running VM.
+    running = {9010: {"node": "pve01", "name": "busy", "template": 0, "status": "running", "config": {"scsi0": "x"}}}
+    f = fake_pve(vms=running, stale_resources=True)
+    with pytest.raises(publish.PublishError, match="is running"):
+        run_publish(f, cert, tmp_path, replace=True)
+    assert [w for w in f.writes if w[0] == "DELETE"] == []
+    assert publish.existing(api_for(f, cert), "pve01", 9010)["status"] == "running"
+
+
+# --- #290: the CLI's timeout and payload errors -------------------------------------------------
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0", "-1"])
+def test_cli_timeout_must_be_finite_and_positive(tmp_path, monkeypatch, capsys, value):
+    cfg = site_with(tmp_path, monkeypatch, capsys, doc_for())
+    assert cli.main(["--root", str(ROOT), "--print", f"--timeout={value}", str(cfg)]) == 2
+    assert "--timeout must be a finite number more than 0" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text, msg", [("- a\n- b\n", "top level isn't a mapping"),
+                                       ("just a string\n", "top level isn't a mapping"),
+                                       ("disks: {platform: proxmox}\n", "disks isn't a list")])
+def test_node_disk_reports_a_bad_nodes_yaml_shape(tmp_path, text, msg):
+    payload = make_payload(tmp_path)
+    (payload / "nodes" / "nodes.yaml").write_text(text)
+    with pytest.raises(publish.PublishError, match=msg):
+        publish.node_disk(payload)
+
+
+def test_cli_reports_an_unreadable_nodes_yaml_or_disk_with_its_path(tmp_path, monkeypatch, capsys):
+    cfg = site_with(tmp_path, monkeypatch, capsys, doc_for())
+    installed(tmp_path / ".dciab" / "state")
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    payload = make_payload(tmp_path)
+    listing = payload / "nodes" / "nodes.yaml"
+    real_read = Path.read_text
+
+    def deny(self, *a, **kw):
+        if self == listing:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read(self, *a, **kw)
+    monkeypatch.setattr(Path, "read_text", deny)
+    assert cli.main(["--root", str(ROOT), "--payload", str(payload), str(cfg)]) == 2
+    err = capsys.readouterr().err
+    assert f"cannot read {listing}: Permission denied" in err and "Traceback" not in err
+    monkeypatch.setattr(Path, "read_text", real_read)
+
+    def no_disk(path):
+        raise PermissionError(13, "Permission denied", str(path))
+    monkeypatch.setattr(publish, "sha256_file", no_disk)
+    monkeypatch.setattr(cli, "_api", lambda *a: pytest.fail("the API was reached"))
+    assert cli.main(["--root", str(ROOT), "--payload", str(payload), str(cfg)]) == 2
+    disk = (payload / "nodes" / "proxmox" / "disk.qcow2").resolve()
+    assert f"cannot read {disk}: Permission denied" in capsys.readouterr().err

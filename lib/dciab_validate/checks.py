@@ -200,6 +200,13 @@ class Checker:
                        "record names no install ISO), so dciab hypervisors pins no certificate for it",
                        "set it to the Proxmox API certificate's fingerprint (SHA-256), and create the CAPMOX token "
                        "as docs/PROXMOX.md says")
+        elif api.held:
+            self.error(pending.FINGERPRINT_PATH,
+                       f"not set, and dciab hypervisors held {api.name} ({api.held_why}; {self.state}/installs/"
+                       f"{api.name}.held), so it installs nothing there and pins no certificate for it",
+                       "set it to the Proxmox API certificate's fingerprint (SHA-256), and create the CAPMOX token "
+                       f"as docs/PROXMOX.md says; or, if {api.name} may be wiped, run dciab hypervisors --reinstall "
+                       f"{api.name}")
         elif api.fingerprint:
             self.notes.append(f"proxmox: tlsFingerprint isn't set, so the Proxmox API on {api.name} is trusted by the "
                               f"certificate dciab hypervisors pinned in its install record ({api.fingerprint})")
@@ -260,6 +267,11 @@ class Checker:
             elif path == pending.TOKEN_PATH and self.api_state().foreign:
                 fix = (f"{self.api_state().name}'s Proxmox VE ran before DCiaB, so dciab hypervisors creates no token "
                        "there: create it as docs/PROXMOX.md says and write its secret into this file")
+            elif path == pending.TOKEN_PATH and self.api_state().held:
+                name = self.api_state().name
+                fix = (f"dciab hypervisors held {name} ({self.api_state().held_why}), so it creates no token there: "
+                       "create it as docs/PROXMOX.md says and write its secret into this file; or, if "
+                       f"{name} may be wiped, run dciab hypervisors --reinstall {name}")
             elif path == pending.TOKEN_PATH and self.api_state().host is not None:
                 name = self.api_state().name
                 fix = (f"dciab hypervisors' post-install wrote it when it created the token on {name}; open its "

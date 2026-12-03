@@ -213,3 +213,25 @@ def test_no_local_secrets_changes_nothing(tmp_path):
     (usb / "dciab.yaml").write_text("spec: {}\n")
     assert setup.sync_site(str(usb), str(site)) is True
     assert not (site / "secrets").exists() and not (tmp_path / "site-local").exists()
+
+
+def test_a_local_secret_the_config_no_longer_names_is_warned_about(tmp_path, capsys):
+    # #284: warn at sync (don't fail, don't delete) when an appliance-local secret has no source.
+    usb, site = tmp_path / "usb", tmp_path / "site"
+    usb.mkdir()
+    (usb / "dciab.yaml").write_text(yaml.safe_dump({"spec": {"platform": {"proxmox": {"credentials": {
+        "tokenSecret": {"file": "./secrets/pve/token"}}}}, "x": [{"password": {"file": f"{site}/secrets/bmc/a"}}]}}))
+    local = tmp_path / "site-local" / "secrets"
+    for rel in ("pve/token", "bmc/a", "old/token"):
+        (local / rel).parent.mkdir(parents=True, exist_ok=True)
+        (local / rel).write_text("s\n")
+    assert setup.sync_site(str(usb), str(site)) is True
+    err = capsys.readouterr().err
+    warned = [line for line in err.splitlines() if "warning:" in line]
+    assert len(warned) == 1 and "secrets/old/token has no source in dciab.yaml" in warned[0]
+    assert str(local / "old" / "token") in warned[0]
+    assert (local / "old" / "token").exists() and (site / "secrets" / "old" / "token").exists()
+    # A config that can't be read: nothing to compare with, no warning, the sync goes on.
+    (usb / "dciab.yaml").write_text("spec: [unclosed\n")
+    assert setup.sync_site(str(usb), str(site)) is True
+    assert "warning:" not in capsys.readouterr().err

@@ -22,7 +22,9 @@ Steps, per host, in order; each is safe to re-run:
            may load an installed OS (Proxmox VE, "UEFI OS", any entry on a disk partition). A
            host with no record whose BMC lists no boot options at all is reset only when
            --first-install NAME names it: without a record, DCiaB can't tell it from a server
-           whose state folder was lost. A held host is skipped and the run exits 1. A
+           whose state folder was lost. A held host is skipped and the run exits 1; one held on
+           signs of an install (22 or 8006 answering, a boot entry that may load an OS) gets a held
+           marker, <state>/installs/<host>.held, which validate reads. A
            recorded install still in progress, powered on with its ISO attached, isn't reset
            again: the run goes on to wait for it. If the reset fails, the ISO is ejected and
            the boot override cleared
@@ -215,7 +217,39 @@ def write_install(installs: Path, name: str, **fields) -> dict:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+    clear_held(installs, name)          # a record says more than a held marker
     return record
+
+
+def held_marker(installs: Path, name: str) -> Path:
+    from dciab_state import HELD_SUFFIX
+    return Path(installs) / f"{name}{HELD_SUFFIX}"
+
+
+def write_held(installs: Path, name: str, why: str) -> None:
+    """Mark a host held on signs of an existing install (dciab_state.read_held): validate then
+    requires its Proxmox token and tlsFingerprint instead of calling them pending. Mode 600,
+    written atomically. Not an install record: the host stays one DCiaB didn't install."""
+    installs.mkdir(parents=True, exist_ok=True)
+    os.chmod(installs, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=installs, prefix=f".{name}.", suffix=".tmp")   # mode 600
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"outcome": "held", "why": why, "at": _now()}, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, held_marker(installs, name))
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def clear_held(installs: Path, name: str) -> None:
+    """Remove the host's held marker, if any. Never fails: a record wins over a stale marker."""
+    try:
+        os.unlink(held_marker(installs, name))
+    except OSError:
+        pass
 
 
 def _now() -> str:
@@ -271,10 +305,17 @@ def media(hosts: List[dict], doc: dict, installs: Path, reinstall: List[str], bm
     held: List[str] = []
     live: List[str] = []
 
-    def hold(name: str, why: str) -> None:
+    def hold(name: str, why: str, signs: Optional[str] = None) -> None:
         log(f"  {name}: {why}; not reinstalling. Check the server through its BMC, "
             f"or pass --reinstall {name} to wipe and reinstall it")
         held.append(name)
+        if signs:
+            # Signs of an existing install, and no record: mark it, so validate requires the
+            # host's Proxmox token and tlsFingerprint instead of waiting for post.
+            try:
+                write_held(installs, name, signs)
+            except OSError as exc:
+                err(f"dciab hypervisors: {name}: couldn't write its held marker: {exc}")
 
     for h in hosts:
         name, url, addr = h["name"], host_iso_url(doc, h["name"]), h["address"]
@@ -301,13 +342,15 @@ def media(hosts: List[dict], doc: dict, installs: Path, reinstall: List[str], bm
                                f"but the Proxmox VE API doesn't answer on {addr}:8006")
                     continue
                 if probe(addr, 22):
-                    hold(name, f"no install recorded, but {addr}:22 answers: an OS is running there")
+                    hold(name, f"no install recorded, but {addr}:22 answers: an OS is running there",
+                         signs=f"{addr}:22 answered: an OS is running there")
                     continue
                 if open_probe(addr, 8006):
                     # Not the Proxmox VE API's answer (a timeout, a 403 from pveproxy's ALLOW_FROM,
                     # a 5xx, another service), but something listens there: an OS is running.
                     hold(name, f"no install recorded, and {addr}:8006 is open though it doesn't answer as "
-                               "the Proxmox VE API: an OS is running there")
+                               "the Proxmox VE API: an OS is running there",
+                         signs=f"{addr}:8006 was open: an OS is running there")
                     continue
                 bmc = bmc_for(h)
                 try:
@@ -318,11 +361,14 @@ def media(hosts: List[dict], doc: dict, installs: Path, reinstall: List[str], bm
                     continue
                 if entries:
                     hold(name, f"no install recorded, but the firmware has a boot entry that may load an "
-                               f"installed OS ({', '.join(entries)})")
+                               f"installed OS ({', '.join(entries)})",
+                         signs=f"a boot entry that may load an installed OS: {', '.join(entries)}")
                     continue
                 if entries is None:
                     # No record, no ports, and no boot options to look at: a lost state folder looks
                     # exactly like a new server here, so only the operator can say which it is.
+                    # No signs of an install any more either: an older held marker goes.
+                    clear_held(installs, name)
                     if name not in first_install:
                         log(f"  {name}: no install recorded and the BMC lists no boot options, so DCiaB can't "
                             f"tell a new server from one whose install record was lost. If {name} is new or "
@@ -347,7 +393,7 @@ def media(hosts: List[dict], doc: dict, installs: Path, reinstall: List[str], bm
             prep = prepare.run(bmc, doc["spec"]["hypervisors"]["bootMode"], h.get("rootDeviceHints") or {},
                                hold_legacy=name not in reinstall)
             if prep.hold:
-                hold(name, f"no install recorded, but {prep.hold}")
+                hold(name, f"no install recorded, but {prep.hold}")      # may: no sign, no marker
                 continue
             for line in prep.done:
                 log(f"  {name}: {line}")
