@@ -184,7 +184,13 @@ def check_template_disk(px: dict, get, r: Results, base: Path, disk_sha: str) ->
     the disk's sha256 into the template's description (dciab_templates.publish.description)."""
     from dciab_templates.publish import has_marker, template_name
     tnode, vmid = px["templateNode"], px["templateID"]
-    status, conf = get(f"/nodes/{quote(tnode)}/qemu/{vmid}/config")
+    try:
+        status, conf = get(f"/nodes/{quote(tnode)}/qemu/{vmid}/config")
+    except ProbeError as exc:
+        # Kept local: the storage, bridge and token checks after this one still run.
+        r.note(f"couldn't read template {vmid}'s config ({clean(str(exc))}), so which node disk it holds "
+               "wasn't checked")
+        return
     if status != 200 or not isinstance(conf, dict):
         r.note(f"couldn't read template {vmid}'s config (HTTP {status}), so which node disk it holds wasn't checked")
         return

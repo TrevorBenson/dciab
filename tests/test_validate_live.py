@@ -325,6 +325,20 @@ def test_proxmox_template_config_unreadable_is_a_note(cert, servers, monkeypatch
     assert r.findings == [] and any("couldn't read template 9010's config (HTTP 403)" in n for n in r.notes)
 
 
+def test_template_disk_config_timeout_is_a_note_and_stays_local():
+    """A failed config read (timeout, refused) is a note from the disk check alone: it must not
+    reach check_proxmox's handler, which would skip the storage, bridge and token checks."""
+    from dciab_validate.probes import ProbeError
+
+    def get(path):
+        raise ProbeError("timed out")
+    r = live.Results()
+    live.check_template_disk({"templateNode": "pve01", "templateID": 9010}, get, r,
+                             ("spec", "platform", "proxmox"), SHA_NOW)
+    assert r.findings == []
+    assert any("couldn't read template 9010's config (timed out)" in n for n in r.notes)
+
+
 def test_proxmox_no_disk_pinned_skips_the_disk_check(cert, servers, monkeypatch, tmp_path):
     monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
     srv = servers(cert, pve_routes(), PVE_AUTH)
