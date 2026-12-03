@@ -95,11 +95,16 @@ def login_for(doc: dict, state: Path) -> Login:
     return Login("root", host["address"], pin, "root@pam")
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(prog=PROG)
-    ap.add_argument("--root", required=True)
-    ap.add_argument("--state", help="the state folder (default: as for the other steps)")
-    ap.add_argument("--payload", help="the archive's payload (default: DCIAB_PAYLOAD, else <archive>/payload)")
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
+    ap = argparse.ArgumentParser(
+        prog=PROG, description="Publish the Proxmox VE node template from the archive's node disk.",
+        usage=f"{PROG} <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--replace] "
+              "[--timeout SECONDS] [--print]")
+    ap.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
+    ap.add_argument("--state", metavar="DIR", help="the state folder (default: as for the other steps)")
+    ap.add_argument("--payload", metavar="DIR",
+                    help="the archive's payload (default: DCIAB_PAYLOAD, else <archive>/payload)")
     ap.add_argument("--age-identity", metavar="FILE",
                     help="an age identity for one of spec.bootstrap.recipients: opens templateNode's generated "
                          "root password (hosts dciab hypervisors installed, without templateImport)")
@@ -108,8 +113,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--timeout", type=float, default=3600.0, metavar="SECONDS",
                     help="for the upload and each Proxmox VE task (default 3600)")
     ap.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
-    ap.add_argument("config")
-    args = ap.parse_args(argv)
+    ap.add_argument("config", help="path to the site config")
+    return ap
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parser().parse_args(argv)
     try:
         import jsonschema  # noqa: F401
         import yaml  # noqa: F401

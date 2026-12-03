@@ -622,20 +622,25 @@ def remove(state: Path, purge: bool, force: bool) -> int:
     return 0
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(prog="dciab seed", description=__doc__.splitlines()[0])
-    p.add_argument("config")
-    p.add_argument("--root", required=True, help="the unpacked archive (set by the dciab entrypoint)")
-    p.add_argument("--payload", help="the archive's payload folder (default: <root>/payload)")
-    p.add_argument("--state", help="state folder (default: .dciab/state next to the config; "
-                                   "/var/lib/dciab/work/state on the bootstrap appliance)")
-    p.add_argument("--age-identity", type=Path,
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
+    p = argparse.ArgumentParser(
+        prog="dciab seed", description="Seed registry and bootstrap (kind) cluster from the archive's payload.",
+        usage="dciab seed <config> [--payload DIR] [--state DIR] [--age-identity FILE] [--force-new-ca] "
+              "[--until STEP]\n"
+              "       dciab seed <config> --remove [--state DIR] [--force] [--purge-state]")
+    p.add_argument("config", help="path to the site config")
+    p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
+    p.add_argument("--payload", metavar="DIR", help="the archive's payload folder (default: <archive>/payload)")
+    p.add_argument("--state", metavar="DIR", help="state folder (default: .dciab/state next to the config; "
+                                                  "/var/lib/dciab/work/state on the bootstrap appliance)")
+    p.add_argument("--age-identity", type=Path, metavar="FILE",
                    help="an age identity of spec.bootstrap.recipients; needed only to reissue the "
                         "registry certificate after the CA was generated")
     p.add_argument("--force-new-ca", action="store_true",
                    help="generate a new root CA even though the state shows a previous one was issued; "
                         "whatever trusts the old CA must be re-trusted")
-    p.add_argument("--until", choices=STEPS, help="stop after this step")
+    p.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step")
     p.add_argument("--remove", action="store_true",
                    help="undo what seed did to this host (the kind cluster, the registry container, the "
                         "DNS-only services' pod, service IPs and firewalld ports), as recorded in the state")
@@ -643,6 +648,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                    help="with --remove: also delete the state folder, including the CA")
     p.add_argument("--force", action="store_true",
                    help="with --remove: delete the bootstrap cluster even if it still holds Cluster API Clusters")
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = parser()
     args = p.parse_args(argv)
     if (args.purge_state or args.force) and not args.remove:
         p.error("--purge-state and --force go with --remove")

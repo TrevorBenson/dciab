@@ -1035,23 +1035,31 @@ def next_commands(dest: Path, config: Path, work: Path) -> List[str]:
     ]
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(prog="dciab media",
-                                description="Copy the archive to the work disk and put the heavy state there.")
-    p.add_argument("config")
-    p.add_argument("--root", required=True, help="the unpacked archive (set by the dciab entrypoint)")
-    p.add_argument("--source", help="the archive to copy (default: the one this dciab runs from)")
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
+    p = argparse.ArgumentParser(
+        prog="dciab media", description="Copy the archive to the work disk and put the heavy state there.",
+        usage="dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] "
+              "[--isos-from DIR] [--until STEP] [--print]")
+    p.add_argument("config", help="path to the site config")
+    p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
+    p.add_argument("--source", metavar="DIR", help="the archive to copy (default: the one this dciab runs from)")
     key = p.add_mutually_exclusive_group(required=True)
-    key.add_argument("--key", type=Path, help="the cosign public key the archive was signed with")
+    key.add_argument("--key", type=Path, metavar="PUB", help="the cosign public key the archive was signed with")
     key.add_argument("--checksums-only", action="store_true",
                      help="skip the signature: only compare the copy with MANIFEST (unsigned builds)")
-    p.add_argument("--cosign", help="the cosign binary (default: cosign on PATH, else the copy's payload/bin/cosign)")
-    p.add_argument("--isos-from", type=Path,
+    p.add_argument("--cosign", metavar="BIN",
+                   help="the cosign binary (default: cosign on PATH, else the copy's payload/bin/cosign)")
+    p.add_argument("--isos-from", type=Path, metavar="DIR",
                    help=f"where the pinned installer ISOs are when the archive doesn't carry them "
                         f"(default: the stick's {USB_MOUNT / 'isos'})")
-    p.add_argument("--until", choices=STEPS, help="stop after this step")
+    p.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step")
     p.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parser().parse_args(argv)
 
     if not args.print_only and os.geteuid() != 0:
         print("dciab media: run as root (it writes the work disk and /etc/containers); --print needs no root",

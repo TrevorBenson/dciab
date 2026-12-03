@@ -16,10 +16,13 @@ LIVE_NOTE = ("live checks (hypervisor credentials and templates, BMC Redfish, NT
              "unused-address probes) were not run; this run checked the file only (add --live on the site network)")
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="dciab validate", description="Validate a DCiaB site config.")
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
+    parser = argparse.ArgumentParser(
+        prog="dciab validate", description="Check a site config; changes nothing.",
+        usage="dciab validate <config> [--output text|json] [--state DIR] [--live [--timeout SECONDS]]")
     parser.add_argument("config", help="path to the site config, for example ./dciab.yaml")
-    parser.add_argument("--root", required=True, help="the unpacked archive (set by the dciab entrypoint)")
+    parser.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     parser.add_argument("--output", choices=["text", "json"], default="text", help="report format")
     parser.add_argument("--live", action="store_true",
                         help="also check the site's services over the network (hypervisor API, BMCs, NTP, DNS, "
@@ -29,9 +32,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--state", metavar="DIR",
                         help="the state folder the steps use, whose install records say whether a bare site's "
                              "Proxmox VE is set up yet (default: as for the steps)")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser_ = parser()
+    args = parser_.parse_args(argv)
     if args.timeout <= 0:
-        parser.error("--timeout must be more than 0")
+        parser_.error("--timeout must be more than 0")
 
     try:
         import jsonschema  # noqa: F401

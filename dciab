@@ -18,13 +18,15 @@ Commands:
                                            hypervisor API, BMCs, NTP and DNS servers, and probes addresses.
                                            --state: whose install records say what dciab hypervisors set up
   cluster-values <config> <cluster> [--state DIR] [--trust-bundle FILE] [-o FILE]
-                                           Print a cluster's capi-cluster values (--list: cluster names)
-  media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] [--isos-from DIR] [--until STEP] [--print]
+  cluster-values <config> --list [--state DIR]
+                                           Print a cluster's capi-cluster values, or list the clusters
+  media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] [--isos-from DIR] [--until STEP]
+        [--print]
                                            Copy the archive to spec.bootstrap.workDisk and put container
                                            storage there (as root); prints the next steps with --state
                                            and --isos on the work disk
   services <config> [--state DIR] [--isos DIR] [--payload DIR] [--until STEP] [--print]
-  services <config> --down [--state DIR] [--forget '<line>']
+  services <config> --down [--state DIR] [--forget LINE]
                                            Day 0 DNS, NTP and HTTP on the bootstrap host (as root)
   hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME ...] [--reinstall NAME ...]
               [--first-install NAME ...] [--age-identity FILE] [--timeout SECONDS] [--attach-timeout SECONDS]
@@ -39,13 +41,14 @@ Commands:
   mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle FILE] [--payload DIR] [--until STEP]
                                            Build MGMT from the bootstrap cluster and move CAPI to it
   infra | platform | finalize              Bootstrap steps (not implemented yet)
-  verify-archive (--key PUB | --checksums-only) [--cosign BIN] [ARCHIVE]
+  verify-archive (--key PUB | --checksums-only) [--cosign BIN] [<archive>]
                                            Check the archive (this one by default) against its signed MANIFEST
   status <config> [--state DIR] [--output text|json]
                                            Where the bootstrap stands (read-only)
   verify                                   Site checks (not implemented yet)
   help                                     Show this help
 
+Each command's --help shows its options: dciab <command> --help.
 Every site-specific value comes from the config. Nothing has a default.
 EOF
 }

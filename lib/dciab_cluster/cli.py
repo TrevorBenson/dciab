@@ -12,20 +12,27 @@ from pathlib import Path as FsPath
 from typing import List, Optional
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
     parser = argparse.ArgumentParser(
         prog="dciab cluster-values",
-        description="Print the capi-cluster values for one cluster of a validated site config.")
+        description="Print the capi-cluster values for one cluster of a validated site config.",
+        usage="dciab cluster-values <config> <cluster> [--state DIR] [--trust-bundle FILE] [-o FILE]\n"
+              "       dciab cluster-values <config> --list [--state DIR]")
     parser.add_argument("config", help="path to the site config, for example ./dciab.yaml")
-    parser.add_argument("cluster", nargs="?", help="mgmt, infra, or a workload cluster name")
-    parser.add_argument("--root", required=True, help="the unpacked archive (set by the dciab entrypoint)")
+    parser.add_argument("cluster", nargs="?", help="the cluster: mgmt, infra, or a workload cluster's name")
+    parser.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     parser.add_argument("--trust-bundle", metavar="FILE",
                         help="the platform CA (PEM). Default: pki.chain when pki.mode is import-intermediate")
     parser.add_argument("--list", action="store_true", help="list the config's clusters and exit")
     parser.add_argument("--state", metavar="DIR",
                         help="the steps' state folder, whose install records validate reads (default: the steps' default)")
     parser.add_argument("-o", "--output", metavar="FILE", help="write the values here (mode 600) instead of stdout")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parser().parse_args(argv)
 
     try:
         import jsonschema  # noqa: F401

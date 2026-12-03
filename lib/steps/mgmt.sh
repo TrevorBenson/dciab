@@ -5,11 +5,20 @@
 #   dciab mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle FILE]
 #                       [--payload DIR] [--until STEP]
 #
-# After dciab seed with the same --state, --bootstrap-kubeconfig and --trust-bundle default
-# to the files seed wrote (<state>/bootstrap.kubeconfig, <state>/pki/trust-bundle.pem).
-# --payload DIR (the archive's payload; default <archive>/payload when it exists) makes
-# every chart and manifest come from it instead of the internet, and puts its bin/ first in
-# PATH (clusterctl, kubectl, helm), as dciab seed does.
+# Options:
+#   --bootstrap-kubeconfig FILE
+#                   the bootstrap cluster's kubeconfig (default: <state>/bootstrap.kubeconfig,
+#                   which dciab seed writes)
+#   --state DIR     the state folder; give the one dciab seed used (default: .dciab/state next to
+#                   the config; /var/lib/dciab/work/state on the bootstrap appliance)
+#   --trust-bundle FILE
+#                   the platform CA (default: <state>/pki/trust-bundle.pem when dciab seed
+#                   generated it)
+#   --payload DIR   the archive's payload: every chart and manifest comes from it instead of the
+#                   internet, and its bin/ goes first in PATH (clusterctl, kubectl, helm), as dciab
+#                   seed does (default: <archive>/payload when it exists)
+#   --until STEP    stop after this step
+#   -h, --help      show this help
 #
 # Steps, in order. Each is safe to re-run, and a finished run changes nothing:
 #   preflight   tools present; the bootstrap cluster has Cluster API, the providers and the
@@ -83,7 +92,9 @@ NS=cluster-mgmt
 CLASS_NS=dciab-clusterclasses
 
 die() { echo "dciab mgmt: $*" >&2; exit 1; }
-usage() { sed -n '5,6p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 2; }
+# The usage lines (header, from "#   dciab mgmt") and, for --help, the Options block after them.
+header() { awk -v blocks="$1" '/^#   dciab /{on=1} on && /^#$/ && ++n > blocks {exit} on {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"; }
+usage() { header 0 >&2; exit 2; }
 
 config="" bootstrap="" state="" trust="" until="" payload=""
 while (( $# )); do
@@ -93,6 +104,7 @@ while (( $# )); do
     --trust-bundle) trust="${2:?}"; shift 2 ;;
     --payload) payload="${2:?}"; shift 2 ;;
     --until) until="${2:?}"; shift 2 ;;
+    -h|--help) header 1; exit 0 ;;
     -*) echo "dciab mgmt: unknown option '$1'" >&2; usage ;;
     *) [[ -z "$config" ]] || usage; config="$1"; shift ;;
   esac
