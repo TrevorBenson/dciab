@@ -3157,3 +3157,18 @@ def test_hypervisors_gets_past_the_config_check_with_a_held_host(tmp_path, monke
         assert code == 0, err
         assert "is not valid" not in err and "note: proxmox: deferred: " in err and "--reinstall pve01" in err
         assert "dciab hypervisors plan" in out
+
+
+def test_config_path_keeps_a_linked_folder_and_resolves_a_linked_file(tmp_path):
+    """#384: the appliance's site link (a linked folder) is kept, so a sync can't strand the run
+    in a replaced copy; a config file that is itself a symlink is resolved, so the run reads the
+    same secrets and state folder as validate, seed, templates and status."""
+    real = tmp_path / ".site-abc"
+    real.mkdir()
+    (real / "dciab.yaml").write_text("x: 1\n")
+    (tmp_path / "site").symlink_to(real)
+    assert cli.config_path(str(tmp_path / "site" / "dciab.yaml")) == tmp_path / "site" / "dciab.yaml"
+    other = tmp_path / "lnk"
+    other.mkdir()
+    (other / "dciab.yaml").symlink_to(real / "dciab.yaml")
+    assert cli.config_path(str(other / "dciab.yaml")) == real / "dciab.yaml"

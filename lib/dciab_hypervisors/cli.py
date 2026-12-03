@@ -581,6 +581,15 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+def config_path(arg: str) -> Path:
+    """The config's path for a run. Its folder is kept as given, made absolute but not resolved:
+    on the appliance that keeps the site link, never the copy it names today (.site-*), which a
+    sync during the install wait replaces. A config that is itself a symlink is resolved, so its
+    secrets and state folder are the target's, as validate, seed, templates and status read them."""
+    path = Path(os.path.abspath(arg))
+    return Path(os.path.realpath(path)) if path.is_symlink() else path
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -598,9 +607,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from . import answer, iso
 
     root = Path(args.root).resolve()
-    # The path as given, made absolute but not resolved: on the appliance the site link, never
-    # the copy it names today (.site-*), which a sync during the install wait replaces.
-    config = Path(os.path.abspath(args.config))
+    config = config_path(args.config)
     # A held host (or a Proxmox VE that ran before DCiaB) is no reason to refuse: --reinstall
     # is what validate suggests for it, and the other hosts don't need its token.
     doc = _load(config, root, Path(args.state) if args.state else None, held_is_pending=True, notes=True)
