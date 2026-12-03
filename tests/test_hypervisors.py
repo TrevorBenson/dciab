@@ -3010,14 +3010,17 @@ PVE_REF = "ghcr.io/x/pve-assistant:1@sha256:" + "b" * 64
 
 
 class FakePodman:
-    """podman image exists answers from have; pulls print an image ID."""
+    """podman image exists answers from have; pulls print an image ID. A tag makes the pinned
+    reference answer when loaded (the payload's copy has the pinned digest)."""
 
-    def __init__(self, have=()):
-        self.have, self.calls = set(have), []
+    def __init__(self, have=(), loaded=PVE_REF):
+        self.have, self.calls, self.loaded = set(have), [], loaded
 
     def __call__(self, cmd):
         cmd = [str(c) for c in cmd]
         self.calls.append(cmd)
+        if cmd[:2] == ["podman", "tag"] and self.loaded:
+            self.have.add(self.loaded)
         if cmd[:3] == ["podman", "image", "exists"] and cmd[3] not in self.have:
             raise subprocess.CalledProcessError(1, cmd)
         out = "sha256:pulled\n" if cmd[:2] == ["podman", "pull"] else ""
@@ -3046,7 +3049,41 @@ def test_assistant_image_falls_back_to_the_payload(tmp_path, monkeypatch):
     podman = FakePodman()
     assert cli.assistant_image(ROOT, {"images": {"pveAssistant": PVE_REF}}, run=podman) == "sha256:pulled"
     assert podman.calls == [["podman", "image", "exists", PVE_REF],
-                            ["podman", "pull", "-q", f"oci:{payload / 'images'}:pve-1"]]
+                            ["podman", "pull", "-q", f"oci:{payload / 'images'}:pve-1"],
+                            ["podman", "tag", "sha256:pulled", "ghcr.io/x/pve-assistant:1"],
+                            ["podman", "image", "exists", PVE_REF]]
+
+
+def test_assistant_image_from_the_payload_must_have_the_pinned_digest(tmp_path, monkeypatch):
+    """#381: as dciab services does, a payload copy that doesn't answer to the pinned reference
+    once named is refused, never used."""
+    monkeypatch.delenv("DCIAB_PVE_ASSISTANT_IMAGE", raising=False)
+    monkeypatch.setenv("DCIAB_PAYLOAD", str(_pve_payload(tmp_path)))
+    with pytest.raises(iso.IsoError, match=r"the payload's copy \(pve-1\) doesn't match the pinned digest"):
+        cli.assistant_image(ROOT, {"images": {"pveAssistant": PVE_REF}}, run=FakePodman(loaded=None))
+
+
+def test_assistant_image_not_in_the_payload_is_a_seed_error(tmp_path, monkeypatch):
+    from dciab_seed.plan import SeedError
+    monkeypatch.delenv("DCIAB_PVE_ASSISTANT_IMAGE", raising=False)
+    p = _pve_payload(tmp_path)
+    (p / "images.yaml").write_text(yaml.safe_dump({"images": [{"image": "ghcr.io/x/other:1@sha256:" + "c" * 64,
+                                                                "name": "other-1"}]}))
+    monkeypatch.setenv("DCIAB_PAYLOAD", str(p))
+    with pytest.raises(SeedError, match="not in the payload .rebuild it with build/archive.py images"):
+        cli.assistant_image(ROOT, {"images": {"pveAssistant": PVE_REF}}, run=FakePodman())
+
+
+def test_a_payload_without_the_assistant_is_a_clean_exit_1(run_main, fake_bmc, monkeypatch):
+    """#380: SeedError from assistant_image ends in a message with the rebuild hint, not a traceback."""
+    from dciab_seed.plan import SeedError
+
+    def missing(*a, **k):
+        raise SeedError(f"{PVE_REF} is not in the payload (rebuild it with build/archive.py images)")
+    monkeypatch.setattr(cli, "assistant_image", missing)
+    code, out, _ = run_main(lambda h: pytest.fail("no BMC is touched"))
+    assert code == 1
+    assert f"dciab hypervisors: {PVE_REF} is not in the payload (rebuild it with build/archive.py images)" in out
 
 
 def test_assistant_image_without_a_payload_pulls_the_pinned_reference(tmp_path, monkeypatch):
@@ -3172,3 +3209,54 @@ def test_config_path_keeps_a_linked_folder_and_resolves_a_linked_file(tmp_path):
     other.mkdir()
     (other / "dciab.yaml").symlink_to(real / "dciab.yaml")
     assert cli.config_path(str(other / "dciab.yaml")) == real / "dciab.yaml"
+
+
+# --- #387: the shared config loader speaks for dciab hypervisors -------------------------------
+
+def test_a_refused_config_is_dciab_hypervisors_and_exit_2(tmp_path, monkeypatch, capsys):
+    Site(tmp_path, monkeypatch, capsys)
+    doc = bare()
+    del doc["spec"]["bootstrap"]["address"]
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(cfg)])
+    err = capsys.readouterr().err
+    assert exc.value.code == 2
+    assert f"dciab hypervisors: {cfg} is not valid" in err and "dciab services" not in err
+
+
+def test_an_unreadable_config_is_dciab_hypervisors_and_exit_2(tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "dciab.yaml"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(cfg)])
+    err = capsys.readouterr().err
+    assert exc.value.code == 2 and f"dciab hypervisors: cannot read {cfg}" in err
+
+
+def test_services_keeps_its_own_prefix_and_exit_1(tmp_path, capsys):
+    from dciab_services import cli as services_cli
+    with pytest.raises(SystemExit) as exc:
+        services_cli._load(tmp_path / "nope.yaml", ROOT)
+    assert exc.value.code == 1 and "dciab services: cannot read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("state_arg", [True, False])
+def test_print_without_root_on_a_root_only_state_folder_says_so(tmp_path, monkeypatch, capsys, state_arg):
+    """#387: --print needs no root unless the state folder is root-only; then the install records
+    can't be read, so it says that up front instead of a refused config or a wrong plan."""
+    Site(tmp_path, monkeypatch, capsys)
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(bare(), sort_keys=False))
+    state = tmp_path / "s" if state_arg else tmp_path / ".dciab" / "state"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    real_access = os.access
+    monkeypatch.setattr(cli.os, "access",
+                        lambda p, m, *a, **k: False if Path(p) == state else real_access(p, m, *a, **k))
+    extra = ["--state", str(state)] if state_arg else []
+    code = cli.main(["--root", str(ROOT), "--print", *extra, str(cfg)])
+    out, err = capsys.readouterr()
+    assert code == 2 and out == ""
+    assert f"dciab hypervisors: can't read {state}: permission denied" in err and "sudo" in err

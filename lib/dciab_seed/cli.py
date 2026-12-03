@@ -223,15 +223,20 @@ def container(name: str) -> dict | None:
 def zot_image(ref: str, payload: Path, layout_name: str) -> str:
     """The Zot image's ID: the one root's storage already holds under bundle.lock's reference
     (dciab media's preload loads it, checked against that digest), else pulled from the
-    payload's OCI layout, since the registry can't serve itself. As dciab services does. An
-    image whose ID can't be read is pulled from the payload too."""
+    payload's OCI layout, since the registry can't serve itself, named as bundle.lock pins it
+    and checked against the pinned digest (#381). As dciab services does. An image whose ID
+    can't be read is pulled from the payload too."""
     if probe_cmd(["podman", "image", "exists", ref]).returncode == 0:
         res = probe_cmd(["podman", "image", "inspect", "--format", "{{.Id}}", ref])
         image_id = res.stdout.strip() if res.returncode == 0 else ""
         if image_id:
             say(f"registry: {ref} already in container storage")
             return image_id
-    return run(["podman", "pull", "-q", f"oci:{payload / 'images'}:{layout_name}"]).stdout.strip().splitlines()[-1]
+    image_id = run(["podman", "pull", "-q", f"oci:{payload / 'images'}:{layout_name}"]).stdout.strip().splitlines()[-1]
+    run(["podman", "tag", image_id, ref.partition("@")[0]])
+    if probe_cmd(["podman", "image", "exists", ref]).returncode != 0:
+        raise SeedError(f"{ref}: the payload's copy ({layout_name}) doesn't match the pinned digest")
+    return image_id
 
 
 def step_registry(root: Path, payload: Path, state: Path, s) -> None:

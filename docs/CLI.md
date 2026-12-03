@@ -176,7 +176,7 @@ dciab mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle 
 
 ### `dciab status`
 
-Where the bootstrap stands, read-only: the Day 0 pod, the platform CA and registry certificate, the seed registry, the bootstrap cluster, and where MGMT's Cluster lives. On Proxmox it also lists the PVE node of each MGMT control plane machine. In `r1` the Proxmox control plane isn't spread, so it notes any node that holds more than one etcd member ([ADR 0010](adr/0010-failure-domains.md), decision 2). Run it as root: the state folder is root-only, and without root it can't read it. Exit code `0` when every check that applies is ok, `1` otherwise, `2` when it can't read the config or the state folder. See [STATE.md](STATE.md).
+Where the bootstrap stands, read-only: the Day 0 pod, the platform CA and registry certificate, the seed registry, the bootstrap cluster, and where MGMT's Cluster lives. On Proxmox it also lists the PVE node of each MGMT control plane machine. In `r1` the Proxmox control plane isn't spread, so it notes any node that holds more than one etcd member ([ADR 0010](adr/0010-failure-domains.md), decision 2). Run it as root: the state folder is root-only, and without root it can't read it. Exit code `0` when every check that applies is ok, `1` otherwise, `2` when it can't read the config, the state folder or a file in it. See [STATE.md](STATE.md).
 
 ```text
 dciab status <config> [--state DIR] [--output text|json]
@@ -229,4 +229,4 @@ Lists the commands and their main options.
 
 ## Exit codes
 
-The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, `cluster-values`) use the same codes: `0` done (valid, matching, every check ok), `1` a step or check failed, `2` could not run (bad arguments, an unreadable config or, for `templates`, an unreadable payload file). Run without root, `media`, `hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root. The shell steps (`services`, `mgmt`) exit non-zero on any failure.
+The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, `cluster-values`) use the same codes: `0` done (valid, matching, every check ok), `1` a step or check failed, `2` could not run (bad arguments, an unreadable config, for `hypervisors` a config `dciab validate` refuses, or for `templates` an unreadable payload file). Run without root, `media`, `hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root, unless the state folder it reads is root-only (`hypervisors` reads its install records there). The shell steps (`services`, `mgmt`) exit non-zero on any failure.

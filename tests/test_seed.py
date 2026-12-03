@@ -621,7 +621,7 @@ def test_records_are_written_atomically_and_privately(tmp_path):
 
 
 def test_registry_is_recorded_before_it_is_started(tmp_path, monkeypatch):
-    seen = []
+    seen, seen_tag = [], []
 
     def fake_run(cmd, **kw):
         cmd = [str(c) for c in cmd]
@@ -629,11 +629,15 @@ def test_registry_is_recorded_before_it_is_started(tmp_path, monkeypatch):
             rec = cli.load_created(tmp_path)["registry"]
             seen.append(rec)
             assert f"dciab.io/seed-token={rec['token']}" in cmd
+        if cmd[:2] == ["podman", "tag"]:
+            seen_tag.append(cmd)
         out = ZOT_ID + "\n" if cmd[:2] == ["podman", "pull"] else ""
         return subprocess.CompletedProcess(cmd, 0, out, "")
     monkeypatch.setattr(cli, "run", fake_run)
-    # Zot isn't in container storage yet (#233): never ask the real podman.
-    monkeypatch.setattr(cli, "probe_cmd", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""))
+    # Zot isn't in container storage yet (#233): never ask the real podman. Once pulled and
+    # tagged, the pinned reference answers (#381).
+    monkeypatch.setattr(cli, "probe_cmd", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0 if [str(c) for c in cmd[:3]] == ["podman", "image", "exists"] and seen_tag else 1, "", ""))
     monkeypatch.setattr(cli.units, "persistent", lambda: False)
     monkeypatch.setattr(cli, "open_registry_port", lambda state, s: None)
     monkeypatch.setattr(cli, "wait_registry", lambda *a: None)
@@ -678,11 +682,15 @@ def registry_env(tmp_path, monkeypatch, persistent=True):
                                "Labels": {"dciab.io/spec": spec}}] if host["have"] else [])
         elif cmd[:2] == ["systemctl", "restart"]:
             host["active"] = True
+        elif cmd[:2] == ["podman", "tag"] and host.get("digest_ok", True):
+            host["tagged"] = True          # the payload's copy has the pinned digest
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
     def fake_probe(cmd, **kw):
         cmd = [str(c) for c in cmd]
         calls.append(cmd)
+        if cmd[:3] == ["podman", "image", "exists"] and host.get("tagged"):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         if cmd[:2] == ["systemctl", "is-active"]:
             return subprocess.CompletedProcess(cmd, 0 if host["active"] else 3, "", "")
         if cmd[:2] == ["podman", "info"]:
@@ -1081,6 +1089,24 @@ def test_registry_falls_back_to_the_payload_when_zot_isnt_loaded(tmp_path, monke
     assert ["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:zot"] in calls
     assert not any(c[:3] == ["podman", "image", "inspect"] for c in calls)
     assert "Image=" + ZOT_ID in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
+
+
+def test_registry_loaded_from_the_payload_is_checked_against_the_pinned_digest(tmp_path, monkeypatch):
+    """#381: as dciab services does, the payload's copy is named as bundle.lock pins it and must
+    then answer to the pinned reference; one that doesn't stops seed before the registry runs."""
+    calls, state, host = registry_env(tmp_path, monkeypatch)
+    cli.step_registry(tmp_path / "root", tmp_path, state, Seed())
+    pull = calls.index(["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:zot"])
+    assert calls[pull + 1] == ["podman", "tag", ZOT_ID, "z"]
+    assert calls[pull + 2] == ["podman", "image", "exists", "z"]
+
+    other = tmp_path / "mismatch"
+    other.mkdir()
+    calls, state, host = registry_env(other, monkeypatch)
+    host["digest_ok"] = False
+    with pytest.raises(cli.SeedError, match=r"z: the payload's copy \(zot\) doesn't match the pinned digest"):
+        cli.step_registry(other / "root", other, state, Seed())
+    assert not any(c[:2] == ["systemctl", "restart"] for c in calls)
 
 
 def test_registry_pulls_from_the_payload_when_the_preloaded_id_cant_be_read(tmp_path, monkeypatch):

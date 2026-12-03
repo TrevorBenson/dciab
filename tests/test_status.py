@@ -272,3 +272,77 @@ def test_cli_unreadable_config_names_the_config(tmp_path, monkeypatch, capsys):
     out, err = capsys.readouterr()
     assert rc == 2 and out == ""
     assert "can't read the config" in err and "the config and the state folder" in err
+
+
+@pytest.mark.parametrize("rel", ["mgmt.kubeconfig", "pki/registry.crt", "capi-backup/LAST"])
+def test_cli_unreadable_state_file_says_cant_read_it(tmp_path, monkeypatch, capsys, rel):
+    # #378: a readable state folder with a root-only file in it (a kubeconfig at 600) is "can't
+    # read <file>", exit 2, not a check that reports "down" after kubectl fails.
+    state = tmp_path / "state"
+    f = state / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("x")
+    real_access = os.access
+
+    def access(path, mode, *a, **kw):
+        if Path(path) == f:
+            return False
+        return real_access(path, mode, *a, **kw)
+    monkeypatch.setattr(cli.os, "access", access)
+    monkeypatch.setattr(cli, "collect", lambda *a, **kw: pytest.fail("collect ran"))
+    rc = cli.main(_cli_args(tmp_path, "json"))
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == ""
+    assert f"can't read {f}: permission denied" in err and "run it as root" in err.lower()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_cli_root_only_kubeconfig_in_readable_state(tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    state.mkdir()
+    kc = state / "bootstrap.kubeconfig"
+    kc.write_text("x")
+    kc.chmod(0)
+    monkeypatch.setattr(cli, "run", fake([]))
+    try:
+        rc = cli.main(_cli_args(tmp_path, "text"))
+    finally:
+        kc.chmod(0o600)
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == "" and f"can't read {kc}" in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_cli_unsearchable_pki_folder_names_it(tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    (state / "pki").mkdir(parents=True)
+    (state / "pki" / "ca.crt").write_text("x")
+    (state / "pki").chmod(0)
+    try:
+        rc = cli.main(_cli_args(tmp_path, "text"))
+    finally:
+        (state / "pki").chmod(0o700)
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == "" and f"can't read {state / 'pki'}: permission denied" in err
+
+
+def test_cli_config_in_unreadable_folder_is_permission_denied(tmp_path, monkeypatch, capsys):
+    # #378 (comment): on Python 3.14 Path.is_file returns False there; os.stat raises.
+    args = _cli_args(tmp_path, "text")
+    cfg = Path(args[0]).resolve()
+    real_stat = os.stat
+
+    def stat(path, *a, **kw):
+        if Path(path) == cfg:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_stat(path, *a, **kw)
+    monkeypatch.setattr(cli.os, "stat", stat)
+    rc = cli.main(args)
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == ""
+    assert f"can't read the config {cfg}: permission denied" in err and "no such config" not in err
+
+
+def test_cli_missing_config(tmp_path, capsys):
+    rc = cli.main([str(tmp_path / "nope.yaml"), "--root", str(ROOT)])
+    assert rc == 2 and "no such config" in capsys.readouterr().err

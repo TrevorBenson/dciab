@@ -271,6 +271,20 @@ def test_proxmox_template_node_not_online_is_a_note(cert, servers, monkeypatch, 
     assert not any(p.startswith("/api2/json/nodes/pve01/qemu") for _, p, _ in srv.seen)
 
 
+def test_proxmox_node_status_is_cleaned_in_the_not_online_warning(cert, servers, monkeypatch, tmp_path):
+    """#388: the node's status comes from the server; printed through clean() like the #285 note."""
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    routes = pve_routes()
+    routes[("GET", "/api2/json/nodes")] = (200, {"data": [
+        {"node": "pve01", "status": "online"}, {"node": "pve02", "status": "gone\x1b[2J\n" + "x" * 300},
+        {"node": "pve03", "status": "online"}]})
+    srv = servers(cert, routes, PVE_AUTH)
+    r = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3)
+    [f] = [f for f in r.findings if f.severity == "warning" and f.found.startswith("pve02 is ")]
+    assert f.found == "pve02 is " + live.clean("gone\x1b[2J\n" + "x" * 300)
+    assert "\x1b" not in f.found and "\n" not in f.found
+
+
 def test_proxmox_online_template_node_gives_no_skip_note(cert, servers, monkeypatch, tmp_path):
     monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
     srv = servers(cert, pve_routes(), PVE_AUTH)

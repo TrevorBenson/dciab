@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import urllib.request
@@ -310,18 +311,36 @@ def no_access(exc: PermissionError, state: Optional[Path], config: Optional[Path
             "(sudo dciab status ...), or as a user who can read the state folder")
 
 
+# The state files the checks read, relative to the state folder.
+STATE_FILES = ("pki/ca.crt", "pki/registry.crt", "pki/trust-bundle.pem", "bootstrap.kubeconfig",
+               "mgmt.kubeconfig", "capi-backup/LAST")
+
+
 def check_state_access(state: Path) -> None:
-    """Raise PermissionError when the state folder exists but can't be read (#275).
+    """Raise PermissionError when the state folder, or a state file a check reads, exists
+    but can't be read (#275, #378).
 
     Checked up front: from Python 3.14 Path.is_file returns False on any OSError, so a check
-    that looks inside a root-only state folder would quietly report "not yet" instead.
-    A missing folder is fine: nothing has run yet."""
+    that looks inside a root-only state folder would quietly report "not yet" instead; and a
+    readable folder with a root-only file (a kubeconfig at mode 600) would pass is_file, then
+    fail in kubectl and report "down". A missing folder or file is fine: nothing has run yet."""
     try:
         os.stat(state)
     except (FileNotFoundError, NotADirectoryError):
         return
     if not os.access(state, os.R_OK | os.X_OK):
         raise PermissionError(errno.EACCES, "Permission denied", str(state))
+    for rel in STATE_FILES:
+        f = state / rel
+        try:
+            os.stat(f)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except PermissionError:
+            # its folder (pki/, capi-backup/) can't be searched
+            raise PermissionError(errno.EACCES, "Permission denied", str(f.parent)) from None
+        if not os.access(f, os.R_OK):
+            raise PermissionError(errno.EACCES, "Permission denied", str(f))
 
 
 def _in_state(exc: PermissionError, state: Path) -> bool:
@@ -354,7 +373,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     # half a document.
     config = Path(args.config).resolve()
     try:
-        if not config.is_file():
+        # os.stat, not Path.is_file: from Python 3.14 is_file returns False when the config's
+        # folder can't be read, which would say "no such config" instead of permission denied.
+        try:
+            is_file = stat.S_ISREG(os.stat(config).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            is_file = False
+        if not is_file:
             print(f"dciab status: no such config: {config}", file=sys.stderr)
             return 2
         site = yaml.safe_load(config.read_text())

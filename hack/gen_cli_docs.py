@@ -64,8 +64,8 @@ OTHERS = [
             "the PVE node of each MGMT control plane machine. In `r1` the Proxmox control plane isn't spread, so "
             "it notes any node that holds more than one etcd member ([ADR 0010](adr/0010-failure-domains.md), "
             "decision 2). Run it as root: the state folder is root-only, and without root it can't read it. "
-            "Exit code `0` when every check that applies is ok, `1` otherwise, `2` when it can't read the config "
-            "or the state folder."),
+            "Exit code `0` when every check that applies is ok, `1` otherwise, `2` when it can't read the config, "
+            "the state folder or a file in it."),
     Command("cluster-values", "module:dciab_cluster.cli", ("VALIDATE.md", "VALIDATE.md"),
             "Prints a cluster's `capi-cluster` chart values, generated from the config: `mgmt`, `infra` or a "
             "workload cluster. With `pki.mode: generate-root`, pass `--trust-bundle <state>/pki/trust-bundle.pem` "
@@ -91,9 +91,10 @@ INTRO = [
 EXIT_CODES = [
     "The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, "
     "`cluster-values`) use the same codes: `0` done (valid, matching, every check ok), `1` a step or check "
-    "failed, `2` could not run (bad arguments, an unreadable config or, for `templates`, an unreadable payload "
-    "file). Run without root, `media`, `hypervisors`, "
-    "`templates` and `seed` exit `2`. `--print` needs no root. The shell steps (`services`, `mgmt`) exit "
+    "failed, `2` could not run (bad arguments, an unreadable config, for `hypervisors` a config `dciab validate` "
+    "refuses, or for `templates` an unreadable payload file). Run without root, `media`, `hypervisors`, "
+    "`templates` and `seed` exit `2`. `--print` needs no root, unless the state folder it reads is root-only "
+    "(`hypervisors` reads its install records there). The shell steps (`services`, `mgmt`) exit "
     "non-zero on any failure.",
 ]
 
