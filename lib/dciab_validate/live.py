@@ -111,7 +111,7 @@ def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: O
                 r.error(base + ("nodes", i), f"{node}: not a node of this Proxmox cluster",
                         "use node names from the cluster: " + ", ".join(clean(n) for n in sorted(online)))
             elif online[node] != "online":
-                r.warn(base + ("nodes", i), f"{node} is {online[node]}", "bring the node online before the seed step")
+                r.warn(base + ("nodes", i), f"{node} is {clean(online[node])}", "bring the node online before the seed step")
         tnode = px["templateNode"]
         if online.get(tnode) == "online":
             status, vms = get(f"/nodes/{quote(tnode)}/qemu")

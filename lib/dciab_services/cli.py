@@ -41,20 +41,28 @@ except ImportError:  # PyYAML missing: main() says what to install
 
 
 def _load(config: Path, root: Path, state: Optional[Path] = None, held_is_pending: bool = False,
-          notes: bool = False) -> dict:
-    """The config, checked as validate checks it, or SystemExit. held_is_pending: a Proxmox VE
+          notes: bool = False, prog: str = "dciab services", unreadable: int = 1) -> dict:
+    """The config, checked as validate checks it, or SystemExit after a message that starts
+    with prog (the command that borrows this loader, #387). An unparseable or invalid config
+    exits 1 (a check failed), as dciab validate does; an unreadable one exits `unreadable`:
+    2 (could not run) for dciab hypervisors, as for validate, and 1 for the services helper,
+    whose exit code services.sh passes on unchanged. held_is_pending: a Proxmox VE
     host dciab hypervisors held, or one that ran before DCiaB, is noted instead of refused for
     its missing token and tlsFingerprint (checks.Checker); notes prints those notes."""
     from dciab_validate import checks, schema_check
     from dciab_validate.findings import ERROR
     from dciab_validate.loader import LoadError, load
 
+    def refuse(message: str, code: int = 1):
+        print(f"{prog}: {message}", file=sys.stderr)
+        raise SystemExit(code)
+
     try:
         doc, _ = load(config.read_text(encoding="utf-8"))
     except OSError as exc:
-        raise SystemExit(f"dciab services: cannot read {config}: {exc.strerror}")
+        refuse(f"cannot read {config}: {exc.strerror}", unreadable)
     except LoadError as exc:
-        raise SystemExit(f"dciab services: {config}: {exc.message}")
+        refuse(f"{config}: {exc.message}")
     findings = schema_check.check(doc, schema_check.load_schema(root))
     deferred: List[str] = []
     if not findings:
@@ -65,9 +73,7 @@ def _load(config: Path, root: Path, state: Optional[Path] = None, held_is_pendin
         for note in deferred:
             print(f"note: {note}", file=sys.stderr)
     if errors:
-        print(f"dciab services: {config} is not valid ({len(errors)} errors); run: dciab validate {config}",
-              file=sys.stderr)
-        raise SystemExit(1)
+        refuse(f"{config} is not valid ({len(errors)} errors); run: dciab validate {config}")
     return doc
 
 

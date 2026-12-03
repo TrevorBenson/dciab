@@ -42,8 +42,11 @@ Steps, per host, in order; each is safe to re-run:
            the sealed copy when it is missing or stale (post.TokenHome)
 
 --until STEP stops after STEP. --print shows the plan and the answer files with the password
-hash masked, and changes nothing. <state> defaults as for dciab services: .dciab/state next to
-the config, or /var/lib/dciab/work/state on the bootstrap appliance. Exit codes: 0 done, 1 a step failed, 2 could not run.
+hash masked, and changes nothing; it needs no root, except once the state folder exists: it
+reads the install records there. <state> defaults as for dciab services: .dciab/state next to
+the config, or /var/lib/dciab/work/state on the bootstrap appliance. Exit codes: 0 done, 1 a step
+failed (or the config doesn't parse or isn't valid), 2 could not run (bad arguments, an unreadable
+config, no root).
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ import fcntl
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -495,7 +499,8 @@ def assistant_image(root: Path, lock: dict, run=None) -> str:
     """The proxmox-auto-install-assistant image: bundle.lock images.pveAssistant, used as it is
     when root's storage already holds it (dciab media's preload loads it, checked against that
     digest), else loaded from the archive's payload when there is one (DCIAB_PAYLOAD or
-    <archive>/payload), else pulled. DCIAB_PVE_ASSISTANT_IMAGE names a local image instead
+    <archive>/payload) and checked against that digest, else pulled. Raises SeedError when the
+    payload doesn't hold it. DCIAB_PVE_ASSISTANT_IMAGE names a local image instead
     (building and testing DCiaB)."""
     import subprocess
 
@@ -516,7 +521,15 @@ def assistant_image(root: Path, lock: dict, run=None) -> str:
     if (payload / "images.yaml").is_file():
         from dciab_seed.plan import find_image, payload_images
         name = find_image(payload_images(payload), ref)["name"]
-        return run(["podman", "pull", "-q", f"oci:{payload / 'images'}:{name}"]).stdout.strip().splitlines()[-1]
+        image_id = run(["podman", "pull", "-q", f"oci:{payload / 'images'}:{name}"]).stdout.strip().splitlines()[-1]
+        # Named as bundle.lock pins it (repo:tag; the digest is the layout's own), then checked
+        # against the pinned digest, as dciab services does (#381).
+        run(["podman", "tag", image_id, ref.partition("@")[0]])
+        try:
+            run(["podman", "image", "exists", ref])
+        except subprocess.CalledProcessError:
+            raise IsoError(f"{ref}: the payload's copy ({name}) doesn't match the pinned digest") from None
+        return image_id
     run(["podman", "pull", "-q", ref])
     return ref
 
@@ -590,6 +603,17 @@ def config_path(arg: str) -> Path:
     return Path(os.path.realpath(path)) if path.is_symlink() else path
 
 
+def _has_hypervisors(config: Path) -> bool:
+    """Whether the config has spec.hypervisors, peeked at before validation. False for a
+    config that can't be read or parsed: _load then says what is wrong with it."""
+    import yaml
+    try:
+        doc = yaml.safe_load(config.read_text(encoding="utf-8"))
+        return bool(((doc or {}).get("spec") or {}).get("hypervisors"))
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
+        return False
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -602,15 +626,39 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from dciab_services.cli import _load
     from dciab_services.cli import Paths
+    from dciab_seed.plan import SeedError
     from dciab_validate.live import read_secret
 
     from . import answer, iso
 
     root = Path(args.root).resolve()
     config = config_path(args.config)
+    if args.print_only and os.geteuid() != 0 and _has_hypervisors(config):
+        # --print needs no root unless the state folder is root-only: then the install records
+        # (which validation and the plan both read, failing closed) can't be read, and the plan
+        # would be refused or wrong. Say so up front (#387). A config without spec.hypervisors
+        # reads no records: it gets its "nothing to do" below.
+        from dciab_state import find_state
+        where = Path(args.state) if args.state else find_state(config)
+        try:
+            st = os.stat(where)
+        except (FileNotFoundError, NotADirectoryError):
+            unreadable = False             # nothing has run yet: no records to read
+        except PermissionError:
+            unreadable = True              # a parent can't be searched: it may be there, unreadable
+        else:
+            unreadable = stat.S_ISDIR(st.st_mode) and not os.access(where, os.R_OK | os.X_OK)
+        if unreadable:
+            print(f"dciab hypervisors: can't read {os.path.abspath(where)}: permission denied. --print needs "
+                  "no root unless the state folder is root-only, as it is here (try: sudo dciab hypervisors "
+                  "--print ...)", file=sys.stderr)
+            return 2
     # A held host (or a Proxmox VE that ran before DCiaB) is no reason to refuse: --reinstall
     # is what validate suggests for it, and the other hosts don't need its token.
-    doc = _load(config, root, Path(args.state) if args.state else None, held_is_pending=True, notes=True)
+    # As for dciab validate: an unreadable config exits 2 (could not run), an unparseable or
+    # invalid one 1 (a check failed).
+    doc = _load(config, root, Path(args.state) if args.state else None, held_is_pending=True, notes=True,
+                prog="dciab hypervisors", unreadable=2)
     hv = doc["spec"].get("hypervisors")
     if not hv:
         print("dciab hypervisors: the config has no spec.hypervisors; nothing to do (this site starts at seed)")
@@ -746,7 +794,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         for name, text in rendered.items():
             built = iso.build(name, text, base_iso, base_sha, host_isos, image, first_boot=scripts[name])
             print(f"  {'built' if built else 'unchanged'} {host_isos / (name + '.iso')}")
-    except (iso.IsoError, OSError) as exc:
+    except (iso.IsoError, SeedError, OSError) as exc:
+        # SeedError: the payload doesn't hold the pve-assistant image (assistant_image, #380);
+        # its message carries the rebuild hint dciab services and dciab seed give.
         print(f"dciab hypervisors: {exc}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as exc:

@@ -134,11 +134,13 @@ def test_seed_and_hypervisors_find_a_release_tagged_assistant_in_the_payload(tmp
 
     def podman(cmd):
         calls.append(list(cmd))
-        if cmd[:3] == ["podman", "image", "exists"]:
+        if cmd[:3] == ["podman", "image", "exists"] and not any(c[:2] == ["podman", "tag"] for c in calls):
             raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0, "sha256:pulled\n", "")
     assert cli.assistant_image(ROOT, {"images": {"pveAssistant": RELEASE_REF}}, run=podman) == "sha256:pulled"
-    assert calls[-1] == ["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:pve-2"]
+    assert calls[1] == ["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:pve-2"]
+    assert calls[2] == ["podman", "tag", "sha256:pulled", RELEASE_REF.partition("@")[0]]
+    assert calls[3] == ["podman", "image", "exists", RELEASE_REF]
 
 
 def test_the_archive_names_a_release_tagged_assistant():

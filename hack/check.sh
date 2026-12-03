@@ -84,7 +84,7 @@ set -e
 # -rs lists each skip as: SKIPPED [count] file:line: reason
 allowed='needs DCIAB_REDFISH_MOCKUPS'
 if ((EUID == 0)); then
-  allowed+='|: runs as root$|: root reads any folder$'
+  allowed+='|: runs as root$|: root reads any (folder|file)$'
 fi
 counted="$(grep -E '^SKIPPED ' "$log" | grep -Ev -- "$allowed" || true)"
 if [[ -n "$counted" ]]; then
