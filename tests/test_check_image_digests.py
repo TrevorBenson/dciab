@@ -1,6 +1,7 @@
 """hack/check_image_digests.py: which references it covers and how it judges them (no registry)."""
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -115,8 +116,8 @@ def test_drift_reports_moved_tags_and_never_fails(monkeypatch, tmp_path, capsys)
     assert not any("dciab-" in ref or ref.startswith("quay.io/a/b") for ref in fake.asked)
     text = report.read_text()
     assert f"| `pveAssistant.baseImage` | `{DEBIAN}` | `{OLD}` | `{NEW}` |" in text
-    assert f"| `day0.images.chronyBase` | `{ROCKY}` | `{OLD}` | `{NEW}` |" in text
-    assert f"| `backupImage.base` | `{ROCKY}` |" in text
+    # One reference, two pins: listed once, naming both.
+    assert f"| `day0.images.chronyBase`, `backupImage.base` | `{ROCKY}` | `{OLD}` | `{NEW}` |" in text
     assert "kube-vip" not in text and "pause" not in text
     assert "Couldn't check" in text and "registry.k8s.io/gone:1" in text
 
@@ -156,22 +157,43 @@ def test_ci_runs_the_gate_on_prs_and_drift_weekly():
     issue = next(s for s in job["steps"] if s.get("name", "").startswith("Open, update or close"))
     assert issue["env"]["TITLE"] == "Pinned base images have newer upstream builds"
     assert "labels[]=tooling" in issue["run"] and "state=closed" in issue["run"]
+    # Pinned like the repository's other actions; no token left in the checkout.
+    uses = [s["uses"] for s in job["steps"] if "uses" in s]
+    assert all(re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", u) for u in uses), uses
+    checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["persist-credentials"] is False
+    # The step finds the issue by the marker the report writes.
+    assert cid.MARKER in issue["run"]
 
 
+# A fake gh: the issue list is $ISSUES (JSON), filtered by the step's own --jq with jq.
 FAKE_GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$GH_LOG"
-if [[ "$*" == *"--paginate"* ]]; then printf '%s' "$OPEN_ISSUE"; fi
+if [[ "$*" == *"--paginate"* ]]; then
+  jq_filter="${@: -1}"
+  printf '%s' "$ISSUES" | jq -r "$jq_filter"
+fi
 if [[ "$*" == *"--jq"*"opened"* ]]; then echo "opened #9"; fi
 """
 
+DRIFTED = cid.report([("pveAssistant.baseImage", "d:1", "sha256:0", "sha256:1")], [])
+ERRORS_ONLY = cid.report([], [("backupImage.base", "r:1", "unauthorized")])
+TITLE = "Pinned base images have newer upstream builds"
+MARKED = '[{"number": 7, "title": "renamed", "body": "%s\\nold"}]' % cid.MARKER
 
-@pytest.mark.parametrize("drifted, open_issue, want", [
-    (True, "", "issues -f title=Pinned base images have newer upstream builds"),
-    (True, "7\n", "-X PATCH repos/o/r/issues/7 -F body=@"),
-    (False, "7\n", "-X PATCH repos/o/r/issues/7 -f state=closed"),
-    (False, "", None),
+
+@pytest.mark.parametrize("report, issues, want", [
+    (DRIFTED, "[]", "issues -f title=Pinned base images have newer upstream builds"),
+    (DRIFTED, MARKED, "-X PATCH repos/o/r/issues/7 -F body=@"),
+    # Found by title alone, labels or not; a pull request with that title isn't it.
+    (DRIFTED, '[{"number": 5, "title": "%s", "pull_request": {}}, {"number": 8, "title": "%s"}]' % (TITLE, TITLE),
+     "-X PATCH repos/o/r/issues/8 -F body=@"),
+    (None, MARKED, "-X PATCH repos/o/r/issues/7 -f state=closed"),
+    (None, "[]", None),
+    (ERRORS_ONLY, "[]", None),                                     # no drift seen: no new issue
+    (ERRORS_ONLY, MARKED, "-X PATCH repos/o/r/issues/7 -F body=@"),  # an open one is updated
 ])
-def test_drift_issue_is_opened_updated_or_closed(tmp_path, drifted, open_issue, want):
+def test_drift_issue_is_opened_updated_or_closed(tmp_path, report, issues, want):
     import os
     import subprocess
     wf = yaml.safe_load((ROOT / ".github/workflows/image-drift.yml").read_text())
@@ -180,19 +202,51 @@ def test_drift_issue_is_opened_updated_or_closed(tmp_path, drifted, open_issue, 
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
-    if drifted:
-        (tmp_path / "drift.md").write_text("| x |\n")
+    if report:
+        (tmp_path / "drift.md").write_text(report)
     summary, log = tmp_path / "summary", tmp_path / "gh.log"
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path), "GITHUB_REPOSITORY": "o/r",
-           "GITHUB_STEP_SUMMARY": str(summary), "GH_LOG": str(log), "OPEN_ISSUE": open_issue,
+           "GITHUB_STEP_SUMMARY": str(summary), "GH_LOG": str(log), "ISSUES": issues,
            "TITLE": step["env"]["TITLE"], "RUN_URL": "https://example/run"}
     r = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     calls = log.read_text().splitlines()
-    assert "state=open&labels=tooling" in calls[0]
+    assert "state=open&per_page=100" in calls[0] and "labels=" not in calls[0]
     if want is None:
-        assert len(calls) == 1 and "nothing drifted" in r.stdout
+        assert len(calls) == 1, calls
+        assert ("nothing drifted" if report is None else "no issue opened") in r.stdout
     else:
         assert any(want in c for c in calls), calls
-    if drifted:
+    if report:
         assert "https://example/run" in (tmp_path / "drift.md").read_text()
+        assert "Couldn't check" in summary.read_text() or report is DRIFTED
+
+
+def test_report_marks_its_counts_on_the_first_line():
+    assert DRIFTED.splitlines()[0] == f"{cid.MARKER} drifted=1 errors=0 -->"
+    assert ERRORS_ONLY.splitlines()[0] == f"{cid.MARKER} drifted=0 errors=1 -->"
+    assert "Nothing drifted in this run." in ERRORS_ONLY
+
+
+def test_drift_lists_a_reference_two_pins_share_once(monkeypatch, tmp_path, capsys):
+    lock = {"images": {}, "pveAssistant": {"baseImage": f"{DEBIAN}@{OLD}"},
+            "backupImage": {"base": f"{DEBIAN}@{OLD}"},
+            "day0": {"images": {"chronyBase": f"{ROCKY}@{OLD}"}}, }
+    _lock(tmp_path, monkeypatch, lock)
+    fake = FakeRegistry({DEBIAN: NEW})   # ROCKY: can't be checked
+    monkeypatch.setattr(cid, "registry_digest", fake)
+    report = tmp_path / "drift.md"
+    assert cid.main(["--drift", "--report", str(report)]) == 0
+    assert fake.asked.count(DEBIAN) == 1
+    text = report.read_text()
+    assert f"| `pveAssistant.baseImage`, `backupImage.base` | `{DEBIAN}` | `{OLD}` | `{NEW}` |" in text
+    assert text.count(DEBIAN) == 1
+    assert f"- `day0.images.chronyBase` (`{ROCKY}`): manifest unknown" in text
+
+
+def test_an_unpinned_ref_the_registry_doesnt_serve_fails_without_a_traceback(monkeypatch, tmp_path, capsys):
+    _lock(tmp_path, monkeypatch, {"images": {"x": "example.org/gone:1"}})
+    monkeypatch.setattr(cid, "registry_digest", FakeRegistry({}))
+    assert cid.main([]) == 1
+    out = capsys.readouterr().out
+    assert "images.x: example.org/gone:1 is not pinned (and the registry doesn't serve it: manifest unknown)" in out

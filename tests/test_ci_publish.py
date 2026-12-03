@@ -24,7 +24,8 @@ def test_only_the_publish_job_can_write_packages():
     for name, job in JOBS.items():
         if name != "publish":
             assert "write" not in yaml.safe_dump(job.get("permissions", {})), name
-    assert PUBLISH["permissions"] == {"packages": "write"}
+    # contents: read only for gh api (main's newest commit); the job never checks out.
+    assert PUBLISH["permissions"] == {"packages": "write", "contents": "read"}
 
 
 # Checks that bundle.lock has caught up with what main publishes: they fail after a recipe change
@@ -135,7 +136,99 @@ def test_each_image_job_hands_its_tested_image_to_publish_on_main_only():
 
 # --- #250: pve-assistant release tags (<version> and <version>-N), against a fake registry -----
 
-FAKE_SKOPEO = '#!/usr/bin/env python3\n"""A fake skopeo for tests/test_ci_publish.py: a registry kept in the JSON file $FAKE_REGISTRY.\n\n{"tags": {"repo:tag": "sha256:..."}, "manifests": {"sha256:...": {"raw": "...", "labels": {...}}},\n "hidden": ["repo:tag", ...]}   # tags list-tags leaves out (another publish racing this one)\n\nAn oci-archive is a JSON file {"raw": "...", "labels": {...}}. Every call is appended to\n$FAKE_REGISTRY.log, one per line.\n"""\nimport hashlib\nimport json\nimport os\nimport sys\n\nstate_path = os.environ["FAKE_REGISTRY"]\nstate = json.load(open(state_path))\nargs = sys.argv[1:]\nwith open(state_path + ".log", "a") as log:\n    log.write(" ".join(args) + "\\n")\n\n\ndef digest(raw):\n    return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()\n\n\ndef resolve(ref):\n    """(manifest, digest) for docker://ref or oci-archive:path, or exit like skopeo."""\n    if ref.startswith("oci-archive:"):\n        m = json.load(open(ref[len("oci-archive:"):]))\n        return m, digest(m["raw"])\n    name = ref[len("docker://"):]\n    if "@" in name:\n        d = name.split("@", 1)[1]\n    else:\n        d = state["tags"].get(name)\n    if not d or d not in state["manifests"]:\n        sys.exit(f"manifest unknown: {name}")\n    return state["manifests"][d], d\n\n\ndef save():\n    json.dump(state, open(state_path, "w"))\n\n\ncmd, rest = args[0], args[1:]\nif cmd == "login":\n    sys.stdin.read()\nelif cmd == "inspect":\n    raw = "--raw" in rest\n    m, d = resolve([a for a in rest if not a.startswith("--")][0])\n    if raw:\n        sys.stdout.write(m["raw"])\n    else:\n        print(json.dumps({"Digest": d, "Labels": m.get("labels") or None}))\nelif cmd == "list-tags":\n    repo = rest[0][len("docker://"):]\n    tags = [t.split(":", 1)[1] for t in state["tags"]\n            if t.split(":", 1)[0] == repo and t not in state.get("hidden", [])]\n    if not tags:\n        sys.exit("name unknown: repository name not known to registry")\n    print(json.dumps({"Repository": repo, "Tags": sorted(tags)}))\nelif cmd == "copy":\n    digestfile = None\n    pos = []\n    i = 0\n    while i < len(rest):\n        if rest[i] == "--digestfile":\n            digestfile = rest[i + 1]\n            i += 2\n            continue\n        if not rest[i].startswith("--"):\n            pos.append(rest[i])\n        i += 1\n    src, dst = pos\n    m, d = resolve(src)\n    state["manifests"][d] = m\n    state["tags"][dst[len("docker://"):]] = d\n    save()\n    if digestfile:\n        open(digestfile, "w").write(d)\nelse:\n    sys.exit(f"fake skopeo: unknown command {cmd}")\n'
+FAKE_SKOPEO = r"""#!/usr/bin/env python3
+# A fake skopeo for tests/test_ci_publish.py: a registry kept in the JSON file $FAKE_REGISTRY.
+#
+# {"tags": {"repo:tag": "sha256:..."}, "manifests": {"sha256:...": {"raw": "...", "labels": {...}}},
+#  "hidden": ["repo:tag", ...],      # tags list-tags leaves out (another publish racing this one)
+#  "errors": {"repo:tag": "message"}} # inspect of these fails with message (a registry error)
+#
+# An oci-archive is a JSON file {"raw": "...", "labels": {...}}. Every call is appended to
+# $FAKE_REGISTRY.log, one per line.
+import hashlib
+import json
+import os
+import sys
+
+state_path = os.environ["FAKE_REGISTRY"]
+state = json.load(open(state_path))
+args = sys.argv[1:]
+with open(state_path + ".log", "a") as log:
+    log.write(" ".join(args) + "\n")
+
+
+def digest(raw):
+    return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
+
+
+def resolve(ref):
+    # (manifest, digest) for docker://ref or oci-archive:path, or exit like skopeo.
+    if ref.startswith("oci-archive:"):
+        m = json.load(open(ref[len("oci-archive:"):]))
+        return m, digest(m["raw"])
+    name = ref[len("docker://"):]
+    if name in state.get("errors", {}):
+        sys.exit(state["errors"][name])
+    if "@" in name:
+        d = name.split("@", 1)[1]
+    else:
+        d = state["tags"].get(name)
+    if not d or d not in state["manifests"]:
+        sys.exit(f"manifest unknown: {name}")
+    return state["manifests"][d], d
+
+
+def save():
+    json.dump(state, open(state_path, "w"))
+
+
+cmd, rest = args[0], args[1:]
+if cmd == "login":
+    sys.stdin.read()
+elif cmd == "inspect":
+    raw = "--raw" in rest
+    m, d = resolve([a for a in rest if not a.startswith("--")][0])
+    if raw:
+        sys.stdout.write(m["raw"])
+    else:
+        print(json.dumps({"Digest": d, "Labels": m.get("labels") or None}))
+elif cmd == "list-tags":
+    repo = rest[0][len("docker://"):]
+    tags = [t.split(":", 1)[1] for t in state["tags"]
+            if t.split(":", 1)[0] == repo and t not in state.get("hidden", [])]
+    if not tags:
+        sys.exit("name unknown: repository name not known to registry")
+    print(json.dumps({"Repository": repo, "Tags": sorted(tags)}))
+elif cmd == "copy":
+    digestfile = None
+    pos = []
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--digestfile":
+            digestfile = rest[i + 1]
+            i += 2
+            continue
+        if not rest[i].startswith("--"):
+            pos.append(rest[i])
+        i += 1
+    src, dst = pos
+    m, d = resolve(src)
+    state["manifests"][d] = m
+    state["tags"][dst[len("docker://"):]] = d
+    save()
+    if digestfile:
+        open(digestfile, "w").write(d)
+else:
+    sys.exit(f"fake skopeo: unknown command {cmd}")
+"""
+
+# A fake gh: "gh api repos/<repo>/commits/main --jq .sha" prints $FAKE_MAIN_SHA.
+FAKE_GH = r"""#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "api repos/$GITHUB_REPOSITORY/commits/main --jq .sha" ]] || { echo "fake gh: $*" >&2; exit 2; }
+[[ -n "${FAKE_GH_FAIL:-}" ]] && { echo "HTTP 502" >&2; exit 1; }
+echo "$FAKE_MAIN_SHA"
+"""
 
 
 def _publish_script() -> str:
@@ -144,10 +237,15 @@ def _publish_script() -> str:
 
 def test_pve_assistant_publishes_release_tags():
     pve = next(m for m in PUBLISH["strategy"]["matrix"]["include"] if m["image"] == "pve-assistant")
-    assert pve == {"image": "pve-assistant", "pin": "images.pveAssistant", "releases": True}
-    assert all("releases" not in m for m in PUBLISH["strategy"]["matrix"]["include"] if m is not pve)
+    assert pve == {"image": "pve-assistant", "pin": "images.pveAssistant", "releases": True,
+                   "inputs": "pveAssistant.inputs"}
+    assert all("releases" not in m and "inputs" not in m
+               for m in PUBLISH["strategy"]["matrix"]["include"] if m is not pve)
     env = next(s["env"] for s in PUBLISH["steps"] if s.get("name") == "Publish")
     assert env["RELEASES"] == "${{ matrix.releases && 'true' || 'false' }}"
+    assert env["INPUTS_PIN"] == "${{ matrix.inputs || '' }}"
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    assert "inputs" in lock["pveAssistant"]   # the key the publish message names
 
 
 REPO = "ghcr.io/owner/dciab-pve-assistant"
@@ -166,12 +264,16 @@ INPUTS_A = "sha256:" + "a" * 64
 INPUTS_B = "sha256:" + "b" * 64
 
 
+SHA = "c0ffee" * 6 + "abcd"
+
+
 def _run_publish(tmp_path, registry: dict, image: dict, dest=REPO + ":9.2.9", releases="true",
-                 image_name="pve-assistant"):
+                 image_name="pve-assistant", main_sha=SHA, gh_fail=False):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "skopeo").write_text(FAKE_SKOPEO)
-    (bin_dir / "skopeo").chmod(0o755)
+    for name, text in (("skopeo", FAKE_SKOPEO), ("gh", FAKE_GH)):
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
     state = tmp_path / "registry.json"
     registry.setdefault("manifests", {})
     for tagged, m in list(registry.pop("by_tag", {}).items()):
@@ -185,8 +287,12 @@ def _run_publish(tmp_path, registry: dict, image: dict, dest=REPO + ":9.2.9", re
     (pub / "image.tar").write_text(json.dumps(image))
     env = {"GITHUB_REPOSITORY_OWNER": "Owner", "GITHUB_ACTOR": "bot", "GH_TOKEN": "t", "IMAGE": image_name,
            "PIN": "images.pveAssistant", "RELEASES": releases, "RUNNER_TEMP": str(tmp_path),
+           "INPUTS_PIN": "pveAssistant.inputs" if releases == "true" else "",
+           "GITHUB_REPOSITORY": "Owner/dciab", "GITHUB_SHA": SHA, "FAKE_MAIN_SHA": main_sha,
            "FAKE_REGISTRY": str(state),
            "PATH": f"{bin_dir}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"}
+    if gh_fail:
+        env["FAKE_GH_FAIL"] = "1"
     r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _publish_script()], env=env,
                        capture_output=True, text=True)
     log = (tmp_path / "registry.json.log").read_text() if (tmp_path / "registry.json.log").exists() else ""
@@ -198,7 +304,8 @@ def test_first_build_of_a_version_is_release_1(tmp_path):
     r, reg, _ = _run_publish(tmp_path, {}, new)
     assert r.returncode == 0, r.stdout + r.stderr
     assert reg["tags"] == {f"{REPO}:9.2.9-1": _digest("new"), f"{REPO}:9.2.9": _digest("new")}
-    assert f"pin it as bundle.lock images.pveAssistant: {REPO}:9.2.9-1@{_digest('new')}" in r.stdout
+    assert (f"pin it as bundle.lock images.pveAssistant: {REPO}:9.2.9-1@{_digest('new')}"
+            f"  and pveAssistant.inputs: {INPUTS_A}") in r.stdout
 
 
 def test_a_version_published_before_release_tags_becomes_release_1(tmp_path):
@@ -274,3 +381,127 @@ def test_other_images_keep_one_tag_per_recipe(tmp_path, published):
 def test_the_build_job_checks_the_inputs_label_and_version():
     dest = next(s for s in JOBS["pve-assistant"]["steps"] if s.get("id") == "dest")["run"]
     assert 'io.dciab.inputs' in dest and "-[0-9]+$" in dest
+
+
+# --- review fix round: reruns, older runs, registry errors ----------------------------------
+
+def _copies(log: str) -> list:
+    return [line for line in log.splitlines() if line.startswith("copy")]
+
+
+def test_a_rerun_after_dying_between_pushes_only_moves_the_version(tmp_path):
+    """M1: -2 was pushed, then the run died before 9.2.9 moved. The re-run pushes no -3."""
+    old, a = _manifest("old"), _manifest("A", INPUTS_A)
+    r, reg, log = _run_publish(tmp_path, {"by_tag": {f"{REPO}:9.2.9": old, f"{REPO}:9.2.9-1": old,
+                                                     f"{REPO}:9.2.9-2": a}},
+                               _manifest("rebuilt, same inputs", INPUTS_A))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"{REPO}:9.2.9-3" not in reg["tags"]
+    assert reg["tags"][f"{REPO}:9.2.9"] == reg["tags"][f"{REPO}:9.2.9-2"] == _digest("A")
+    assert _digest("rebuilt, same inputs") not in reg["manifests"]   # nothing pushed from the archive
+    assert [c for c in _copies(log) if "oci-archive:" in c] == []
+    assert f"pin it as bundle.lock images.pveAssistant: {REPO}:9.2.9-2@{_digest('A')}" in r.stdout
+
+
+def test_a_rerun_after_dying_before_the_first_move_creates_the_version(tmp_path):
+    """M1, first publish: -1 was pushed, 9.2.9 never was."""
+    r, reg, _ = _run_publish(tmp_path, {"by_tag": {f"{REPO}:9.2.9-1": _manifest("A", INPUTS_A)}},
+                             _manifest("rebuilt", INPUTS_A))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert reg["tags"] == {f"{REPO}:9.2.9-1": _digest("A"), f"{REPO}:9.2.9": _digest("A")}
+
+
+def test_an_older_run_reaching_publish_later_publishes_nothing(tmp_path):
+    """M2: main has moved on; its own run publishes."""
+    a = _manifest("A", INPUTS_A)
+    r, reg, log = _run_publish(tmp_path, {"by_tag": {f"{REPO}:9.2.9": a, f"{REPO}:9.2.9-1": a}},
+                               _manifest("older", INPUTS_B), main_sha="f" * 40)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "::notice::" in r.stdout and "its own run publishes" in r.stdout
+    assert log == ""   # not even a login
+    assert set(reg["tags"]) == {f"{REPO}:9.2.9", f"{REPO}:9.2.9-1"}
+
+
+@pytest.mark.parametrize("releases, image_name, dest", [
+    ("false", "backup", "ghcr.io/owner/dciab-backup:abc123"),
+    ("true", "pve-assistant", REPO + ":9.2.9"),
+])
+def test_only_mains_newest_commit_publishes_any_image(tmp_path, releases, image_name, dest):
+    r, reg, log = _run_publish(tmp_path, {}, _manifest("new", INPUTS_A), dest=dest, releases=releases,
+                               image_name=image_name, main_sha="f" * 40)
+    assert r.returncode == 0 and log == "" and reg["tags"] == {}, r.stdout + r.stderr
+
+
+def test_publish_fails_when_it_cant_read_main(tmp_path):
+    r, reg, log = _run_publish(tmp_path, {}, _manifest("new", INPUTS_A), gh_fail=True)
+    assert r.returncode != 0 and reg["tags"] == {} and log == ""
+
+
+def test_inputs_an_earlier_release_carries_neither_publish_nor_move_back(tmp_path):
+    """M2, second guard: A was -2, B is -3 and 9.2.9; a rerun of A's run changes nothing."""
+    old, a, b = _manifest("old"), _manifest("A", INPUTS_A), _manifest("B", INPUTS_B)
+    r, reg, log = _run_publish(tmp_path, {"by_tag": {f"{REPO}:9.2.9": b, f"{REPO}:9.2.9-1": old,
+                                                     f"{REPO}:9.2.9-2": a, f"{REPO}:9.2.9-3": b}},
+                               _manifest("A again", INPUTS_A))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "::notice::" in r.stdout and "9.2.9-2" in r.stdout
+    assert reg["tags"][f"{REPO}:9.2.9"] == _digest("B") and f"{REPO}:9.2.9-4" not in reg["tags"]
+    assert _copies(log) == []
+
+
+def test_a_registry_error_on_the_release_tag_fails_the_job(tmp_path):
+    """Minor 2: only "manifest unknown"/"not found" means the next release tag is free."""
+    cur = _manifest("cur", INPUTS_A)
+    registry = {"by_tag": {f"{REPO}:9.2.9": cur, f"{REPO}:9.2.9-1": cur},
+                "errors": {f"{REPO}:9.2.9-2": "unauthorized: authentication required"}}
+    r, reg, log = _run_publish(tmp_path, registry, _manifest("new", INPUTS_B))
+    assert r.returncode == 1 and "can't tell whether" in r.stdout + r.stderr
+    assert f"{REPO}:9.2.9-2" not in reg["tags"] and reg["tags"][f"{REPO}:9.2.9"] == _digest("cur")
+    assert _copies(log) == []
+
+
+@pytest.mark.parametrize("failing", ["9.2.9", "9.2.9-1"])
+def test_a_registry_error_reading_a_digest_fails_the_job(tmp_path, failing):
+    """Minor 1: digest_of fails the job instead of comparing an empty digest."""
+    a = _manifest("A", INPUTS_A)
+    registry = {"by_tag": {f"{REPO}:9.2.9": a, f"{REPO}:9.2.9-1": a},
+                "errors": {f"{REPO}:{failing}": "received unexpected HTTP status: 500"}}
+    r, reg, log = _run_publish(tmp_path, registry, _manifest("new", INPUTS_B))
+    assert r.returncode != 0, r.stdout
+    assert set(reg["tags"]) == {f"{REPO}:9.2.9", f"{REPO}:9.2.9-1"} and _copies(log) == []
+
+
+def test_a_registry_error_reading_an_earlier_releases_inputs_fails_the_job(tmp_path):
+    old, a, b = _manifest("old"), _manifest("A", INPUTS_A), _manifest("B", INPUTS_B)
+    registry = {"by_tag": {f"{REPO}:9.2.9": b, f"{REPO}:9.2.9-1": old, f"{REPO}:9.2.9-2": b},
+                "errors": {f"{REPO}:9.2.9-1": "received unexpected HTTP status: 500"}}
+    r, reg, log = _run_publish(tmp_path, registry, _manifest("C", "sha256:" + "c" * 64))
+    assert r.returncode != 0 and f"{REPO}:9.2.9-3" not in reg["tags"] and _copies(log) == []
+
+
+def test_a_move_that_doesnt_land_fails_the_job(tmp_path):
+    """move_to checks the moved tag's digest."""
+    registry = {"errors": {f"{REPO}:9.2.9": "received unexpected HTTP status: 500"}}
+    r, reg, _ = _run_publish(tmp_path, registry, _manifest("new", INPUTS_A))
+    assert r.returncode != 0
+    assert reg["tags"][f"{REPO}:9.2.9-1"] == _digest("new")   # the release stays; a re-run moves 9.2.9
+
+
+def test_no_command_substitution_is_echoed_or_compared_inline():
+    """Minor 1: a failure inside "$(...)" in an echo or a [[ ]] wouldn't fail the step."""
+    for line in _publish_script().splitlines():
+        if re.search(r"\$\((?!\()", line):   # $(...), not $((...))
+            assert re.match(r'\s*(local )?\w+="\$\(', line) or "if ! tags=" in line, line
+
+
+INPUTS_READ = """| jq -r '.Labels["io.dciab.inputs"] // ""'"""
+
+
+def test_the_build_job_reads_the_saved_label_as_publish_does():
+    """Minor 3: every PR reads io.dciab.inputs back from the archive the way publish does."""
+    save = next(s for s in JOBS["pve-assistant"]["steps"] if s.get("name", "").startswith("Save the tested image"))
+    assert f'skopeo inspect "oci-archive:$RUNNER_TEMP/publish/image.tar" {INPUTS_READ}' in save["run"]
+    assert "podman image inspect" in save["run"] and '[[ "$saved" == "$built" ]]' in save["run"]
+    script = _publish_script()
+    assert f'skopeo inspect "$1" {INPUTS_READ}' in script
+    assert 'inputs="$(inputs_of "oci-archive:$dir/image.tar")"' in script

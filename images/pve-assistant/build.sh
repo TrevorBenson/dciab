@@ -9,11 +9,13 @@
 # is reproducible from bundle.lock alone. Default tag: localhost/dciab/pve-assistant:<version>.
 #
 # The image is labelled with its inputs: io.dciab.inputs is the sha256 of the base image, the
-# keyring's sha256, the repository, the package version and the Containerfile, and
-# io.dciab.inputs.* hold each value. CI's publish job compares io.dciab.inputs with the
-# published <version> tag's: a release (<version>-N) is published only when the inputs
-# changed, since two builds of the same inputs aren't byte for byte the same image
-# (docs/VERSIONING.md). --print-inputs prints the labels without building.
+# keyring's sha256, the repository, the package version, the Containerfile and this script
+# (it sets the build arguments and labels), and io.dciab.inputs.* hold each value. CI's
+# publish job compares io.dciab.inputs with the published <version> tag's: a release
+# (<version>-N) is published only when the inputs changed, since two builds of the same
+# inputs aren't byte for byte the same image (docs/VERSIONING.md). --print-inputs prints the
+# labels without building; bundle.lock pveAssistant.inputs records io.dciab.inputs of the
+# pinned image.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,8 +46,9 @@ tag="${tag:-localhost/dciab/pve-assistant:${version:-unpinned}}"
 
 # The inputs, one per line, in a fixed order; io.dciab.inputs is their sha256.
 containerfile="sha256:$(sha256sum "$HERE/Containerfile" | cut -d' ' -f1)"
-inputs_text="$(printf 'base=%s\nkeyringSHA256=%s\nrepository=%s\nversion=%s\ncontainerfile=%s\n' \
-  "$base" "$keyring_sha" "$repo" "$version" "$containerfile")"
+build_script="sha256:$(sha256sum "$HERE/build.sh" | cut -d' ' -f1)"
+inputs_text="$(printf 'base=%s\nkeyringSHA256=%s\nrepository=%s\nversion=%s\ncontainerfile=%s\nbuildScript=%s\n' \
+  "$base" "$keyring_sha" "$repo" "$version" "$containerfile" "$build_script")"
 inputs="sha256:$(printf '%s\n' "$inputs_text" | sha256sum | cut -d' ' -f1)"
 labels=(
   "io.dciab.inputs=$inputs"
@@ -54,6 +57,7 @@ labels=(
   "io.dciab.inputs.repository=$repo"
   "io.dciab.inputs.version=$version"
   "io.dciab.inputs.containerfile=$containerfile"
+  "io.dciab.inputs.buildScript=$build_script"
 )
 if [[ "$print_inputs" == true ]]; then
   printf '%s\n' "${labels[@]}"

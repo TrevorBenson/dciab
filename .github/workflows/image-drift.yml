@@ -3,8 +3,12 @@ name: pinned base image drift
 # Reports, once a week, the image references bundle.lock pins whose upstream tag now serves
 # another digest (debian:trixie-slim, rockylinux:10-minimal, ...): hack/check_image_digests.py
 # --drift. It only reports: it opens or updates one issue listing them, and closes that issue
-# once nothing has drifted. The PR gate (ci.yml, image-digests) checks only that every
-# reference is pinned by digest and that the digest still resolves.
+# once nothing has drifted. The issue is found by a hidden marker in its body, so a changed
+# title or label doesn't open a second one. A run where references only couldn't be checked
+# (a registry outage) opens no issue: its title would claim drift that wasn't seen. It updates
+# an open one, and the run's summary and a warning show the errors; next week's run retries.
+# The PR gate (ci.yml, image-digests) checks only that every reference is pinned by digest and
+# that the digest still resolves.
 on:
   schedule:
     - cron: "17 5 * * 1"   # Mondays, 05:17 UTC
@@ -28,7 +32,9 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - uses: actions/setup-python@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install pyyaml
@@ -42,19 +48,23 @@ jobs:
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/drift.md"
-          # REST only: one open issue with exactly this title (pull requests left out).
-          number="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&labels=tooling&per_page=100" \
-            --jq ".[] | select(.pull_request == null and .title == env.TITLE) | .number" | awk "NR == 1")"
+          # REST only: the open issue (pull requests left out) whose body carries the report's
+          # marker, or else the one with this title, whatever its labels.
+          number="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+            --jq '.[] | select(.pull_request == null and (((.body // "") | contains("<!-- dciab:image-drift")) or .title == env.TITLE)) | .number' \
+            | awk "NR == 1")"
           if [[ -s "$report" ]]; then
             printf '\n_Checked by [this run](%s)._\n' "$RUN_URL" >> "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
             if [[ -n "$number" ]]; then
               gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$number" -F "body=@$report" >/dev/null
               echo "updated #$number"
+            elif head -n1 "$report" | grep -q ' drifted=0 '; then
+              echo "::warning::some pinned references couldn't be checked (see the summary); no drift seen, so no issue opened"
             else
               gh api "repos/$GITHUB_REPOSITORY/issues" -f "title=$TITLE" -F "body=@$report" -f "labels[]=tooling" \
                 --jq '"opened #\(.number)"'
             fi
-            cat "$report" >> "$GITHUB_STEP_SUMMARY"
           elif [[ -n "$number" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" \
               -f "body=Every pinned reference matches its upstream tag again ($RUN_URL)." >/dev/null

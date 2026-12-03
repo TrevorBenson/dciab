@@ -11,8 +11,10 @@ reason to fail every pull request. For an entry without a digest it prints the p
 reference to use.
 
 --drift compares each pinned digest with what its tag serves now and lists those that moved
-(reference, pinned digest, current digest). It always exits 0 once it has checked them;
-.github/workflows/image-drift.yml turns the report into one issue. DCiaB's own images (OWN)
+(reference, pinned digest, current digest), each reference once with every pin it backs. It
+always exits 0 once it has checked them; .github/workflows/image-drift.yml turns the report
+into one issue, found by the hidden marker on the report's first line, which also counts what
+drifted and what couldn't be checked. DCiaB's own images (OWN)
 are left out: their tags don't move upstream, and the pins job tracks them. --report writes
 the report as Markdown, only when something drifted or couldn't be checked.
 
@@ -87,7 +89,11 @@ def gate(lock: dict) -> int:
             continue
         repo, tag, pinned = split(ref)
         if not pinned:
-            print(f"{name}: {ref} is not pinned; use {ref}@{registry_digest(ref)}")
+            try:
+                use = f"; use {ref}@{registry_digest(ref)}"
+            except subprocess.CalledProcessError as exc:
+                use = f" (and the registry doesn't serve it: {(exc.stderr or b'').decode(errors='replace').strip()})"
+            print(f"{name}: {ref} is not pinned{use}")
             failed = True
             continue
         try:
@@ -106,15 +112,19 @@ def gate(lock: dict) -> int:
 
 
 def drift(lock: dict) -> Tuple[List[Tuple[str, str, str, str]], List[Tuple[str, str, str]]]:
-    """([(name, tagged ref, pinned, current)] that moved, [(name, ref, error)] not checked)."""
+    """([(names, tagged ref, pinned, current)] that moved, [(names, ref, error)] not checked).
+    A reference several pins share is looked up once; names lists them all ("a, b")."""
     moved, errors = [], []
+    by_ref = {}
     for name, ref in entries(lock):
         if not ref or name in OWN:
             continue
         repo, tag, pinned = split(ref)
         if not tag or not pinned:
             continue   # nothing to compare: pinned by digest alone, or unpinned (the gate's job)
-        tagged = f"{repo}:{tag}"
+        by_ref.setdefault((f"{repo}:{tag}", pinned), []).append(name)
+    for (tagged, pinned), names in by_ref.items():
+        name = ", ".join(names)
         try:
             current = registry_digest(tagged)
         except subprocess.CalledProcessError as exc:
@@ -128,15 +138,25 @@ def drift(lock: dict) -> Tuple[List[Tuple[str, str, str, str]], List[Tuple[str, 
     return moved, errors
 
 
+MARKER = "<!-- dciab:image-drift"   # image-drift.yml finds its issue by it, whatever its title or labels
+
+
+def names_md(names: str) -> str:
+    return ", ".join(f"`{n}`" for n in names.split(", "))
+
+
 def report(moved, errors) -> str:
-    lines = ["Pinned references in `bundle.lock` whose upstream tag now serves another digest. "
+    lines = [f"{MARKER} drifted={len(moved)} errors={len(errors)} -->", "",
+             "Pinned references in `bundle.lock` whose upstream tag now serves another digest. "
              "Re-pin them in a PR once the new build is reviewed; rebuild the images built from a "
              "base that moved (`hack/check_image_digests.py --drift`).", ""]
     if moved:
         lines += ["| bundle.lock | Reference | Pinned digest | Current digest |", "| --- | --- | --- | --- |"]
-        lines += [f"| `{n}` | `{t}` | `{p}` | `{c}` |" for n, t, p, c in moved]
+        lines += [f"| {names_md(n)} | `{t}` | `{p}` | `{c}` |" for n, t, p, c in moved]
+    else:
+        lines += ["Nothing drifted in this run."]
     if errors:
-        lines += ["", "Couldn't check:", ""] + [f"- `{n}` (`{t}`): {e or 'error'}" for n, t, e in errors]
+        lines += ["", "Couldn't check:", ""] + [f"- {names_md(n)} (`{t}`): {e or 'error'}" for n, t, e in errors]
     return "\n".join(lines) + "\n"
 
 

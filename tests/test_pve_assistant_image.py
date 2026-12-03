@@ -31,13 +31,15 @@ def test_print_inputs_labels_every_input_and_their_sha256():
     labels = _inputs()
     p = LOCK["pveAssistant"]
     containerfile = "sha256:" + hashlib.sha256((BUILD.parent / "Containerfile").read_bytes()).hexdigest()
+    build_script = "sha256:" + hashlib.sha256(BUILD.read_bytes()).hexdigest()
     assert labels["io.dciab.inputs.base"] == p["baseImage"]
     assert labels["io.dciab.inputs.keyringSHA256"] == p["keyringSHA256"]
     assert labels["io.dciab.inputs.repository"] == p["repository"]
     assert labels["io.dciab.inputs.version"] == p["version"]
     assert labels["io.dciab.inputs.containerfile"] == containerfile
+    assert labels["io.dciab.inputs.buildScript"] == build_script
     text = (f"base={p['baseImage']}\nkeyringSHA256={p['keyringSHA256']}\nrepository={p['repository']}\n"
-            f"version={p['version']}\ncontainerfile={containerfile}\n")
+            f"version={p['version']}\ncontainerfile={containerfile}\nbuildScript={build_script}\n")
     assert labels["io.dciab.inputs"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -48,19 +50,28 @@ def _copy_recipe(tmp_path, lock):
     return tmp_path / "images" / "pve-assistant" / "build.sh"
 
 
-@pytest.mark.parametrize("change", ["base", "containerfile", "version", "same"])
+@pytest.mark.parametrize("change", ["base", "containerfile", "build.sh", "version", "same", "recorded inputs"])
 def test_the_inputs_label_changes_only_with_an_input(tmp_path, change):
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     if change == "base":
         lock["pveAssistant"]["baseImage"] = lock["pveAssistant"]["baseImage"].split("@")[0] + "@sha256:" + "0" * 64
     elif change == "version":
         lock["pveAssistant"]["version"] = "9.2.10"
+    elif change == "recorded inputs":   # pveAssistant.inputs records the label: not an input itself
+        lock["pveAssistant"]["inputs"] = "sha256:" + "f" * 64
     build = _copy_recipe(tmp_path, lock)
-    if change == "containerfile":
-        cf = build.parent / "Containerfile"
-        cf.write_text(cf.read_text() + "# a change\n")
+    if change in ("containerfile", "build.sh"):   # a comment-only edit counts too (docs/VERSIONING.md)
+        f = build.parent / ("Containerfile" if change == "containerfile" else "build.sh")
+        f.write_text(f.read_text() + "# a change\n")
     before, after = _inputs()["io.dciab.inputs"], _inputs(build)["io.dciab.inputs"]
-    assert (before == after) == (change == "same")
+    assert (before == after) == (change in ("same", "recorded inputs"))
+
+
+def test_recorded_inputs_are_a_label_value_or_empty():
+    """pveAssistant.inputs: io.dciab.inputs of the pinned image, or empty for a build made
+    before the label (#250)."""
+    recorded = LOCK["pveAssistant"]["inputs"]
+    assert recorded == "" or re.fullmatch(r"sha256:[0-9a-f]{64}", recorded), recorded
 
 
 def test_build_labels_the_image_with_its_inputs():
@@ -84,6 +95,17 @@ def test_pinned_assistant_is_a_release_tag():
     version = re.escape(LOCK["pveAssistant"]["version"])
     assert re.search(rf":{version}-[0-9]+@sha256:[0-9a-f]{{64}}$", ref), \
         "pin the release tag CI's publish job printed: images.pveAssistant: <repo>:<version>-N@sha256:..."
+
+
+@pytest.mark.pin_lag
+def test_pinned_assistant_is_built_from_these_inputs():
+    """pveAssistant.inputs is the pinned image's io.dciab.inputs; it must be what these pins and
+    this recipe compute, or the pin is a build of older inputs. Fails after an input changes
+    until the release main publishes is pinned: images.pveAssistant and pveAssistant.inputs,
+    both from the publish job's message."""
+    assert LOCK["pveAssistant"].get("inputs") == _inputs()["io.dciab.inputs"], \
+        "images/pve-assistant's inputs changed: pin the release CI publishes on main, " \
+        "images.pveAssistant and pveAssistant.inputs (build.sh --print-inputs)"
 
 
 # --- every reader of images.pveAssistant accepts the release-tagged form ----------------------
