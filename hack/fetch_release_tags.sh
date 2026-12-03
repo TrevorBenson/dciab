@@ -10,15 +10,28 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+# Never waits on a person or a dead link (a pre-push hook mustn't hang): no password or
+# passphrase prompt, a 10-second SSH connect timeout (added to the ssh command git would use),
+# and a bound on the whole fetch where timeout(1) exists. DCIAB_FETCH_TAGS_TIMEOUT sets the tag
+# fetch's bound (seconds).
+ssh_cmd="${GIT_SSH_COMMAND:-$(git config --get core.sshCommand || echo ssh)}"
+fetch() {   # fetch SECONDS ARGS...: git fetch ARGS, non-interactive and bounded
+  local seconds="$1"; shift
+  local bound=()
+  if command -v timeout >/dev/null; then bound=(timeout "$seconds"); fi
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh_cmd -o BatchMode=yes -o ConnectTimeout=10" \
+    ${bound[@]+"${bound[@]}"} git fetch --quiet "$@"   # an empty array, safely in bash 3.2 too
+}
+
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
   echo "shallow clone: fetching the full history and tags"
-  if ! git fetch --quiet --unshallow --tags; then
+  if ! fetch 300 --unshallow --tags; then
     echo "fetch_release_tags.sh: git fetch --unshallow --tags failed; the check needs the full history" >&2
     exit 1
   fi
-elif [[ -z "$(git remote)" ]] || ! git fetch --quiet --tags 2>/dev/null; then
+elif [[ -z "$(git remote)" ]] || ! fetch "${DCIAB_FETCH_TAGS_TIMEOUT:-30}" --tags 2>/dev/null; then
   # With no remote, git fetch does nothing and succeeds: say so too.
-  echo "warning: git fetch --tags failed (offline, or no remote): the release tags here may be out of date" >&2
+  echo "warning: git fetch --tags failed (offline, timed out, or no remote): the release tags here may be out of date" >&2
 fi
 
 if [[ -z "$(git tag --list 'v*' | head -n 1)" ]]; then

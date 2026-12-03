@@ -66,7 +66,7 @@ def fake_oras(layout_digest=None):
     """An oras cp --to-oci-layout that records the image in the layout's index.json."""
     calls = []
 
-    def runner(cmd):
+    def runner(cmd, **kw):
         calls.append(cmd)
         ref, dest = cmd[-2], cmd[-1]
         path, name = dest.rsplit(":", 1)
@@ -375,7 +375,7 @@ def test_copy_tries_the_docker_hub_mirror_first_then_docker_hub(tmp_path, monkey
     ok, calls = fake_oras()
     attempts = []
 
-    def mirror_misses(cmd):
+    def mirror_misses(cmd, **kw):
         attempts.append(cmd[3])
         if cmd[3].startswith("mirror.gcr.io/"):
             raise subprocess.CalledProcessError(1, cmd)
@@ -399,7 +399,7 @@ def test_copy_with_a_mirror_still_gives_up_after_three_rounds(tmp_path, monkeypa
     monkeypatch.setenv("DCIAB_MIRROR_DOCKER_IO", "mirror.gcr.io")
     calls = []
 
-    def down(cmd):
+    def down(cmd, **kw):
         calls.append(cmd)
         raise subprocess.CalledProcessError(1, cmd)
     with pytest.raises(subprocess.CalledProcessError):
@@ -481,7 +481,7 @@ def test_a_stalled_mirror_falls_back_to_docker_hub(tmp_path, monkeypatch):
     ok, _ = fake_oras()
     tried = []
 
-    def mirror_stalls(cmd):
+    def mirror_stalls(cmd, **kw):
         tried.append(cmd[3])
         if cmd[3].startswith("mirror.gcr.io/"):
             raise subprocess.TimeoutExpired(cmd, 300)
@@ -491,19 +491,113 @@ def test_a_stalled_mirror_falls_back_to_docker_hub(tmp_path, monkeypatch):
     assert tried == [f"mirror.gcr.io/coredns/coredns@{D1}", f"docker.io/coredns/coredns@{D1}"]
 
 
-def test_each_oras_cp_attempt_is_bounded(monkeypatch):
+def test_only_mirror_attempts_are_bounded(tmp_path, monkeypatch):
+    """The mirror gets ORAS_CP_TIMEOUT; Docker Hub, the last source, has no bound: a large image
+    (caddy, every platform, ~5 GB) outlasts it on the lab's link and has nothing to fall back to."""
+    monkeypatch.setenv("DCIAB_MIRROR_DOCKER_IO", "mirror.gcr.io")
+    ok, _ = fake_oras()
+    seen = []
+
+    def mirror_misses(cmd, **kw):
+        seen.append((cmd[3].split("/")[0], kw))
+        if cmd[3].startswith("mirror.gcr.io/"):
+            raise subprocess.CalledProcessError(1, cmd)
+        return ok(cmd)
+    archive.copy_images([{"image": f"docker.io/library/caddy:2@{D1}", "digest": "pinned"}], tmp_path,
+                        runner=mirror_misses)
+    assert seen == [("mirror.gcr.io", {"timeout": archive.ORAS_CP_TIMEOUT}), ("docker.io", {})]
+
+
+def test_a_single_source_is_never_bounded(tmp_path, monkeypatch):
+    """No mirror (the lab), or not Docker Hub: every attempt runs to its end, as before #264."""
+    monkeypatch.delenv("DCIAB_MIRROR_DOCKER_IO", raising=False)
+    ok, _ = fake_oras()
+    seen = []
+
+    def runner(cmd, **kw):
+        seen.append(kw)
+        return ok(cmd)
+    for i, image in enumerate((f"docker.io/library/caddy:2@{D1}", f"ghcr.io/x/y:1@{D2}")):
+        archive.copy_images([{"image": image, "digest": "pinned"}], tmp_path / str(i), runner=runner)
+    assert seen == [{}, {}]
+
+
+def test_run_oras_passes_its_bound_on(monkeypatch):
     seen = {}
 
     def fake_run(cmd, **kw):
         seen.update(kw)
         return done()
     monkeypatch.setattr(archive.subprocess, "run", fake_run)
-    archive.run_timed(["oras", "cp"])
-    assert seen["timeout"] == archive.ORAS_CP_TIMEOUT and seen["check"] is True
-    monkeypatch.setenv("DCIAB_ORAS_CP_TIMEOUT", "42")
-    archive.run_timed(["oras", "cp"])
+    archive.run_oras(["oras", "cp"])
+    assert seen["timeout"] is None and seen["check"] is True
+    archive.run_oras(["oras", "cp"], timeout=42)
     assert seen["timeout"] == 42
-    assert archive.copy_images.__defaults__[1] is archive.run_timed   # the default runner
+    assert archive.copy_images.__defaults__[1] is archive.run_oras   # the default runner
+
+
+@pytest.mark.parametrize("value,want", [(None, 300), ("", 300), ("42", 42), (" 42 ", 42), ("0", None)])
+def test_the_mirror_bound_setting(monkeypatch, value, want):
+    if value is None:
+        monkeypatch.delenv("DCIAB_ORAS_CP_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("DCIAB_ORAS_CP_TIMEOUT", value)
+    assert archive.oras_cp_timeout() == want
+
+
+@pytest.mark.parametrize("value", ["5m", "-1", "1.5", "abc"])
+def test_a_bad_mirror_bound_is_a_clear_error(tmp_path, monkeypatch, capsys, value):
+    monkeypatch.setenv("DCIAB_ORAS_CP_TIMEOUT", value)
+    inv = tmp_path / "images.yaml"
+    inv.write_text(yaml.safe_dump({"images": []}))
+    assert archive.main(["images", "--inventory", str(inv), "--out", str(tmp_path / "out")]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("archive: DCIAB_ORAS_CP_TIMEOUT=") and "Traceback" not in err
+    # Other commands don't read it.
+    assert archive.main(["sums", "--out", str(tmp_path / "out2")]) == 0
+
+
+def test_main_passes_the_mirror_bound_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("DCIAB_ORAS_CP_TIMEOUT", "0")
+    got = {}
+    monkeypatch.setattr(archive, "copy_images", lambda *a, **kw: got.update(kw))
+    inv = tmp_path / "images.yaml"
+    inv.write_text(yaml.safe_dump({"images": []}))
+    assert archive.main(["images", "--inventory", str(inv), "--out", str(tmp_path / "out")]) == 0
+    assert got["mirror_timeout"] is None
+
+
+def test_a_stalled_attempt_leaves_no_partial_downloads(tmp_path, monkeypatch):
+    """oras killed mid-copy leaves partial blobs in the layout's ingest/ folder: removed."""
+    monkeypatch.setenv("DCIAB_MIRROR_DOCKER_IO", "mirror.gcr.io")
+    ok, _ = fake_oras()
+    ingest = tmp_path / "images" / "ingest"
+    seen = []
+
+    def mirror_stalls(cmd, **kw):
+        if cmd[3].startswith("mirror.gcr.io/"):
+            ingest.mkdir(parents=True, exist_ok=True)
+            (ingest / "partial").write_bytes(b"half a layer")
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        seen.append(ingest.exists())
+        return ok(cmd)
+    archive.copy_images([{"image": f"docker.io/library/caddy:2@{D1}", "digest": "pinned"}], tmp_path,
+                        runner=mirror_stalls)
+    assert seen == [False] and not ingest.exists()
+
+
+def test_sums_and_package_leave_out_the_layouts_ingest_folder(tmp_path):
+    """Belt and braces: an ingest/ folder left in the layout is never summed or shipped. It isn't
+    part of the OCI image layout (oci-layout, index.json, blobs/)."""
+    (tmp_path / "images" / "ingest").mkdir(parents=True)
+    (tmp_path / "images" / "ingest" / "partial").write_bytes(b"x")
+    (tmp_path / "images" / "index.json").write_text("{}")
+    (tmp_path / "charts" / "ingest").mkdir(parents=True)   # only the layout's ingest/ is a work folder
+    (tmp_path / "charts" / "ingest" / "a.tgz").write_bytes(b"y")
+    listed = [line.split()[1] for line in archive.write_sums(tmp_path).read_text().splitlines()]
+    assert listed == ["charts/ingest/a.tgz", "images/index.json"]
+    assert archive.work_file(Path("images/ingest/partial")) and not archive.work_file(Path("images/index.json"))
+    assert archive.work_file(Path(".lock"))
 
 
 def test_a_copy_that_stalls_every_time_fails_cleanly(tmp_path, monkeypatch, capsys):
@@ -548,6 +642,19 @@ def test_docker_mirror_refuses_a_broken_file_and_a_bare_host(tmp_path):
     assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 1
     assert daemon.read_text() == "{not json"
     assert drm.main([str(daemon), "mirror.gcr.io"]) == 2
+
+
+def test_docker_mirror_takes_a_blank_file_and_a_single_mirror_string(tmp_path):
+    daemon = tmp_path / "daemon.json"
+    daemon.write_text("  \n")
+    assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 0
+    assert json.loads(daemon.read_text()) == {"registry-mirrors": ["https://mirror.gcr.io"]}
+    daemon.write_text(json.dumps({"registry-mirrors": "https://x"}))
+    assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 0
+    assert json.loads(daemon.read_text()) == {"registry-mirrors": ["https://mirror.gcr.io", "https://x"]}
+    daemon.write_text(json.dumps({"registry-mirrors": "https://mirror.gcr.io"}))
+    assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 0
+    assert json.loads(daemon.read_text()) == {"registry-mirrors": "https://mirror.gcr.io"}   # unchanged
 
 
 def test_kind_on_docker_goes_through_the_mirror():

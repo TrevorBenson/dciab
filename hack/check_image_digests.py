@@ -19,9 +19,10 @@ are left out: their tags don't move upstream, and the pins job tracks them. --re
 the report as Markdown, only when something drifted or couldn't be checked.
 
 Both need skopeo and registry access, so they run in CI. Every lookup goes through
-registry_digest(), which retries a rate limit (429, toomanyrequests), a 5xx or a stalled lookup
-with backoff, within one time budget for the whole run (#264): hosted runners share addresses,
-and Docker Hub limits anonymous pulls per address. Tag lookups stay on Docker Hub, never a
+registry_digest(), which retries a rate limit (429, toomanyrequests), a 5xx, a network error or a
+stalled lookup with backoff, within one retry budget for the whole run, and fails every lookup at
+once after the run's deadline (DEADLINE), so CI's job timeout holds (#264): hosted runners share
+addresses, and Docker Hub limits anonymous pulls per address. Tag lookups stay on Docker Hub, never a
 mirror, whose cached tag can be stale. When REGISTRY_AUTH_FILE names an auth file (CI writes
 one when the repository has a read-only Docker Hub token), skopeo reads it; otherwise it pulls
 anonymously.
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import re
 import subprocess
 import sys
@@ -73,33 +75,58 @@ def split(ref: str) -> Tuple[str, str, str]:
     return repo, tag, digest
 
 
-# A lookup that may succeed if tried again: a rate limit or a server error. "manifest unknown"
-# or "unauthorized" fails at once.
+# A lookup that may succeed if tried again: a rate limit, a server error or a network error.
+# "manifest unknown" or "unauthorized" fails at once.
 TRANSIENT = re.compile(rb"toomanyrequests|too many requests|\b429\b|unexpected HTTP status: 5\d\d"
-                       rb"|\b50[0234] (?:Internal|Bad Gateway|Service Unavailable|Gateway Time)", re.I)
+                       rb"|\b50[0234] (?:Internal|Bad Gateway|Service Unavailable|Gateway Time)"
+                       rb"|connection reset by peer|connection refused|i/o timeout|TLS handshake timeout"
+                       rb"|\bEOF\b", re.I)
 LOOKUP_TIMEOUT = 60      # seconds for one skopeo inspect; a stalled lookup counts as transient
 BACKOFF = (5, 15, 30)    # seconds before each retry of one lookup
-RETRY_BUDGET = 180       # seconds of backoff and stalls for the whole run's retries, so the job's timeout holds
+RETRY_BUDGET = 180       # seconds of backoff and stalls all the run's retries may spend together
+# Seconds from the run's first lookup after which every lookup fails at once, so the run ends
+# inside the CI jobs' timeouts (image-digests: 10 minutes) with its own report, whatever mix of
+# slow answers, stalls and retries it met.
+DEADLINE = 420
 
 _budget = {"left": RETRY_BUDGET}
+_deadline = {"at": None}
+
+
+class DeadlinePassed(subprocess.CalledProcessError):
+    """A lookup not tried because the run's DEADLINE passed."""
+
+
+def time_left() -> float:
+    """Seconds until the run's lookup deadline; the first call starts the clock."""
+    now = time.monotonic()
+    if _deadline["at"] is None:
+        _deadline["at"] = now + DEADLINE
+    return _deadline["at"] - now
 
 
 def skopeo_raw(ref: str, run=None, sleep=None) -> bytes:
-    """skopeo inspect --raw docker://ref, retried with backoff while the error is transient and
-    the run's retry budget lasts. Raises CalledProcessError (a timeout becomes one) when it gives up."""
+    """skopeo inspect --raw docker://ref, retried with backoff while the error is transient, the
+    run's retry budget lasts and its deadline hasn't passed. Raises CalledProcessError (a timeout
+    becomes one; DeadlinePassed once the deadline has passed) when it gives up."""
     run, sleep = run or subprocess.run, sleep or time.sleep
     cmd = ["skopeo", "inspect", "--raw", f"docker://{ref}"]
     for attempt in range(len(BACKOFF) + 1):
+        left = time_left()
+        if left <= 0:
+            raise DeadlinePassed(124, cmd, stderr=(f"not looked up: the run's {DEADLINE}s deadline for "
+                                                   "registry lookups passed").encode())
+        timeout = LOOKUP_TIMEOUT if left >= LOOKUP_TIMEOUT else max(1, math.ceil(left))
         try:
-            return run(cmd, check=True, capture_output=True, timeout=LOOKUP_TIMEOUT).stdout
+            return run(cmd, check=True, capture_output=True, timeout=timeout).stdout
         except subprocess.TimeoutExpired:
-            err = subprocess.CalledProcessError(124, cmd, stderr=f"timed out after {LOOKUP_TIMEOUT}s".encode())
-            _budget["left"] -= LOOKUP_TIMEOUT   # a stall spends the retry budget too
+            err = subprocess.CalledProcessError(124, cmd, stderr=f"timed out after {timeout}s".encode())
+            _budget["left"] -= timeout   # a stall spends the retry budget too
         except subprocess.CalledProcessError as exc:
             err = exc
             if not TRANSIENT.search(exc.stderr or b""):
                 raise
-        if attempt == len(BACKOFF) or _budget["left"] < BACKOFF[attempt]:
+        if attempt == len(BACKOFF) or _budget["left"] < BACKOFF[attempt] or time_left() < BACKOFF[attempt]:
             raise err
         wait = BACKOFF[attempt]
         _budget["left"] -= wait
@@ -133,6 +160,8 @@ def gate(lock: dict) -> int:
         if not pinned:
             try:
                 use = f"; use {ref}@{registry_digest(ref)}"
+            except DeadlinePassed:
+                use = ""
             except subprocess.CalledProcessError as exc:
                 use = f" (and the registry doesn't serve it: {(exc.stderr or b'').decode(errors='replace').strip()})"
             print(f"{name}: {ref} is not pinned{use}")
@@ -142,7 +171,10 @@ def gate(lock: dict) -> int:
             actual = registry_digest(f"{repo}@{pinned}")
         except subprocess.CalledProcessError as exc:
             err = (exc.stderr or b"").decode(errors="replace").strip()
-            print(f"{name}: {ref}: the registry doesn't serve {pinned} any more ({err})")
+            if isinstance(exc, DeadlinePassed):
+                print(f"{name}: {ref}: not checked ({err})")
+            else:
+                print(f"{name}: {ref}: the registry doesn't serve {pinned} any more ({err})")
             failed = True
             continue
         if actual != pinned:

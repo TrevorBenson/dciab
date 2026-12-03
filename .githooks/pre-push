@@ -4,7 +4,7 @@
 # check.sh tests the working tree, not the commits being pushed: uncommitted changes get a warning.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
-if [[ -n "$(git -C "$root" status --porcelain)" ]]; then
+if [[ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]]; then
   echo "pre-push: warning: the working tree has uncommitted changes; check.sh tests them, not the commits being pushed" >&2
 fi
 exec "$root/hack/check.sh"

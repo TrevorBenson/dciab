@@ -275,6 +275,12 @@ class FakeRun:
         return subprocess.CompletedProcess(cmd, 0, stdout=b"m")
 
 
+@pytest.fixture(autouse=True)
+def fresh_deadline(monkeypatch):
+    """Each test starts the run's lookup deadline afresh."""
+    monkeypatch.setitem(cid._deadline, "at", None)
+
+
 @pytest.fixture
 def budget(monkeypatch):
     monkeypatch.setitem(cid._budget, "left", cid.RETRY_BUDGET)
@@ -282,7 +288,12 @@ def budget(monkeypatch):
 
 
 @pytest.mark.parametrize("err", [TOO_MANY, b"received unexpected HTTP status: 503 Service Unavailable",
-                                 b"429 Too Many Requests", b"502 Bad Gateway", "timeout"])
+                                 b"429 Too Many Requests", b"502 Bad Gateway", "timeout",
+                                 b"read tcp 10.1.0.4:41234->44.208.254.194:443: read: connection reset by peer",
+                                 b"dial tcp 44.208.254.194:443: i/o timeout",
+                                 b"net/http: TLS handshake timeout",
+                                 b"pinging container registry registry-1.docker.io: Get \"https://x/v2/\": EOF",
+                                 b"dial tcp 127.0.0.1:443: connect: connection refused"])
 def test_a_transient_error_is_retried_with_backoff(budget, err):
     run, slept = FakeRun(err, err), []
     assert cid.skopeo_raw(DEBIAN, run=run, sleep=slept.append) == b"m"
@@ -344,6 +355,12 @@ def test_gate_and_drift_jobs_log_in_with_the_optional_token():
                                         "token": "${{ secrets.DOCKERHUB_TOKEN }}"}
 
 
+def test_drift_job_removes_the_auth_file_whatever_happened():
+    steps = yaml.safe_load((ROOT / ".github/workflows/image-drift.yml").read_text())["jobs"]["drift"]["steps"]
+    last = steps[-1]
+    assert last["if"] == "always()" and last["run"] == 'rm -f "$RUNNER_TEMP/dciab-dockerhub-auth.json"'
+
+
 FAKE_SKOPEO = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$SKOPEO_LOG"
 cat > "$SKOPEO_LOG.stdin"
@@ -385,3 +402,49 @@ def test_dockerhub_login_action(tmp_path, user, token, exit_code, authed):
         assert env_file.read_text() == f"REGISTRY_AUTH_FILE={tmp_path}/dciab-dockerhub-auth.json\n"
     else:
         assert env_file.read_text() == "" and "::warning::" in r.stdout
+
+
+class Clock:
+    """time.monotonic for skopeo_raw, moved by hand."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_lookups_fail_at_once_after_the_runs_deadline(budget, monkeypatch, tmp_path, capsys):
+    """The 10-minute job timeout holds: past DEADLINE, every remaining lookup fails without a call,
+    and the gate says it wasn't checked (not that the registry lost the digest)."""
+    import subprocess
+    clock = Clock()
+    monkeypatch.setattr(cid.time, "monotonic", clock)
+    run = FakeRun()
+    assert cid.skopeo_raw(DEBIAN, run=run) == b"m"          # starts the clock
+    clock.now += cid.DEADLINE - 10
+    cid.skopeo_raw(DEBIAN, run=run)
+    assert run.calls[-1][1]["timeout"] == 10                 # a lookup never outlasts the deadline
+    clock.now += 10
+    with pytest.raises(cid.DeadlinePassed) as exc:
+        cid.skopeo_raw(DEBIAN, run=run)
+    assert isinstance(exc.value, subprocess.CalledProcessError) and len(run.calls) == 2
+    assert f"the run's {cid.DEADLINE}s deadline" in exc.value.stderr.decode()
+    monkeypatch.setattr(cid.subprocess, "run", run)
+    _lock(tmp_path, monkeypatch, {"images": {"x": f"example.org/x:1@{OLD}", "y": "example.org/y:1"}})
+    assert cid.main([]) == 1 and len(run.calls) == 2
+    out = capsys.readouterr().out
+    assert f"images.x: example.org/x:1@{OLD}: not checked (not looked up: the run's" in out
+    assert "images.y: example.org/y:1 is not pinned\n" in out
+
+
+def test_no_retry_waits_past_the_deadline(budget, monkeypatch):
+    import subprocess
+    clock = Clock()
+    monkeypatch.setattr(cid.time, "monotonic", clock)
+    cid.time_left()
+    clock.now += cid.DEADLINE - cid.BACKOFF[0] + 1
+    run, slept = FakeRun(TOO_MANY, TOO_MANY), []
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        cid.skopeo_raw(DEBIAN, run=run, sleep=slept.append)
+    assert slept == [] and len(run.calls) == 1 and not isinstance(exc.value, cid.DeadlinePassed)

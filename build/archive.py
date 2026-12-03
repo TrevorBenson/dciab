@@ -71,20 +71,31 @@ def run(cmd: Sequence[str]) -> subprocess.CompletedProcess:
     return subprocess.run(list(cmd), check=True, capture_output=True, text=True)
 
 
-# One oras cp attempt may take this long (seconds; DCIAB_ORAS_CP_TIMEOUT overrides it): a mirror
-# that accepts the request and stalls must give way to the next source (#264).
+# A mirror attempt of oras cp may take this long (seconds; DCIAB_ORAS_CP_TIMEOUT overrides it,
+# 0 for no bound): a mirror that accepts the request and stalls must give way to the next
+# source (#264). The last source for an image (Docker Hub, or the only source of any other
+# registry) is never bounded: a large image (caddy, every platform) can take longer than this
+# on a slow link, and there is nothing to fall back to.
 ORAS_CP_TIMEOUT = 300
+ORAS_CP_TIMEOUT_ENV = "DCIAB_ORAS_CP_TIMEOUT"
 COPY_ROUNDS = 3
 COPY_BACKOFF = (10, 30)   # seconds between rounds: a rate limit needs a pause, not a hammering
 
 
-def oras_cp_timeout() -> int:
-    return int(os.environ.get("DCIAB_ORAS_CP_TIMEOUT") or ORAS_CP_TIMEOUT)
+def oras_cp_timeout() -> Optional[int]:
+    """The mirror attempts' bound in seconds, None for none. ValueError when the setting isn't
+    a whole number of seconds (main turns it into a clear error)."""
+    raw = os.environ.get(ORAS_CP_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return ORAS_CP_TIMEOUT
+    if not raw.isdigit():
+        raise ValueError(f"{ORAS_CP_TIMEOUT_ENV}={raw!r}: give whole seconds (0 for no bound)")
+    return int(raw) or None
 
 
-def run_timed(cmd: Sequence[str]) -> subprocess.CompletedProcess:
-    """Like run, bounded by oras_cp_timeout(): subprocess kills the command when it expires."""
-    return subprocess.run(list(cmd), check=True, capture_output=True, text=True, timeout=oras_cp_timeout())
+def run_oras(cmd: Sequence[str], timeout: Optional[float] = None) -> subprocess.CompletedProcess:
+    """Like run, optionally bounded: subprocess kills the command when timeout expires."""
+    return subprocess.run(list(cmd), check=True, capture_output=True, text=True, timeout=timeout)
 
 
 def run_bytes(cmd: Sequence[str]) -> subprocess.CompletedProcess:
@@ -214,8 +225,9 @@ def resolve_digests(entries: List[dict], runner: Runner = run_bytes) -> List[str
 
 
 def copy_images(entries: List[dict], out: Path, only: Optional[List[str]] = None,
-                runner: Runner = run_timed, oras: str = "oras",
-                sleep: Callable[[float], None] = time.sleep) -> List[dict]:
+                runner: Callable[..., subprocess.CompletedProcess] = run_oras, oras: str = "oras",
+                sleep: Callable[[float], None] = time.sleep,
+                mirror_timeout: Optional[int] = ORAS_CP_TIMEOUT) -> List[dict]:
     unpinned = [e["image"] for e in entries if e.get("digest") != "pinned"]
     if unpinned:
         raise ArchiveError("not pinned by digest (pin them in bundle.lock imageDigests; "
@@ -241,23 +253,31 @@ def copy_images(entries: List[dict], out: Path, only: Optional[List[str]] = None
             # into an OCI layout without converting it, which changes the digest.
             # A Docker Hub mirror, when set, is tried first on each attempt (CI's shared
             # addresses hit Docker Hub's anonymous pull limit); Docker Hub is the fallback.
-            # The digest check below holds either way. Each attempt is bounded (a stalled
-            # source falls through to the next), and the rounds back off between them.
+            # The digest check below holds either way. A mirror attempt is bounded (a stalled
+            # mirror falls through to Docker Hub); the last source isn't. The rounds back off.
             sources = [s for s in (mirror_ref(repo), repo) if s]
             copied = False
             for attempt in range(COPY_ROUNDS):
                 if attempt:
                     wait = COPY_BACKOFF[min(attempt, len(COPY_BACKOFF)) - 1]
-                    print(f"retry {ref} in {wait}s (round {attempt + 1} of {COPY_ROUNDS})")
+                    print(f"retry {ref} in {wait}s (round {attempt + 1} of {COPY_ROUNDS})", flush=True)
                     sleep(wait)
                 for source in sources:
+                    cmd = [oras, "cp", "--to-oci-layout", f"{source}@{digest}", f"{layout}:{name}"]
+                    bounded = source != sources[-1] and mirror_timeout
                     try:
-                        runner([oras, "cp", "--to-oci-layout", f"{source}@{digest}", f"{layout}:{name}"])
+                        if bounded:
+                            runner(cmd, timeout=mirror_timeout)
+                        else:
+                            runner(cmd)
                         copied = True
                         break
                     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                         if isinstance(exc, subprocess.TimeoutExpired):
-                            print(f"oras cp {source}@{digest} stalled: gave up after {exc.timeout}s")
+                            # A killed oras leaves its partial downloads in the layout's ingest/
+                            # folder (oras-go's work folder, not part of the OCI layout).
+                            shutil.rmtree(layout / "ingest", ignore_errors=True)
+                            print(f"oras cp {source}@{digest} stalled: gave up after {exc.timeout}s", flush=True)
                         if attempt == COPY_ROUNDS - 1 and source == sources[-1]:
                             raise
                 if copied:
@@ -514,12 +534,18 @@ def pull_nodes(lock: dict, out: Path, runner: Runner = run, oras: str = "oras",
 
 # ---------------------------------------------------------------- sums
 
+def work_file(rel: Path) -> bool:
+    """A file under the payload that isn't part of it: dot files are this tool's own work files
+    (staging, temporary writes, the lock), and images/ingest/ is oras's work folder in the OCI
+    layout (partial downloads; the layout itself is oci-layout, index.json and blobs/)."""
+    return any(part.startswith(".") for part in rel.parts) or rel.parts[:2] == ("images", "ingest")
+
+
 def write_sums(out: Path) -> Path:
     sums = out / "SHA256SUMS"
     lines = []
-    # Dot files are this tool's own work files (staging, temporary writes, the lock).
     for path in sorted(p for p in out.rglob("*") if p.is_file() and p != sums
-                       and not any(part.startswith(".") for part in p.relative_to(out).parts)):
+                       and not work_file(p.relative_to(out))):
         lines.append(f"{sha256_file(path)}  {path.relative_to(out).as_posix()}")
     write_atomic(sums, "\n".join(lines) + "\n")
     print(f"sums  {len(lines)} files")
@@ -564,6 +590,14 @@ def main(argv=None) -> int:
     s.add_argument("--out", type=Path, required=True)
     args = p.parse_args(argv)
 
+    mirror_timeout = None
+    if args.cmd == "images":
+        try:
+            mirror_timeout = oras_cp_timeout()
+        except ValueError as exc:
+            print(f"archive: {exc}", file=sys.stderr)
+            return 2
+
     out = getattr(args, "out", None)
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
@@ -579,7 +613,8 @@ def main(argv=None) -> int:
             lines = resolve_digests(read_inventory(args.inventory))
             print("imageDigests:\n" + "\n".join(lines) if lines else "every image is pinned")
         elif args.cmd == "images":
-            copy_images(read_inventory(args.inventory), args.out, args.only, oras=args.oras)
+            copy_images(read_inventory(args.inventory), args.out, args.only, oras=args.oras,
+                        mirror_timeout=mirror_timeout)
         elif args.cmd == "charts":
             pull_charts(load_lock(), args.out, args.print_digests)
         elif args.cmd == "providers":

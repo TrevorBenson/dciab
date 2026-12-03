@@ -78,3 +78,7 @@ jobs:
           else
             echo "nothing drifted"
           fi
+      # dockerhub-login wrote the read-only token's auth file under $RUNNER_TEMP: remove it.
+      - name: Remove the Docker Hub auth file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/dciab-dockerhub-auth.json"

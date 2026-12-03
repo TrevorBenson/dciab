@@ -18,10 +18,12 @@ from pathlib import Path
 
 
 def add_mirror(path: Path, mirror: str) -> bool:
-    config = json.loads(path.read_text() or "{}") if path.exists() else {}
+    config = json.loads(path.read_text().strip() or "{}") if path.exists() else {}
     if not isinstance(config, dict):
         raise ValueError(f"{path} isn't a JSON object")
     mirrors = config.get("registry-mirrors") or []
+    if isinstance(mirrors, str):   # one mirror, written without the list
+        mirrors = [mirrors]
     if mirror in mirrors:
         return False
     config["registry-mirrors"] = [mirror] + list(mirrors)

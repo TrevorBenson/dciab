@@ -129,6 +129,26 @@ def test_no_v_tag_or_no_remote_warns_but_passes(tmp_path):
     assert r.returncode == 0 and "git fetch --tags failed" in r.stderr and "no v* tag" in r.stderr
 
 
+def test_a_tag_fetch_that_hangs_is_bounded_and_only_warns(tmp_path):
+    """A pre-push hook mustn't hang on a dead remote or a prompt: the fetch gives up and warns."""
+    import time
+    clone = tmp_path / "clone"
+    subprocess.run([*GIT, "clone", "-q", f"file://{_origin(tmp_path)}", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin", "ext::sh -c 'sleep 60'"], check=True)
+    script = clone / "hack" / "fetch_release_tags.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text((ROOT / "hack" / "fetch_release_tags.sh").read_text())
+    script.chmod(0o755)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DCIAB_FETCH_TAGS_TIMEOUT": "2",
+           "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
+    start = time.monotonic()
+    r = subprocess.run([str(script)], cwd=clone, capture_output=True, text=True, env=env, timeout=30)
+    assert time.monotonic() - start < 20
+    assert r.returncode == 0 and "git fetch --tags failed (offline, timed out" in r.stderr
+    text = script.read_text()
+    assert "GIT_TERMINAL_PROMPT=0" in text and "BatchMode=yes" in text and "ConnectTimeout=10" in text
+
+
 def test_rejects_unknown_arguments_and_is_shellchecked():
     r = subprocess.run([str(CHECK), "--bogus"], capture_output=True, text=True)
     assert r.returncode == 2 and "unknown argument" in r.stderr
@@ -153,7 +173,10 @@ def test_pre_push_hook_warns_about_uncommitted_changes(tmp_path):
     hook = str(ROOT / ".githooks" / "pre-push")
     r = subprocess.run([hook], cwd=repo, capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout == "checked\n" and "warning" not in r.stderr
-    (repo / "new.txt").write_text("x")
+    (repo / "new.txt").write_text("x")   # untracked: not tested by check.sh's runs, no warning
+    r = subprocess.run([hook], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout == "checked\n" and "warning" not in r.stderr
+    (repo / "hack" / "check.sh").write_text("#!/usr/bin/env bash\necho checked\n# changed\n")
     r = subprocess.run([hook], cwd=repo, capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout == "checked\n"
     assert "uncommitted changes" in r.stderr
