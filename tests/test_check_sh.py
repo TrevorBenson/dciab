@@ -1,3 +1,4 @@
+import pytest
 """hack/check.sh runs what CI's quick jobs run, so a local pass means those jobs will pass."""
 
 import re
@@ -131,7 +132,10 @@ def test_no_v_tag_or_no_remote_warns_but_passes(tmp_path):
 
 def test_a_tag_fetch_that_hangs_is_bounded_and_only_warns(tmp_path):
     """A pre-push hook mustn't hang on a dead remote or a prompt: the fetch gives up and warns."""
+    import shutil
     import time
+    if not shutil.which("timeout", path="/usr/bin:/bin"):
+        pytest.skip("no timeout(1) on /usr/bin:/bin: the fetch isn't bounded there")
     clone = tmp_path / "clone"
     subprocess.run([*GIT, "clone", "-q", f"file://{_origin(tmp_path)}", str(clone)], check=True)
     subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin", "ext::sh -c 'sleep 60'"], check=True)
@@ -147,6 +151,34 @@ def test_a_tag_fetch_that_hangs_is_bounded_and_only_warns(tmp_path):
     assert r.returncode == 0 and "git fetch --tags failed (offline, timed out" in r.stderr
     text = script.read_text()
     assert "GIT_TERMINAL_PROMPT=0" in text and "BatchMode=yes" in text and "ConnectTimeout=10" in text
+
+
+@pytest.mark.parametrize("env_extra, want", [
+    ({}, "ssh -o BatchMode=yes -o ConnectTimeout=10"),
+    ({"GIT_SSH_COMMAND": "ssh -i k"}, "ssh -i k -o BatchMode=yes -o ConnectTimeout=10"),
+    ({"GIT_SSH": "/opt/wrapper"}, "<unset>"),   # a GIT_SSH wrapper is left alone (CodeRabbit on #396)
+])
+def test_the_fetch_keeps_the_ssh_command_git_would_use(tmp_path, env_extra, want):
+    import shutil
+    clone = tmp_path / "clone"
+    subprocess.run([*GIT, "clone", "-q", f"file://{_origin(tmp_path)}", str(clone)], check=True)
+    script = clone / "hack" / "fetch_release_tags.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text((ROOT / "hack" / "fetch_release_tags.sh").read_text())
+    script.chmod(0o755)
+    real = shutil.which("git")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    log = tmp_path / "ssh-cmd"
+    (fake / "git").write_text(f"""#!/bin/sh
+for a in "$@"; do [ "$a" = fetch ] && {{ echo "${{GIT_SSH_COMMAND-<unset>}}" > {log}; exit 0; }}; done
+exec {real} "$@"
+""")
+    (fake / "git").chmod(0o755)
+    env = {"PATH": f"{fake}:/usr/bin:/bin", "HOME": str(tmp_path), **env_extra}
+    r = subprocess.run([str(script)], cwd=clone, capture_output=True, text=True, env=env, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().strip() == want
 
 
 def test_rejects_unknown_arguments_and_is_shellchecked():

@@ -14,13 +14,19 @@ cd "$(git rev-parse --show-toplevel)"
 # passphrase prompt, a 10-second SSH connect timeout (added to the ssh command git would use),
 # and a bound on the whole fetch where timeout(1) exists. DCIAB_FETCH_TAGS_TIMEOUT sets the tag
 # fetch's bound (seconds).
-ssh_cmd="${GIT_SSH_COMMAND:-$(git config --get core.sshCommand || echo ssh)}"
+# A GIT_SSH wrapper (with no GIT_SSH_COMMAND or core.sshCommand) is left alone: setting
+# GIT_SSH_COMMAND would override it, and a wrapper may not take ssh's options.
+ssh_cmd="${GIT_SSH_COMMAND:-$(git config --get core.sshCommand || true)}"
+ssh_env=()
+if [[ -n "$ssh_cmd" || -z "${GIT_SSH:-}" ]]; then
+  ssh_env=(GIT_SSH_COMMAND="${ssh_cmd:-ssh} -o BatchMode=yes -o ConnectTimeout=10")
+fi
 fetch() {   # fetch SECONDS ARGS...: git fetch ARGS, non-interactive and bounded
   local seconds="$1"; shift
   local bound=()
   if command -v timeout >/dev/null; then bound=(timeout "$seconds"); fi
-  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh_cmd -o BatchMode=yes -o ConnectTimeout=10" \
-    ${bound[@]+"${bound[@]}"} git fetch --quiet "$@"   # an empty array, safely in bash 3.2 too
+  # Empty arrays, safely in bash 3.2 too.
+  env GIT_TERMINAL_PROMPT=0 ${ssh_env[@]+"${ssh_env[@]}"} ${bound[@]+"${bound[@]}"} git fetch --quiet "$@"
 }
 
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
