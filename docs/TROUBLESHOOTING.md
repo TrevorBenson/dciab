@@ -12,7 +12,7 @@ What to do when a step stops, by symptom. Every step is safe to rerun once the c
 | After `dciab hypervisors`, the CAPMOX token file is missing | `post` couldn't write it (a write error, an `{env: …}` reference, removable media, a disk it couldn't classify, or a folder group or others can write to: its output says which), or it was deleted | [Write it again from the sealed copy](#the-capmox-token-file-is-missing) |
 | A config edit on the appliance was lost | `/var/lib/dciab/site` is replaced from the stick at each boot | Edit the stick's copy ([QUICKSTART.md](QUICKSTART.md#2-boot-server-zero-and-log-in)) |
 | A step doesn't see what an earlier one did (no kubeconfig, no CA, "run seed first") | The steps ran with different state folders | Pass the same `--state` to every step; after `media`, `<work>/state` ([STATE.md](STATE.md)) |
-| `dciab status` fails with a permission error, or reports checks as missing or unknown | It ran without root, so it can't read the root-only state folder or see root's containers | `sudo ./dciab status …` |
+| `dciab status` says it can't read the state folder (permission denied), or reports checks as missing or unknown | It ran without root, so it can't read the root-only state folder or see root's containers | `sudo ./dciab status …` |
 | Nodes can't pull images or resolve names; `kubeadm init` stalls | `network.upstreamResolvers` is empty, so nodes resolve only `network.domain`, and the image isn't in the seed registry | Add resolvers, or keep the site isolated and make sure the archive's payload holds every image ([SERVICES.md](SERVICES.md)) |
 
 ### The CAPMOX token file is missing

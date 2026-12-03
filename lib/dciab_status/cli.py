@@ -299,6 +299,13 @@ def collect(site: dict, state: Path, runner: Runner = run) -> List[Dict[str, str
     return [c for c in checks if c is not None]
 
 
+def no_access(exc: PermissionError, state: Optional[Path]) -> str:
+    """What to tell an operator who can't read the state folder or the config (#275)."""
+    where = exc.filename or state or "the state folder"
+    return (f"dciab status: can't read {where}: permission denied. Run it as root "
+            "(sudo dciab status ...), or as a user who can read the state folder")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="dciab status", description="Where a site's bootstrap stands (read-only).")
     p.add_argument("config")
@@ -307,18 +314,28 @@ def main(argv: Optional[List[str]] = None) -> int:
                                    "/var/lib/dciab/work/state on the bootstrap appliance)")
     p.add_argument("--output", choices=["text", "json"], default="text")
     args = p.parse_args(argv)
-    config = Path(args.config).resolve()
-    if not config.is_file():
-        print(f"dciab status: no such config: {config}", file=sys.stderr)
-        return 2
+    state: Optional[Path] = None
+    # The state folder is root-only: run as another user, a check that looks at a file in it
+    # raises PermissionError (Path.is_file does on EACCES). Caught here, once, before anything
+    # is printed, so --output json never prints half a document.
     try:
-        site = yaml.safe_load(config.read_text())
-        site["spec"]["bootstrap"]["address"]
-    except Exception as exc:  # noqa: BLE001
-        print(f"dciab status: can't read the config: {exc}", file=sys.stderr)
+        config = Path(args.config).resolve()
+        if not config.is_file():
+            print(f"dciab status: no such config: {config}", file=sys.stderr)
+            return 2
+        try:
+            site = yaml.safe_load(config.read_text())
+            site["spec"]["bootstrap"]["address"]
+        except PermissionError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            print(f"dciab status: can't read the config: {exc}", file=sys.stderr)
+            return 2
+        state = Path(args.state).resolve() if args.state else default_state(config, migrate=False)
+        checks = collect(site, state)
+    except PermissionError as exc:
+        print(no_access(exc, state), file=sys.stderr)
         return 2
-    state = Path(args.state).resolve() if args.state else default_state(config, migrate=False)
-    checks = collect(site, state)
     if args.output == "json":
         print(json.dumps({"state": str(state), "checks": checks}, indent=2))
     else:

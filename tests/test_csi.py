@@ -172,6 +172,66 @@ def test_vsphere_secret(tmp_path):
         csi.secret(site, "infra", tmp_path)
 
 
+def _bare_csi_site(tmp_path):
+    """proxmox-bare with proxmox-csi for INFRA: no tlsFingerprint, so the pin comes from the
+    API host's install record."""
+    doc = load_example("proxmox-bare")
+    doc["spec"]["storage"]["block"] = {"provider": "proxmox-csi", "proxmoxCSI": {
+        "storage": "local-lvm", "shared": False,
+        "credentials": {"tokenID": "csi@pve!dciab", "tokenSecret": {"env": "DCIAB_PVE_CSI_TOKEN"}}}}
+    cfg = tmp_path / "site" / "dciab.yaml"
+    cfg.parent.mkdir()
+    cfg.write_text(yaml.safe_dump(doc))
+    return cfg
+
+
+def _installed(state, pin):
+    (state / "installs").mkdir(parents=True)
+    (state / "installs" / "pve01.json").write_text(
+        f'{{"outcome": "installed", "iso": "x", "post": "done", "api_fingerprint": "{pin}"}}')
+
+
+def test_secret_reads_the_pin_from_the_given_state(tmp_path, monkeypatch, capsys):
+    # #283: the install record is read from --state, not only from the config's default folder.
+    monkeypatch.setenv("DCIAB_PVE_CSI_TOKEN", "csi-secret")
+    cfg = _bare_csi_site(tmp_path)
+    pin = ":".join(["AB"] * 32)
+    _installed(tmp_path / "elsewhere", pin)
+    seen = []
+    monkeypatch.setattr(csi, "proxmox_certificate", lambda url, fp: seen.append(fp) or "PEM\n")
+    assert csi.main(["secret", str(cfg), "infra", "--state", str(tmp_path / "elsewhere")]) == 0
+    assert seen == [pin]
+    assert decoded(yaml.safe_load(capsys.readouterr().out))["ca.pem"] == "PEM\n"
+    # Without --state: the config's default folder, which has no record.
+    assert csi.main(["secret", str(cfg), "infra"]) == 1
+    assert "no install record pins" in capsys.readouterr().err
+    # The default folder still works without --state.
+    _installed(cfg.parent / ".dciab" / "state", ":".join(["CD"] * 32))
+    assert csi.main(["secret", str(cfg), "infra"]) == 0 and seen[-1] == ":".join(["CD"] * 32)
+
+
+def test_api_fingerprint_takes_a_state(tmp_path):
+    cfg = _bare_csi_site(tmp_path)
+    spec = yaml.safe_load(cfg.read_text())["spec"]
+    _installed(tmp_path / "s", "11:22")
+    assert csi.api_fingerprint(spec, cfg.parent, tmp_path / "s") == "11:22"
+    with pytest.raises(csi.CSIError, match="no install record"):
+        csi.api_fingerprint(spec, cfg.parent)
+
+
+@pytest.mark.parametrize("extra", [["--state"], ["--state", ""], ["--bogus"], ["--template", "--template"],
+                                   ["--state", "a", "--state", "b"]])
+def test_secret_options_that_dont_parse(tmp_path, capsys, extra):
+    cfg = _bare_csi_site(tmp_path)
+    assert csi.main(["secret", str(cfg), "infra"] + extra) == 2
+
+
+def test_secret_template_with_state(tmp_path, capsys):
+    cfg = _bare_csi_site(tmp_path)
+    assert csi.main(["secret", str(cfg), "infra", "--state", str(tmp_path / "none"), "--template"]) == 0
+    assert "ca.pem" not in yaml.safe_load(capsys.readouterr().out)["data"]
+
+
 # --- install.sh and dciab mgmt ------------------------------------------------------------
 
 @needs_manifests
@@ -210,6 +270,23 @@ def test_install_applies_secrets_server_side():
 def test_block_storage_installs_array_drivers():
     text = (ROOT / "lib" / "steps" / "block-storage.sh").read_text()
     assert "vsphere-csi|proxmox-csi)" in text and 'addons/csi/install.sh" "$config" "$cluster" "$kubeconfig"' in text
+
+
+def test_state_reaches_the_secret_from_dciab_mgmt():
+    # #283: dciab mgmt's state folder goes through block-storage.sh and install.sh to csi.py secret.
+    mgmt = (ROOT / "lib" / "steps" / "mgmt.sh").read_text()
+    assert 'lib/steps/block-storage.sh" "$config" mgmt "$mgmt_kubeconfig" --state "$state"' in mgmt
+    block = (ROOT / "lib" / "steps" / "block-storage.sh").read_text()
+    assert 'addons/csi/install.sh" "$config" "$cluster" "$kubeconfig" "${state_args[@]}"' in block
+    install = INSTALL.read_text()
+    assert 'csi.py" secret "$config" "$cluster" "${state_args[@]}"' in install
+
+
+def test_install_and_block_storage_usage_with_state():
+    for script in (INSTALL, ROOT / "lib" / "steps" / "block-storage.sh"):
+        for args in (["c", "x", "kc", "--state"], ["c", "x", "kc", "--other", "s"], ["c", "x", "kc", "--state", ""]):
+            r = subprocess.run([str(script)] + args, capture_output=True, text=True)
+            assert r.returncode == 2 and "--state DIR" in r.stderr, (script, args, r.stderr)
 
 
 # --- validate ------------------------------------------------------------------------------

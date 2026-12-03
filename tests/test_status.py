@@ -1,8 +1,11 @@
 """dciab status: each read-only check, with a fake runner."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
@@ -190,3 +193,38 @@ def test_backups_shows_the_last_success_of_each_kind(tmp_path):
     answers[0] = ("get cronjobs", 0, json.dumps(jobs))
     assert cli.check_backups(tmp_path, fake(answers), now)["status"] == "ok"
     assert cli.check_backups(tmp_path, fake([("get cronjobs", 0, '{"items": []}')]), now)["status"] == "down"
+
+
+def _cli_args(tmp_path, output):
+    import yaml
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(SITE))
+    return [str(cfg), "--root", str(ROOT), "--state", str(tmp_path / "state"), "--output", output]
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_cli_unreadable_state_says_run_as_root(tmp_path, monkeypatch, capsys, output):
+    # #275: Path.is_file raises on EACCES; any check that does must end in a message and exit 2.
+    def denied(state, runner=None):
+        raise PermissionError(13, "Permission denied", str(state / "pki" / "ca.crt"))
+    monkeypatch.setattr(cli, "is_root", lambda: False)
+    monkeypatch.setattr(cli, "check_pki", denied)
+    rc = cli.main(_cli_args(tmp_path, output))
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == ""
+    assert "permission denied" in err and "run it as root" in err.lower() and "ca.crt" in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_cli_root_only_state_folder(tmp_path, monkeypatch, capsys, output):
+    monkeypatch.setattr(cli, "is_root", lambda: False)
+    state = tmp_path / "state"
+    (state / "pki").mkdir(parents=True)
+    state.chmod(0)
+    try:
+        rc = cli.main(_cli_args(tmp_path, output))
+    finally:
+        state.chmod(0o700)
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == "" and "run it as root" in err.lower()

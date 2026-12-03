@@ -4,8 +4,11 @@ driver (ADR 0008, decision 4), from its upstream release manifest pinned in bund
 
     csi.py driver <config> <cluster>                       the driver (proxmox-csi or vsphere-csi) and its namespace
     csi.py render <config> <cluster> <manifests dir>       the upstream manifest with DCiaB's changes, as YAML
-    csi.py secret <config> <cluster> [--template]          the driver's credentials Secret, as YAML;
-                                                           --template: secrets shown as <redacted>, nothing read or fetched
+    csi.py secret <config> <cluster> [--template] [--state DIR]
+                                                           the driver's credentials Secret, as YAML;
+                                                           --template: secrets shown as <redacted>, nothing read or fetched;
+                                                           --state: state folder (default: .dciab/state next to the config;
+                                                           /var/lib/dciab/work/state on the bootstrap appliance)
 
 <manifests dir> is a hack/fetch_crds.py output folder or the archive payload's providers/;
 the manifest's sha256 is checked against bundle.lock checksums. The Secret goes to stdout so
@@ -14,7 +17,7 @@ in a process's arguments, or in a last-applied annotation.
 
 Proxmox: the plugin trusts only the Proxmox API certificate whose fingerprint is
 spec.platform.proxmox.tlsFingerprint (or, when the config leaves it out for a host `dciab
-hypervisors` installed, the one that host's install record pins). `secret` reads the certificate from the API, checks
+hypervisors` installed, the one that host's install record in the state folder pins). `secret` reads the certificate from the API, checks
 the fingerprint, and puts it in the Secret as ca.pem, which the config names as ca_file: the plugin's
 only trusted root, without the image's public CAs.
 --template leaves it out, and reads no secret, for rendering without the network.
@@ -148,14 +151,17 @@ def _secret(ref, config_dir: Path, redact: bool) -> str:
     return REDACTED if redact else resolve(ref, config_dir)
 
 
-def api_fingerprint(spec: dict, config_dir: Path) -> str:
+def api_fingerprint(spec: dict, config_dir: Path, state: Optional[Path] = None) -> str:
     """The Proxmox API certificate's pin: tlsFingerprint, or on a bare site the one `dciab
-    hypervisors` pinned in the API host's install record (dciab_validate.pending)."""
+    hypervisors` pinned in the API host's install record (dciab_validate.pending), read from
+    `state` (default: the steps' default state folder for a config in config_dir)."""
     px = spec["platform"]["proxmox"]
     if px.get("tlsFingerprint"):
         return px["tlsFingerprint"]
     from dciab_validate.pending import default_state, proxmox_api
-    pin = proxmox_api(spec, default_state(Path(config_dir) / "dciab.yaml")).fingerprint
+    if state is None:
+        state = default_state(Path(config_dir) / "dciab.yaml")
+    pin = proxmox_api(spec, state).fingerprint
     if not pin:
         raise CSIError("spec.platform.proxmox.tlsFingerprint isn't set and no install record pins the API's "
                        "certificate yet: run dciab hypervisors first, or set tlsFingerprint")
@@ -211,16 +217,16 @@ def vsphere_config(site: dict, cluster: str, config_dir: Path, redact: bool = Fa
 
 
 def secret(site: dict, cluster: str, config_dir: Path, fetch: bool = True,
-           certificate: Optional[str] = None, redact: bool = False) -> Dict:
+           certificate: Optional[str] = None, redact: bool = False, state: Optional[Path] = None) -> Dict:
     """The credentials Secret. redact: <redacted> for every secret value, and no certificate
-    fetched (for --template)."""
+    fetched (for --template). state: the state folder with the install records (api_fingerprint)."""
     spec = site["spec"]
     name = driver(spec, cluster)
     if name == "proxmox-csi":
         data = {"config.yaml": proxmox_config(site, cluster, config_dir, redact)}
         px = spec["platform"]["proxmox"]
         if certificate is None and fetch and not redact:
-            certificate = proxmox_certificate(px["url"], api_fingerprint(spec, config_dir))
+            certificate = proxmox_certificate(px["url"], api_fingerprint(spec, config_dir, state))
         if certificate:
             data["ca.pem"] = certificate
     else:
@@ -232,6 +238,21 @@ def secret(site: dict, cluster: str, config_dir: Path, fetch: bool = True,
         "metadata": {"name": SECRETS[name], "namespace": NAMESPACES[name], "labels": dict(LABELS)},
         "data": {k: base64.b64encode(v.encode()).decode() for k, v in data.items()},
     }
+
+
+def secret_options(args: List[str]) -> Optional[tuple]:
+    """(template, state) from secret's options, [--template] [--state DIR] in either order;
+    None when they don't parse."""
+    template, state = False, None
+    i = 0
+    while i < len(args):
+        if args[i] == "--template" and not template:
+            template, i = True, i + 1
+        elif args[i] == "--state" and state is None and i + 1 < len(args) and args[i + 1]:
+            state, i = Path(args[i + 1]).resolve(), i + 2
+        else:
+            return None
+    return template, state
 
 
 def main(argv=None) -> int:
@@ -246,10 +267,14 @@ def main(argv=None) -> int:
             lock = load_lock()
             docs = load_manifests(lock, driver(spec, argv[2]), Path(argv[3]))
             yaml.safe_dump_all(render(spec, argv[2], docs), sys.stdout, sort_keys=False)
-        elif len(argv) in (3, 4) and argv[0] == "secret" and argv[3:] in ([], ["--template"]):
+        elif len(argv) >= 3 and argv[0] == "secret" and secret_options(argv[3:]) is not None:
+            template, state = secret_options(argv[3:])
             path = Path(argv[1]).resolve()
             site = yaml.safe_load(path.read_text())
-            yaml.safe_dump(secret(site, argv[2], path.parent, redact=argv[3:] == ["--template"]),
+            if state is None:
+                from dciab_validate.pending import default_state
+                state = default_state(path)
+            yaml.safe_dump(secret(site, argv[2], path.parent, redact=template, state=state),
                            sys.stdout, sort_keys=False)
         else:
             print(__doc__.split("\n\n")[1], file=sys.stderr)
