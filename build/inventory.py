@@ -38,7 +38,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "hack"))
+sys.path.insert(0, str(ROOT / "lib"))
 
+from dciab_archive.refs import normalize  # noqa: E402,F401  (the rule preload, seed and services use)
 from render_components import substitute, values_from  # noqa: E402
 
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
@@ -108,16 +110,6 @@ def from_manifest_text(text: str) -> Set[str]:
     for doc in yaml.safe_load_all(text):
         out.update(images_in(doc))
     return out
-
-
-def normalize(ref: str) -> str:
-    """Spell out the registry an unqualified name means: nginx -> docker.io/library/nginx."""
-    if "/" not in ref:
-        return "docker.io/library/" + ref
-    first = ref.split("/", 1)[0]
-    if "." in first or ":" in first or first == "localhost":
-        return ref
-    return "docker.io/" + ref
 
 
 def inventory(lock: dict, manifest_dirs: List[Path], extras: List[Path], kubeadm: Optional[Path],

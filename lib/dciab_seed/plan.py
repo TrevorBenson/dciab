@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import yaml
+from dciab_archive.refs import normalize
 
 KIND_CLUSTER = "dciab-bootstrap"
 REGISTRY_CONTAINER = "dciab-registry"
@@ -95,6 +96,7 @@ def payload_images(payload: Path) -> List[dict]:
     out = []
     for entry in (yaml.safe_load(path.read_text()) or {}).get("images", []):
         repo, tag, digest = split_ref(entry["image"])
+        repo = normalize(repo)   # find_image compares normalized repos (docker.io/caddy is docker.io/library/caddy)
         if not digest:
             raise SeedError(f"{entry['image']}: the payload holds only images pinned by digest")
         out.append({"image": entry["image"], "name": entry["name"], "repo": repo, "tag": tag, "digest": digest})
@@ -111,15 +113,6 @@ def find_image(images: List[dict], pinned_ref: str) -> dict:
         if i["repo"] == repo and i["digest"] == digest:
             return i
     raise SeedError(f"{pinned_ref} is not in the payload (rebuild it with build/archive.py images)")
-
-
-def normalize(repo: str) -> str:
-    if "/" not in repo:
-        return "docker.io/library/" + repo
-    first = repo.split("/", 1)[0]
-    if "." in first or ":" in first or first == "localhost":
-        return repo
-    return "docker.io/" + repo
 
 
 def upstream(repo: str) -> str:

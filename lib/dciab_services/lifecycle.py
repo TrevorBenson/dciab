@@ -43,11 +43,16 @@ back, or bind addresses nobody records).
 Removing an address puts back every other address on the interface that the removal took along,
 the operator's included (with their lifetimes, scope, label and flags): only the recorded one goes.
 Restore lines are replayed before any removal, and a restore line for an address this run
-removes (a recorded address line) is dropped, so a leftover one can't bring it back.
+removes (a recorded address line) isn't replayed, so a leftover one can't bring it back. It is
+dropped once that address's removal succeeds, and stays listed with the address while the
+removal doesn't. A restore line dropped as not provably from this boot is reported, with the
+ip addr add command that puts its address back by hand (lifetimes left out) unless it is on the
+interface.
 
 A recorded address whose interface no longer exists, or a port in a firewalld zone that no
 longer exists, counts as gone. Anything else that can't be read stays listed; forget() drops one
-line by hand when the operator knows it is gone (dciab services --down --forget '<line>').
+line by hand when the operator knows it is gone (dciab services --down --forget '<line>'), and
+with an address line, that address's restore lines.
 
     python3 -m dciab_services.lifecycle down <state>/services [--forget '<record line>']
 """
@@ -223,6 +228,20 @@ def _restore_parts(entry: List[str]) -> tuple:
     return nic, cidr, None, rest
 
 
+def _without_lifetimes(options: List[str]) -> List[str]:
+    """ip addr add options without valid_lft/preferred_lft: lifetimes written in an earlier boot
+    are stale, so a re-add by hand leaves them out."""
+    out, skip = [], False
+    for opt in options:
+        if skip:
+            skip = False
+        elif opt in ("valid_lft", "preferred_lft"):
+            skip = True
+        else:
+            out.append(opt)
+    return out
+
+
 def read(conf: Path) -> List[List[str]]:
     path = conf / RECORD
     if not path.is_file():
@@ -282,8 +301,14 @@ def undo(entry: List[str], say: Say = _say, firewalld: Optional[bool] = None,
         if boot in (None, "unknown") or boot != boot_id():
             why = ("no boot ID" if boot is None else "the boot ID couldn't be read"
                    if boot == "unknown" else "boot " + boot)
-            say(f"dropped '{' '.join(entry)}': not provably from this boot ({why}), "
-                f"so {cidr} isn't put back")
+            msg = f"dropped '{' '.join(entry)}': not provably from this boot ({why}), so {cidr} isn't put back"
+            have = addresses(nic)
+            if have is not None and cidr in {a["cidr"] for a in have}:
+                say(msg + f" (it is on {nic})")
+                return
+            hint = " ".join(["ip", "addr", "add", cidr, "dev", nic, *_without_lifetimes(options)])
+            say(msg + ("; if it isn't there and belongs there" if have is None else "; if it belongs there")
+                + f", put it back by hand: {hint} (for a DHCP address, renew the lease instead)")
             return
         _restore(nic, cidr, options, say)
     elif kind == "port" and len(args) in (2, 3):
@@ -442,7 +467,8 @@ def prune(conf: Path, wanted: Set[str], kinds: Iterable[str] = ("address", "port
           say: Say = _say, note: Say = _note) -> List[str]:
     """Undo recorded lines of the given kinds that aren't in wanted (the lines this config
     would record). Port lines are left alone while firewalld isn't running. Returns the lines
-    it couldn't undo; they stay in the record."""
+    it couldn't undo, with the restore lines kept beside an address it couldn't remove (as
+    down() does); they stay in the record."""
     kinds = set(kinds)
     with locked():
         entries = read(conf)
@@ -456,11 +482,13 @@ def prune(conf: Path, wanted: Set[str], kinds: Iterable[str] = ("address", "port
         doomed = {(e[1], e[2]) for e in entries if len(e) == 3 and e[0] == "address"
                   and "address" in kinds and " ".join(e) not in wanted}
         # Restore lines first (a removal that didn't finish putting them back), so a leftover one
-        # is settled before any address goes; one for an address this run removes is dropped.
+        # is settled before any address goes. One for an address this run removes is never
+        # replayed; it is dropped once that address's removal succeeds (held below).
+        held = []
         for entry in [e for e in entries if e and e[0] == "restore"]:
             line = " ".join(entry)
             if len(entry) >= 3 and (entry[1], entry[2]) in doomed:
-                say(f"dropped '{line}': {entry[2]} is being removed")
+                held.append(entry)
                 continue
             try:
                 undo(entry, say)
@@ -481,11 +509,28 @@ def prune(conf: Path, wanted: Set[str], kinds: Iterable[str] = ("address", "port
                 say(f"couldn't undo '{line}': {_why(exc)}")
                 keep.append(entry)
                 left.append(line)
+        stay = _settle_held(held, keep, say)
+        keep += stay
+        left += [" ".join(e) for e in stay]
         if removed:
             left += _restore_addresses(keep, wanted, say)
         left += [" ".join(e) for e in pending]
         write(conf, keep + [e for e in pending if e not in keep])
     return left
+
+
+def _settle_held(held: List[List[str]], kept: List[List[str]], say: Say) -> List[List[str]]:
+    """Restore lines held back because their own address was being removed: each is dropped
+    once that address's removal went through, and stays (returned) while the address line is
+    still kept, so the record never lists an address without the line that goes with it."""
+    stay = []
+    for entry in held:
+        if ["address", entry[1], entry[2]] in kept:
+            say(f"kept '{' '.join(entry)}': removing {entry[2]} didn't finish")
+            stay.append(entry)
+        else:
+            say(f"dropped '{' '.join(entry)}': {entry[2]} was removed")
+    return stay
 
 
 def _restore_addresses(keep: List[List[str]], wanted: Set[str], say: Say) -> List[str]:
@@ -525,13 +570,15 @@ def down(conf: Path, say: Say = _say) -> List[str]:
         left, blocked, pending = [], False, []
         journal = _journal(conf, pending)
         doomed = {(e[1], e[2]) for e in entries if len(e) == 3 and e[0] == "address"}
+        held = []
         for entry in sorted(entries, key=lambda e: ORDER.get(e[0] if e else "", 9)):
             if blocked and entry and entry[0] != "unit":
                 say(f"left '{' '.join(entry)}' alone: a unit above couldn't be stopped")
                 left.append(entry)
                 continue
             if entry and entry[0] == "restore" and len(entry) >= 3 and (entry[1], entry[2]) in doomed:
-                say(f"dropped '{' '.join(entry)}': {entry[2]} is one of the addresses being removed")
+                # Not replayed: its address is being removed. Dropped once that removal succeeds.
+                held.append(entry)
                 continue
             try:
                 undo(entry, say, firewalld, journal)
@@ -541,6 +588,7 @@ def down(conf: Path, say: Say = _say) -> List[str]:
                 say(f"couldn't undo '{' '.join(entry)}': {_why(exc)}")
                 left.append(entry)
                 blocked = blocked or (bool(entry) and entry[0] == "unit")
+        left += [e for e in _settle_held(held, left, say) if e not in left]
         left += [e for e in pending if e not in left]
         write(conf, left)
         if not left and (conf / APPLIED).exists():
@@ -550,15 +598,22 @@ def down(conf: Path, say: Say = _say) -> List[str]:
 
 def forget(conf: Path, line: str, say: Say = _say) -> bool:
     """Drop one record line by hand, for a change the operator knows is gone but --down can't
-    confirm (it stays listed otherwise). The line must match exactly (spaces aside). Returns
-    whether it was there."""
+    confirm (it stays listed otherwise). The line must match exactly (spaces aside). Forgetting
+    an address line forgets its restore lines too: a later --down would otherwise put the
+    address back with nothing recording it. Returns whether it was there."""
     want = line.split()
     with locked():
         entries = read(conf)
         if want not in entries:
             return False
-        write(conf, [e for e in entries if e != want])
+        restores = []
+        if len(want) == 3 and want[0] == "address":
+            restores = [e for e in entries if len(e) >= 3 and e[0] == "restore"
+                        and (e[1], e[2]) == (want[1], want[2])]
+        write(conf, [e for e in entries if e != want and e not in restores])
         say(f"forgot '{' '.join(want)}' (nothing on the host was changed)")
+        for entry in restores:
+            say(f"forgot '{' '.join(entry)}' too: its address is forgotten, so it isn't put back")
         if not read(conf) and (conf / APPLIED).exists():
             (conf / APPLIED).unlink()
     return True

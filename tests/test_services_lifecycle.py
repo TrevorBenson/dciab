@@ -1073,3 +1073,126 @@ def test_a_restore_for_a_nic_that_no_longer_exists_is_dropped(tmp_path, host):
     assert lifecycle.down(conf, msgs.append) == []
     assert not (conf / "created").exists()
     assert any("gone0 no longer exists" in m for m in msgs)
+
+
+# --- #248: a restore line for an address being removed waits for that removal ----------------
+
+def test_down_keeps_the_restore_line_of_an_address_whose_removal_fails(tmp_path, host):
+    """ip addr del fails for .54: its restore line stays with its address line, not dropped
+    before the removal was tried (#248)."""
+    host.fail = {"ip addr del 10.30.110.54/24"}
+    restore = f"restore eth0 10.30.110.54/24 boot={BOOT}"
+    conf = conf_with(tmp_path, ["address eth0 10.30.110.54/24", restore])
+    msgs = []
+    left = lifecycle.down(conf, msgs.append)
+    assert "address eth0 10.30.110.54/24" in left and restore in left
+    assert restore in (conf / "created").read_text().splitlines()
+    assert not any(m.startswith("dropped") for m in msgs)
+    assert any(m.startswith(f"kept '{restore}'") for m in msgs)
+
+
+def test_down_keeps_the_restore_line_when_the_addresses_cant_be_read(tmp_path, host):
+    """Kept (the interface's addresses can't be read): the restore line stays too (#248)."""
+    host.error = {"ip -j -4 addr show dev eth0"}
+    restore = f"restore eth0 10.30.110.54/24 boot={BOOT}"
+    conf = conf_with(tmp_path, ["address eth0 10.30.110.54/24", restore])
+    left = lifecycle.down(conf, lambda m: None)
+    assert "address eth0 10.30.110.54/24" in left and restore in left
+
+
+def test_down_drops_the_restore_line_after_its_address_is_removed(tmp_path, host):
+    restore = f"restore eth0 10.30.110.54/24 boot={BOOT}"
+    conf = conf_with(tmp_path, ["address eth0 10.30.110.54/24", restore])
+    msgs = []
+    assert lifecycle.down(conf, msgs.append) == []
+    assert f"dropped '{restore}': 10.30.110.54/24 was removed" in msgs
+    removed = msgs.index("removed 10.30.110.54/24 from eth0")
+    assert removed < msgs.index(f"dropped '{restore}': 10.30.110.54/24 was removed")
+
+
+def test_prune_keeps_the_restore_line_of_an_address_whose_removal_fails(tmp_path, host):
+    host.fail = {"ip addr del 10.30.110.54/24"}
+    restore = f"restore eth0 10.30.110.54/24 boot={BOOT}"
+    conf = conf_with(tmp_path, ["address eth0 10.30.110.54/24", restore])
+    doc = copy.deepcopy(load_example("proxmox"))
+    doc["spec"]["network"]["dnsServiceIPs"] = ["10.30.110.53", "10.30.110.55"]   # .54 no longer wanted
+    left = lifecycle.prune(conf, cli.wanted(doc, "eth0", "public"), say=lambda m: None)
+    assert left == ["address eth0 10.30.110.54/24", restore]            # listed, as down() does
+    lines = (conf / "created").read_text().splitlines()
+    assert "address eth0 10.30.110.54/24" in lines and restore in lines
+    assert "10.30.110.54/24" in host.addrs["eth0"]                      # never replayed, never removed
+
+
+def test_prune_drops_the_restore_line_once_its_address_is_removed(tmp_path, host):
+    restore = f"restore eth0 10.30.110.54/24 boot={BOOT}"
+    conf = conf_with(tmp_path, ["address eth0 10.30.110.54/24", restore])
+    doc = copy.deepcopy(load_example("proxmox"))
+    doc["spec"]["network"]["dnsServiceIPs"] = ["10.30.110.53", "10.30.110.55"]
+    msgs = []
+    assert lifecycle.prune(conf, cli.wanted(doc, "eth0", "public"), say=msgs.append) == []
+    assert not (conf / "created").exists()                              # nothing left to record
+    assert f"dropped '{restore}': 10.30.110.54/24 was removed" in msgs
+
+
+@pytest.mark.parametrize("line", ["restore eth0 10.30.110.60/24 boot=unknown",
+                                  "restore eth0 10.30.110.60/24 boot=boot-0",
+                                  "restore eth0 10.30.110.60/24"])
+def test_a_dropped_restore_says_how_to_put_it_back_by_hand(tmp_path, host, line):
+    """A restore line not provably from this boot isn't replayed; the message gives the ip addr
+    add command for a manual re-add (#248), with the line's options."""
+    host.addrs["eth0"].discard("10.30.110.60/24")
+    conf = conf_with(tmp_path, [line + " noprefixroute valid_lft 3600 preferred_lft 3600"])
+    msgs = []
+    assert lifecycle.down(conf, msgs.append) == []
+    assert "10.30.110.60/24" not in host.addrs["eth0"]
+    assert any(m.endswith("; if it belongs there, put it back by hand: ip addr add 10.30.110.60/24 dev eth0 "
+                          "noprefixroute (for a DHCP address, renew the lease instead)") for m in msgs), msgs
+    assert not any("valid_lft" in m.split("by hand:")[-1] for m in msgs)   # stale lifetimes left out
+
+
+def test_a_dropped_restore_for_an_address_still_there_gives_no_hint(tmp_path, host):
+    conf = conf_with(tmp_path, ["restore eth0 10.30.110.54/24 boot=boot-0"])   # .54 is on eth0
+    msgs = []
+    assert lifecycle.down(conf, msgs.append) == []
+    assert any(m.endswith("isn't put back (it is on eth0)") for m in msgs), msgs
+    assert not any("by hand" in m for m in msgs)
+
+
+def test_a_dropped_restore_hints_if_it_isnt_there_when_addresses_cant_be_read(tmp_path, host):
+    host.error = {"ip -j -4 addr show dev eth0"}
+    conf = conf_with(tmp_path, ["restore eth0 10.30.110.60/24 boot=boot-0"])
+    msgs = []
+    assert lifecycle.down(conf, msgs.append) == []
+    assert any("; if it isn't there and belongs there, put it back by hand: ip addr add 10.30.110.60/24 "
+               "dev eth0 (for a DHCP address, renew the lease instead)" in m for m in msgs), msgs
+
+
+def test_forgetting_an_address_forgets_its_restore_line(tmp_path, host):
+    """--down can't read eth0's addresses: .54 and its restore line stay. The operator forgets
+    .54; its restore line goes too, so a later --down doesn't put .54 back with nothing recording
+    it (#248)."""
+    host.error = {"ip -j -4 addr show dev eth0"}
+    restore = f"restore eth0 10.30.110.54/24 boot={BOOT} noprefixroute"
+    other = f"restore eth0 10.30.110.60/24 boot={BOOT}"
+    conf = conf_with(tmp_path, ["address eth0 10.30.110.54/24", restore, other])
+    assert lifecycle.down(conf, lambda m: None) == ["restore eth0 10.30.110.60/24 boot=boot-1",
+                                                    "address eth0 10.30.110.54/24", restore]
+    host.addrs["eth0"].discard("10.30.110.54/24")                       # the operator removed it by hand
+    msgs = []
+    assert lifecycle.forget(conf, "address eth0 10.30.110.54/24", msgs.append)
+    assert (conf / "created").read_text().splitlines() == [other]
+    assert f"forgot '{restore}' too: its address is forgotten, so it isn't put back" in msgs
+    host.error = set()
+    host.addrs["eth0"].add("10.30.110.60/24")
+    host.calls.clear()
+    assert lifecycle.down(conf, lambda m: None) == []
+    assert not [c for c in host.calls if c[:3] == ["ip", "addr", "add"]]   # re-adds nothing
+    assert "10.30.110.54/24" not in host.addrs["eth0"]
+    assert not (conf / "created").exists()
+
+
+def test_forgetting_a_restore_line_leaves_its_address_line(tmp_path, host):
+    restore = f"restore eth0 10.30.110.54/24 boot={BOOT}"
+    conf = conf_with(tmp_path, ["address eth0 10.30.110.54/24", restore])
+    assert lifecycle.forget(conf, restore, lambda m: None)
+    assert (conf / "created").read_text().splitlines() == ["address eth0 10.30.110.54/24"]

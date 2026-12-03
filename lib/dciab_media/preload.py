@@ -21,8 +21,11 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from dciab_archive.refs import normalize  # noqa: F401  (preload.normalize: the shared rule)
+
 REF_NAME = "org.opencontainers.image.ref.name"
 DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+BLOB_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
 
@@ -64,22 +67,6 @@ def split_ref(ref: str) -> Tuple[str, str, str]:
     if ":" in last:
         repo, tag = ref.rsplit(":", 1)
     return repo, tag, digest
-
-
-def normalize(repo: str) -> str:
-    """docker.io's short forms spelled out, as images.yaml and bundle.lock may differ:
-    caddy, library/caddy, docker.io/caddy and index.docker.io/library/caddy are all
-    docker.io/library/caddy."""
-    if repo.startswith("index.docker.io/"):
-        repo = "docker.io/" + repo[len("index.docker.io/"):]
-    if "/" not in repo:
-        return "docker.io/library/" + repo
-    first, rest = repo.split("/", 1)
-    if first == "docker.io":
-        return repo if "/" in rest else "docker.io/library/" + rest
-    if "." in first or ":" in first or first == "localhost":
-        return repo
-    return "docker.io/" + repo
 
 
 def entries(directory: Path) -> List[dict]:
@@ -133,7 +120,16 @@ def layout_digests(directory: Path) -> Dict[str, str]:
     return {m.get("annotations", {}).get(REF_NAME, ""): m.get("digest", "") for m in index.get("manifests", [])}
 
 
+def valid_digest(digest: object) -> bool:
+    """sha256: and 64 lowercase hex: a digest that is safe to make a blob path from."""
+    return isinstance(digest, str) and BLOB_DIGEST.fullmatch(digest) is not None
+
+
 def _blob(directory: Path, digest: str) -> Path:
+    """A blob's path in the layout. Raises PreloadError for a digest that isn't sha256:<64 hex>
+    (a descriptor's digest comes from a file in the payload: sha256:../.. mustn't make a path)."""
+    if not valid_digest(digest):
+        raise PreloadError(f"{digest!r} isn't a sha256:<64 hex> digest")
     return directory / "images" / "blobs" / "sha256" / digest.split(":", 1)[1]
 
 
@@ -183,6 +179,9 @@ def check(directory: Path, refs: Dict[str, str], full: bool = False) -> List[str
             if d in seen:
                 continue
             seen.add(d)
+            if not valid_digest(d):
+                problems.append(f"{e['image']}: a descriptor's digest {d!r} isn't sha256:<64 hex>")
+                continue
             blob = _blob(directory, d)
             if not blob.is_file():
                 problems.append(f"{e['image']}: blob {d} is missing")
@@ -212,6 +211,8 @@ def image_bytes(directory: Path, refs: Dict[str, str]) -> int:
         if d in seen:
             continue
         seen.add(d)
+        if not valid_digest(d):
+            continue   # never a path from an unchecked digest; verify/check reports it
         blob = _blob(directory, d)
         if not blob.is_file():
             continue
