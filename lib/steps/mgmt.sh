@@ -312,7 +312,7 @@ finish_if identity
 step storage
 # Nothing on MGMT by default: it keeps no volumes (ADR 0008, decision 4a). Only
 # spec.storage.block.overrides.mgmt gives it block storage and the four StorageClasses.
-"$ROOT/lib/steps/block-storage.sh" "$config" mgmt "$mgmt_kubeconfig"
+"$ROOT/lib/steps/block-storage.sh" "$config" mgmt "$mgmt_kubeconfig" --state "$state"
 finish_if storage
 
 step backups

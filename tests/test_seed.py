@@ -207,7 +207,7 @@ def test_cli_refuses_non_root(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(cli, "verify_payload_tools", lambda p: None)
     rc = cli.main([str(cfg), "--root", str(ROOT), "--payload", str(tmp_path), "--state", str(tmp_path / "s")])
-    assert rc == 1 and "run as root" in capsys.readouterr().err
+    assert rc == 2 and "run as root" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("state_arg", [True, False])
@@ -221,7 +221,7 @@ def test_cli_non_root_creates_nothing(tmp_path, monkeypatch, capsys, state_arg):
     monkeypatch.setattr(cli, "default_state", no_default_state)
     extra = ["--state", str(tmp_path / "s")] if state_arg else []
     rc = cli.main([str(cfg), "--root", str(ROOT), "--payload", str(tmp_path)] + extra)
-    assert rc == 1 and "run as root" in capsys.readouterr().err
+    assert rc == 2 and "run as root" in capsys.readouterr().err
     assert sorted(p.name for p in tmp_path.iterdir()) == ["dciab.yaml"]
 
 

@@ -2,7 +2,7 @@
 # Install a cluster's block storage and its four StorageClasses (lib/dciab_storage), or
 # nothing when DCiaB gives the cluster none.
 #
-#   lib/steps/block-storage.sh <config> <cluster> <kubeconfig>
+#   lib/steps/block-storage.sh <config> <cluster> <kubeconfig> [--state DIR]
 #
 # longhorn: addons/longhorn/install.sh, with recurring snapshots and backups (spec.backup,
 # docs/BACKUP.md); vsphere-csi and proxmox-csi: addons/csi/install.sh, the site's array;
@@ -10,14 +10,18 @@
 # spec.storage.block.overrides.mgmt, which keeps no volumes (ADR 0008, decision 4a), or a
 # workload cluster without overrides.workload. Nothing is installed or applied then; the
 # cluster is only read, to say whether an earlier run left StorageClasses on it.
-# Charts and manifests come from $DCIAB_PAYLOAD when it is set.
+# Charts and manifests come from $DCIAB_PAYLOAD when it is set. --state names the steps' state
+# folder, which the CSI install reads on a bare Proxmox VE site (the API's pinned certificate).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export PYTHONPATH="$ROOT/lib${PYTHONPATH:+:$PYTHONPATH}"
 
-[[ $# -eq 3 ]] || { sed -n '5p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 2; }
+[[ $# -eq 3 || ( $# -eq 5 && "$4" == --state && -n "$5" ) ]] \
+  || { sed -n '5p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 2; }
 config="$1" cluster="$2" kubeconfig="$3"
+state_args=()
+[[ $# -eq 5 ]] && state_args=(--state "$5")
 
 provider="$(python3 -m dciab_storage provider "$config" "$cluster")"
 echo "block storage: $provider"
@@ -39,7 +43,7 @@ case "$provider" in
     "$ROOT/addons/longhorn/install.sh" "$config" "$kubeconfig" --cluster "$cluster"
     ;;
   vsphere-csi|proxmox-csi)
-    "$ROOT/addons/csi/install.sh" "$config" "$cluster" "$kubeconfig"
+    "$ROOT/addons/csi/install.sh" "$config" "$cluster" "$kubeconfig" "${state_args[@]}"
     echo "volume backups: none by DCiaB on $provider; the array's own snapshots and the services' own backups cover it (docs/BACKUP.md)"
     ;;
   existing)

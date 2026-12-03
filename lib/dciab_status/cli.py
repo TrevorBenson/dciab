@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import shutil
@@ -299,6 +300,41 @@ def collect(site: dict, state: Path, runner: Runner = run) -> List[Dict[str, str
     return [c for c in checks if c is not None]
 
 
+def no_access(exc: PermissionError, state: Optional[Path], config: Optional[Path] = None) -> str:
+    """What to tell an operator who can't read the state folder or the config (#275)."""
+    if config is not None:
+        return (f"dciab status: can't read the config {config}: permission denied. Run it as root "
+                "(sudo dciab status ...), or as a user who can read the config and the state folder")
+    where = exc.filename or state or "the state folder"
+    return (f"dciab status: can't read {where}: permission denied. Run it as root "
+            "(sudo dciab status ...), or as a user who can read the state folder")
+
+
+def check_state_access(state: Path) -> None:
+    """Raise PermissionError when the state folder exists but can't be read (#275).
+
+    Checked up front: from Python 3.14 Path.is_file returns False on any OSError, so a check
+    that looks inside a root-only state folder would quietly report "not yet" instead.
+    A missing folder is fine: nothing has run yet."""
+    try:
+        os.stat(state)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    if not os.access(state, os.R_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, "Permission denied", str(state))
+
+
+def _in_state(exc: PermissionError, state: Path) -> bool:
+    """Whether a PermissionError is about a file in the state folder (not, say, a program
+    subprocess couldn't run)."""
+    if not exc.filename:
+        return False
+    try:
+        return Path(os.path.abspath(exc.filename)).is_relative_to(state)
+    except (TypeError, ValueError):
+        return False
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="dciab status", description="Where a site's bootstrap stands (read-only).")
     p.add_argument("config")
@@ -307,18 +343,33 @@ def main(argv: Optional[List[str]] = None) -> int:
                                    "/var/lib/dciab/work/state on the bootstrap appliance)")
     p.add_argument("--output", choices=["text", "json"], default="text")
     args = p.parse_args(argv)
+    # Every refusal below comes before anything is printed, so --output json never prints
+    # half a document.
     config = Path(args.config).resolve()
-    if not config.is_file():
-        print(f"dciab status: no such config: {config}", file=sys.stderr)
-        return 2
     try:
+        if not config.is_file():
+            print(f"dciab status: no such config: {config}", file=sys.stderr)
+            return 2
         site = yaml.safe_load(config.read_text())
         site["spec"]["bootstrap"]["address"]
+    except PermissionError as exc:
+        print(no_access(exc, None, config), file=sys.stderr)
+        return 2
     except Exception as exc:  # noqa: BLE001
         print(f"dciab status: can't read the config: {exc}", file=sys.stderr)
         return 2
     state = Path(args.state).resolve() if args.state else default_state(config, migrate=False)
-    checks = collect(site, state)
+    # The state folder is root-only: run as another user, refuse up front (any Python), and
+    # keep a backstop for a file deeper in it that a check reads (Python 3.12/3.13 raise there).
+    try:
+        check_state_access(state)
+        checks = collect(site, state)
+    except PermissionError as exc:
+        if not _in_state(exc, state):
+            print(f"dciab status: {exc}", file=sys.stderr)
+            return 2
+        print(no_access(exc, state), file=sys.stderr)
+        return 2
     if args.output == "json":
         print(json.dumps({"state": str(state), "checks": checks}, indent=2))
     else:

@@ -657,7 +657,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if os.geteuid() != 0:
         print("dciab seed: run as root: the registry binds port 443 and kind runs on rootful podman",
               file=sys.stderr)
-        return 1
+        return 2
     payload = Path(args.payload).resolve() if args.payload else root / "payload"
     state = Path(args.state).resolve() if args.state else default_state(config)
     if args.remove and not state.is_dir():
