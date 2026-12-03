@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
-"""Check that every image in bundle.lock (images, day0.images and the build bases in
-BUILD_BASES) is pinned by digest, and that the digest is still what the registry serves
-for that tag. The same check covers imageDigests, the digests recorded for images other
-manifests name by tag.
+"""Check the image references bundle.lock pins: images, day0.images, the build bases in
+BUILD_BASES, and imageDigests (the digests recorded for images other manifests name by tag).
 
-    python3 hack/check_image_digests.py
+    python3 hack/check_image_digests.py                         # the PR gate
+    python3 hack/check_image_digests.py --drift [--report FILE] # the weekly drift report
 
-A mismatch means the tag was moved upstream. Needs skopeo and registry access, so it
-runs in CI. For an entry without a digest it prints the pinned reference to use.
+The gate checks that every reference is pinned by digest and that the registry still serves
+that digest. It doesn't fail when an upstream tag moves: a rebuilt debian:trixie-slim is no
+reason to fail every pull request. For an entry without a digest it prints the pinned
+reference to use.
+
+--drift compares each pinned digest with what its tag serves now and lists those that moved
+(reference, pinned digest, current digest). It always exits 0 once it has checked them;
+.github/workflows/image-drift.yml turns the report into one issue. DCiaB's own images (OWN)
+are left out: their tags don't move upstream, and the pins job tracks them. --report writes
+the report as Markdown, only when something drifted or couldn't be checked.
+
+Both need skopeo and registry access, so they run in CI.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import subprocess
 import sys
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 import yaml
 
@@ -23,6 +34,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Base images DCiaB builds its own images from (dotted paths into bundle.lock).
 BUILD_BASES = ("pveAssistant.baseImage", "backupImage.base")
+
+# Images DCiaB builds and CI publishes (build/inventory.py's BUILT): left out of --drift.
+OWN = ("images.pveAssistant", "images.backup", "day0.images.chrony")
 
 
 def lookup(lock: dict, dotted: str):
@@ -34,47 +48,111 @@ def lookup(lock: dict, dotted: str):
 
 def pinned_images(lock: dict) -> dict:
     """Every image reference the check covers, by name."""
-    images = dict(lock["images"])
-    images.update({f"day0.{k}": v for k, v in lock.get("day0", {}).get("images", {}).items()})
+    images = {f"images.{k}": v for k, v in lock["images"].items()}
+    images.update({f"day0.images.{k}": v for k, v in lock.get("day0", {}).get("images", {}).items()})
     images.update({path: lookup(lock, path) for path in BUILD_BASES})
     return images
 
 
+def split(ref: str) -> Tuple[str, str, str]:
+    """registry/repo[:tag][@sha256:...] -> (repo, tag or '', digest or '')."""
+    name, _, digest = ref.partition("@")
+    repo, tag = name, ""
+    if ":" in name.rsplit("/", 1)[-1]:
+        repo, tag = name.rsplit(":", 1)
+    return repo, tag, digest
+
+
 def registry_digest(ref: str) -> str:
+    """The digest the registry serves for ref (repo:tag or repo@digest): the sha256 of the raw
+    manifest, an index for a multi-arch tag."""
     raw = subprocess.run(["skopeo", "inspect", "--raw", f"docker://{ref}"],
                          check=True, capture_output=True).stdout
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def main() -> int:
-    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+def entries(lock: dict) -> List[Tuple[str, str]]:
+    """(name, reference) for every reference checked; imageDigests become tag@digest."""
+    out = list(pinned_images(lock).items())
+    out += [("imageDigests", f"{tagged}@{pinned}") for tagged, pinned in (lock.get("imageDigests") or {}).items()]
+    return out
+
+
+def gate(lock: dict) -> int:
     failed = False
-    images = pinned_images(lock)
-    for name, ref in images.items():
+    for name, ref in entries(lock):
         if not ref:
             # Published by DCiaB's own CI, then pinned (e.g. images.pveAssistant).
             print(f"{name}: not published yet; pin it once CI has published it")
             continue
-        tagged, _, pinned = ref.partition("@")
-        actual = registry_digest(tagged)
+        repo, tag, pinned = split(ref)
         if not pinned:
-            print(f"{name}: {tagged} is not pinned; use {tagged}@{actual}")
+            print(f"{name}: {ref} is not pinned; use {ref}@{registry_digest(ref)}")
             failed = True
-        elif pinned != actual:
-            print(f"{name}: {tagged} is pinned to {pinned}, but the registry now serves {actual}. "
-                  "The tag moved upstream: find out why before re-pinning.")
+            continue
+        try:
+            actual = registry_digest(f"{repo}@{pinned}")
+        except subprocess.CalledProcessError as exc:
+            err = (exc.stderr or b"").decode(errors="replace").strip()
+            print(f"{name}: {ref}: the registry doesn't serve {pinned} any more ({err})")
+            failed = True
+            continue
+        if actual != pinned:
+            print(f"{name}: {ref}: the registry served {actual} for {pinned}")
             failed = True
         else:
             print(f"{name}: {ref} ok")
-    for tagged, pinned in (lock.get("imageDigests") or {}).items():
-        actual = registry_digest(tagged)
-        if pinned != actual:
-            print(f"imageDigests: {tagged} is pinned to {pinned}, but the registry now serves {actual}. "
-                  "The tag moved upstream: find out why before re-pinning.")
-            failed = True
-        else:
-            print(f"imageDigests: {tagged}@{pinned} ok")
     return 1 if failed else 0
+
+
+def drift(lock: dict) -> Tuple[List[Tuple[str, str, str, str]], List[Tuple[str, str, str]]]:
+    """([(name, tagged ref, pinned, current)] that moved, [(name, ref, error)] not checked)."""
+    moved, errors = [], []
+    for name, ref in entries(lock):
+        if not ref or name in OWN:
+            continue
+        repo, tag, pinned = split(ref)
+        if not tag or not pinned:
+            continue   # nothing to compare: pinned by digest alone, or unpinned (the gate's job)
+        tagged = f"{repo}:{tag}"
+        try:
+            current = registry_digest(tagged)
+        except subprocess.CalledProcessError as exc:
+            errors.append((name, tagged, (exc.stderr or b"").decode(errors="replace").strip()))
+            continue
+        if current != pinned:
+            moved.append((name, tagged, pinned, current))
+            print(f"{name}: {tagged} is pinned to {pinned}; the tag now serves {current}")
+        else:
+            print(f"{name}: {tagged} unchanged")
+    return moved, errors
+
+
+def report(moved, errors) -> str:
+    lines = ["Pinned references in `bundle.lock` whose upstream tag now serves another digest. "
+             "Re-pin them in a PR once the new build is reviewed; rebuild the images built from a "
+             "base that moved (`hack/check_image_digests.py --drift`).", ""]
+    if moved:
+        lines += ["| bundle.lock | Reference | Pinned digest | Current digest |", "| --- | --- | --- | --- |"]
+        lines += [f"| `{n}` | `{t}` | `{p}` | `{c}` |" for n, t, p, c in moved]
+    if errors:
+        lines += ["", "Couldn't check:", ""] + [f"- `{n}` (`{t}`): {e or 'error'}" for n, t, e in errors]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--drift", action="store_true", help="report pins whose upstream tag moved (never fails on drift)")
+    p.add_argument("--report", type=Path, help="with --drift: write the Markdown report here when anything drifted")
+    args = p.parse_args(argv)
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    if not args.drift:
+        return gate(lock)
+    moved, errors = drift(lock)
+    if args.report and (moved or errors):
+        args.report.write_text(report(moved, errors))
+    print(f"{len(moved)} drifted, {len(errors)} not checked")
+    return 0
 
 
 if __name__ == "__main__":
