@@ -382,7 +382,7 @@ def vsphere_routes(template=True, datastore=True):
         ("GET", "/api/vcenter/datastore?names=vsanDatastore" + q): (200, [{"datastore": "ds-1"}] if datastore else []),
         ("GET", "/api/vcenter/network?names=dciab-nodes-110" + q): (200, [{"network": "net-1"}]),
         ("GET", "/api/vcenter/folder?names=dciab" + q + "&type=VIRTUAL_MACHINE"): (200, [{"folder": "group-v1"}]),
-        ("GET", "/api/vcenter/vm?names=rocky10-bootc-iscsi-kube-v1.36.6" + q): (200, [{"vm": "vm-1"}] if template else []),
+        ("GET", "/api/vcenter/vm?names=dciab-node-v1.36.6" + q): (200, [{"vm": "vm-1"}] if template else []),
     }
 
 
@@ -392,7 +392,7 @@ def vsphere_spec(site, monkeypatch, cert):
     vs = spec["platform"]["vsphere"]
     vs.update({"server": "localhost", "thumbprint": cert["sha256"], "datacenter": "DC1", "cluster": "Cluster1",
                "datastore": "vsanDatastore", "folder": "/DC1/vm/dciab", "resourcePool": "/DC1/host/Cluster1/Resources/dciab",
-               "network": "dciab-nodes-110", "template": "rocky10-bootc-iscsi-kube-v1.36.6"})
+               "network": "dciab-nodes-110", "template": "dciab-node-v1.36.6"})
     vs["credentials"] = {"username": "dciab@vsphere.local", "password": {"file": "./secrets/vsphere.pw"}}
     return spec
 
@@ -879,6 +879,23 @@ def test_cli_live_waits_for_offline_errors(site, monkeypatch):
     code, report, _ = _validate_live(site, doc)
     assert code == 1 and called == []
     assert any("live checks run once the errors above are fixed" in n for n in report["notes"])
+
+
+def test_cli_live_passes_its_root_to_the_live_checks(site, monkeypatch, tmp_path_factory):
+    """--root reaches live.run: its bundle.lock pins the node disk the template should hold."""
+    import yaml
+    from dciab_validate import cli
+    root = tmp_path_factory.mktemp("archive")
+    for entry in ROOT.iterdir():         # an archive at another path than this checkout
+        if not entry.name.startswith("."):
+            (root / entry.name).symlink_to(entry)
+    got = []
+    monkeypatch.setattr(live, "run", lambda doc, path, timeout, state, root=None: got.append(root) or ([], []))
+    path = site.dir / "dciab.yaml"
+    path.write_text(yaml.safe_dump(load_example("proxmox"), sort_keys=False))
+    assert cli.main([str(path), "--live", "--root", str(root), "--output", "json"]) == 0
+    site.capsys.readouterr()
+    assert got == [root]
 
 
 def test_cli_live_survives_a_crashing_check(site, monkeypatch):

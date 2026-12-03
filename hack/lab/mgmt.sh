@@ -71,7 +71,9 @@ config() {
 
 # MGMT's token, checked live as dciab validate --live does for a site: every privilege
 # docs/PROXMOX.md lists and nothing that could change permissions or the hosts. Other live
-# findings (NTP, DNS, address probes) are printed, but only the token's fail this step.
+# findings (NTP, DNS, address probes) are printed, but only the token's fail this step. Once
+# nodeImages.published.disks.proxmox is pinned, so is a templateID warning that the template
+# holds another node disk: expected, since the lab's template comes from a local build.
 token() {
   local out="$LAB_DIR/validate-live.json"
   rm -f "$out"

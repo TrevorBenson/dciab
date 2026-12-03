@@ -131,7 +131,7 @@ def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: O
             # A fresh install can report its own node as unknown for a while (pvestatd). A node
             # that isn't listed at all is already an error above.
             r.note(f"node template check skipped: templateNode {tnode} is {clean(online[tnode])}, not online, "
-                   f"so templateID {px['templateID']} wasn't checked. Run --live again once it is online")
+                   f"so templateID {px['templateID']} wasn't checked; run --live again once it is online")
         no_storage, no_bridge, bridges_seen, unreadable = [], [], set(), []
         for node in px["nodes"]:
             if online.get(node) != "online":
@@ -197,8 +197,8 @@ def check_template_disk(px: dict, get, r: Results, base: Path, disk_sha: str) ->
         return
     r.warn(base + ("templateID",), f"template {vmid} ({name}) on {tnode} holds another node disk, not this "
            f"archive's ({template_name(disk_sha)})",
-           "run dciab templates (--replace to replace this template, or first set a free templateID), "
-           "or set templateID to the template that holds this archive's disk")
+           "set a free templateID and run dciab templates, or run it with --replace (the old template "
+           "is deleted), or set templateID to the template that holds this archive's disk")
 
 
 def check_token_privileges(px: dict, get, r: Results, base: Path, want=None, token_id: Optional[str] = None,

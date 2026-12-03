@@ -320,6 +320,23 @@ def test_examples_use_the_bundle_kubernetes_version():
         assert load_example(name)["spec"]["kubernetes"]["version"] == pinned, name
 
 
+@pytest.mark.parametrize("template, warned", [
+    ("dciab-node-v1.36.6", False),     # the examples' name: its version matches kubernetes.version
+    ("dciab-node-v1.35.2", True),      # another Kubernetes version in the name
+    ("dciab-node", False),             # no version in the name: nothing to compare
+])
+def test_vsphere_template_name_version(site, template, warned):
+    doc = load_example("vsphere")
+    assert doc["spec"]["kubernetes"]["version"] == "v1.36.6"
+    doc["spec"]["platform"]["vsphere"]["template"] = template
+    _, report = site.validate(doc)
+    found = warnings(report, "spec.platform.vsphere.template")
+    assert bool(found) == warned, found
+    if warned:
+        assert "the name suggests v1.35.2 but kubernetes.version is v1.36.6" in found[0]["fix"]
+        assert found[0]["found"] == template
+
+
 def test_proxmox_template_node_must_be_listed(site):
     doc = load_example("proxmox")
     doc["spec"]["platform"]["proxmox"]["templateNode"] = "pve09"
