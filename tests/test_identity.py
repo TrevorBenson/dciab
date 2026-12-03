@@ -217,7 +217,7 @@ def test_clients_list_for_the_site_idp_team():
     got = {c["consumer"]: c for c in idp.clients(doc["spec"])}
     assert sorted(got) == ["argocd", "kubernetes", "proxmox"]   # openvox reads LDAP
     assert got["kubernetes"]["public"] and not got["argocd"]["public"]
-    assert got["proxmox"]["redirects"] == ["https://pve01.dc3.example.net:8006"]
+    assert got["proxmox"]["redirects"] == ["https://pve01.dc3.example.com:8006"]
 
 
 # --- schema and validate ----------------------------------------------------------------

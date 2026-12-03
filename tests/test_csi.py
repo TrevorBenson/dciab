@@ -137,7 +137,7 @@ def test_proxmox_secret(monkeypatch, tmp_path):
     cfg = yaml.safe_load(data["config.yaml"])
     assert cfg["features"] == {"provider": "capmox"}
     [c] = cfg["clusters"]
-    assert c == {"url": "https://pve01.dc3.example.net:8006/api2/json", "insecure": False,
+    assert c == {"url": "https://pve01.dc3.example.com:8006/api2/json", "insecure": False,
                  "ca_file": "/etc/proxmox/ca.pem",
                  "token_id": "csi@pve!dciab", "token_secret": "csi-secret", "region": "dc3"}
     assert data["ca.pem"].startswith("-----BEGIN CERTIFICATE-----")

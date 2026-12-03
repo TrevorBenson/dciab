@@ -41,8 +41,8 @@ encryption:
   createSecret: true
 metal3:
   image:
-    url: https://ironic.dc2.example.com/images/rocky10-kube-v1.36.6.raw
-    checksum: https://ironic.dc2.example.com/images/rocky10-kube-v1.36.6.raw.sha256sum
+    url: https://ironic.dc2.example.com/images/rocky10-bootc-iscsi-kube-v1.36.6.raw
+    checksum: https://ironic.dc2.example.com/images/rocky10-bootc-iscsi-kube-v1.36.6.raw.sha256sum
     checksumType: sha256
     diskFormat: raw
   failureDomains:

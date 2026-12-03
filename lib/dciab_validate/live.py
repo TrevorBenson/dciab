@@ -67,9 +67,11 @@ def _secret_path(ref: dict) -> str:
 
 # -- Proxmox --------------------------------------------------------------------------
 
-def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: Optional[str] = None) -> Results:
+def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: Optional[str] = None,
+                  disk_sha: Optional[str] = None) -> Results:
     """The CAPMOX token and what CAPMOX needs. fingerprint: the API certificate's pin
-    (default tlsFingerprint; on a bare site, the install record's: pending.proxmox_api)."""
+    (default tlsFingerprint; on a bare site, the install record's: pending.proxmox_api).
+    disk_sha: the sha256 of this archive's Proxmox VE node disk (node_disk_sha), or None."""
     r = Results()
     px = spec["platform"]["proxmox"]
     base: Path = ("spec", "platform", "proxmox")
@@ -123,6 +125,13 @@ def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: O
             elif not match[0].get("template"):
                 r.error(base + ("templateID",), f"{px['templateID']} on {tnode} is a VM, not a template",
                         "convert it to a template (qm template) or use the template's ID")
+            elif disk_sha:
+                check_template_disk(px, get, r, base, disk_sha)
+        elif tnode in online:
+            # A fresh install can report its own node as unknown for a while (pvestatd). A node
+            # that isn't listed at all is already an error above.
+            r.note(f"node template check skipped: templateNode {tnode} is {clean(online[tnode])}, not online, "
+                   f"so templateID {px['templateID']} wasn't checked. Run --live again once it is online")
         no_storage, no_bridge, bridges_seen, unreadable = [], [], set(), []
         for node in px["nodes"]:
             if online.get(node) != "online":
@@ -152,6 +161,44 @@ def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: O
     except ProbeError as exc:
         r.error(base + ("url",), str(exc), "check the network path to the Proxmox API")
     return r
+
+
+def node_disk_sha(root: Optional[FsPath]) -> Optional[str]:
+    """The sha256 bundle.lock pins for the Proxmox VE node disk (nodeImages.published.disks.proxmox),
+    or None when it isn't pinned yet or can't be read. build/archive.py copies that pinned disk
+    into the payload and checks its sha256, so it is the disk dciab templates publishes; validate
+    reads the pin, not the payload, so it needs no payload."""
+    if root is None:
+        return None
+    try:
+        import yaml
+        lock = yaml.safe_load((FsPath(root) / "bundle.lock").read_text(encoding="utf-8")) or {}
+        sha = str(lock["nodeImages"]["published"]["disks"]["proxmox"].get("sha256") or "")
+    except (OSError, KeyError, TypeError, AttributeError, ValueError):
+        return None
+    return sha if len(sha) == 64 and all(c in "0123456789abcdef" for c in sha) else None
+
+
+def check_template_disk(px: dict, get, r: Results, base: Path, disk_sha: str) -> None:
+    """Whether the template at templateID holds this archive's node disk. dciab templates writes
+    the disk's sha256 into the template's description (dciab_templates.publish.description)."""
+    from dciab_templates.publish import has_marker, template_name
+    tnode, vmid = px["templateNode"], px["templateID"]
+    status, conf = get(f"/nodes/{quote(tnode)}/qemu/{vmid}/config")
+    if status != 200 or not isinstance(conf, dict):
+        r.note(f"couldn't read template {vmid}'s config (HTTP {status}), so which node disk it holds wasn't checked")
+        return
+    desc = str(conf.get("description") or "")
+    if has_marker(desc, disk_sha):
+        return
+    name = clean(conf.get("name") or "no name")
+    if not has_marker(desc):
+        r.note(f"template {vmid} ({name}) wasn't made by dciab templates, so which node disk it holds wasn't checked")
+        return
+    r.warn(base + ("templateID",), f"template {vmid} ({name}) on {tnode} holds another node disk, not this "
+           f"archive's ({template_name(disk_sha)})",
+           "run dciab templates (--replace to replace this template, or first set a free templateID), "
+           "or set templateID to the template that holds this archive's disk")
 
 
 def check_token_privileges(px: dict, get, r: Results, base: Path, want=None, token_id: Optional[str] = None,
@@ -663,7 +710,8 @@ def proxmox_pending(spec: dict, config_dir: FsPath, state) -> Tuple[Optional[str
     return api.fingerprint, None
 
 
-def tasks(spec: dict, config_dir: FsPath, timeout: float, state=None) -> List[Tuple[str, Callable[[], Results]]]:
+def tasks(spec: dict, config_dir: FsPath, timeout: float, state=None,
+          disk_sha: Optional[str] = None) -> List[Tuple[str, Callable[[], Results]]]:
     out: List[Tuple[str, Callable[[], Results]]] = []
     plat = spec["platform"]
     if plat["type"] == "proxmox":
@@ -687,7 +735,7 @@ def tasks(spec: dict, config_dir: FsPath, timeout: float, state=None) -> List[Tu
                 return r
             out.append(("Proxmox API", unpinned))
         else:
-            out.append(("Proxmox API", lambda: check_proxmox(spec, config_dir, timeout, pin)))
+            out.append(("Proxmox API", lambda: check_proxmox(spec, config_dir, timeout, pin, disk_sha)))
             for path, csi in proxmox_csi_blocks(spec):
                 out.append((f"Proxmox CSI token {csi['credentials']['tokenID']}",
                             lambda p=path, c=csi: check_proxmox_csi(spec, p, c, config_dir, timeout, pin)))
@@ -713,12 +761,15 @@ def tasks(spec: dict, config_dir: FsPath, timeout: float, state=None) -> List[Tu
     return out
 
 
-def run(doc: dict, config_path: FsPath, timeout: float, state=None) -> Tuple[List[Finding], List[str]]:
-    """The live checks. state: the state folder (install records; default the step default)."""
+def run(doc: dict, config_path: FsPath, timeout: float, state=None,
+        root: Optional[FsPath] = None) -> Tuple[List[Finding], List[str]]:
+    """The live checks. state: the state folder (install records; default the step default).
+    root: the archive (its bundle.lock pins the node disk the template should hold)."""
     from .pending import default_state
     spec = doc["spec"]
     config_dir = config_path.resolve().parent
-    jobs = tasks(spec, config_dir, timeout, state if state is not None else default_state(config_path))
+    jobs = tasks(spec, config_dir, timeout, state if state is not None else default_state(config_path),
+                 node_disk_sha(root))
     findings: List[Finding] = []
     notes: List[str] = []
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:

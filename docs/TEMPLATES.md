@@ -49,7 +49,7 @@ The old one is deleted right before the new VM is created. If creating the new V
 
 ## By hand
 
-A site can publish the template itself instead, through the Proxmox VE web interface or API, from the archive's `payload/nodes/proxmox/disk.qcow2` (check it against `nodes.yaml` first): import it as `scsi0` of a VM with the settings above and no cloud-init drive, at `templateID` on `templateNode`, and convert it to a template. `dciab validate --live` checks that `templateID` is a template on `templateNode`.
+A site can publish the template itself instead, through the Proxmox VE web interface or API, from the archive's `payload/nodes/proxmox/disk.qcow2` (check it against `nodes.yaml` first): import it as `scsi0` of a VM with the settings above and no cloud-init drive, at `templateID` on `templateNode`, and convert it to a template. `dciab validate --live` checks that `templateID` is a template on `templateNode`. It can't tell which disk such a template holds, and says so in a note ([VALIDATE.md](VALIDATE.md#live-checks)).
 
 ## Not done yet
 
