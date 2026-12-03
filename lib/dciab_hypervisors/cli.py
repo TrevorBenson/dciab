@@ -42,9 +42,11 @@ Steps, per host, in order; each is safe to re-run:
            the sealed copy when it is missing or stale (post.TokenHome)
 
 --until STEP stops after STEP. --print shows the plan and the answer files with the password
-hash masked, and changes nothing; it needs no root unless the state folder is root-only (it
-reads the install records there). <state> defaults as for dciab services: .dciab/state next to
-the config, or /var/lib/dciab/work/state on the bootstrap appliance. Exit codes: 0 done, 1 a step failed, 2 could not run.
+hash masked, and changes nothing; it needs no root, except once the state folder exists: it
+reads the install records there. <state> defaults as for dciab services: .dciab/state next to
+the config, or /var/lib/dciab/work/state on the bootstrap appliance. Exit codes: 0 done, 1 a step
+failed (or the config doesn't parse or isn't valid), 2 could not run (bad arguments, an unreadable
+config, no root).
 """
 
 from __future__ import annotations
@@ -54,6 +56,7 @@ import fcntl
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -600,6 +603,17 @@ def config_path(arg: str) -> Path:
     return Path(os.path.realpath(path)) if path.is_symlink() else path
 
 
+def _has_hypervisors(config: Path) -> bool:
+    """Whether the config has spec.hypervisors, peeked at before validation. False for a
+    config that can't be read or parsed: _load then says what is wrong with it."""
+    import yaml
+    try:
+        doc = yaml.safe_load(config.read_text(encoding="utf-8"))
+        return bool(((doc or {}).get("spec") or {}).get("hypervisors"))
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
+        return False
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -619,22 +633,32 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     root = Path(args.root).resolve()
     config = config_path(args.config)
-    # A held host (or a Proxmox VE that ran before DCiaB) is no reason to refuse: --reinstall
-    # is what validate suggests for it, and the other hosts don't need its token.
-    if args.print_only and os.geteuid() != 0:
+    if args.print_only and os.geteuid() != 0 and _has_hypervisors(config):
         # --print needs no root unless the state folder is root-only: then the install records
         # (which validation and the plan both read, failing closed) can't be read, and the plan
-        # would be refused or wrong. Say so up front (#387).
+        # would be refused or wrong. Say so up front (#387). A config without spec.hypervisors
+        # reads no records: it gets its "nothing to do" below.
         from dciab_state import find_state
         where = Path(args.state) if args.state else find_state(config)
-        if os.path.isdir(where) and not os.access(where, os.R_OK | os.X_OK):
+        try:
+            st = os.stat(where)
+        except (FileNotFoundError, NotADirectoryError):
+            unreadable = False             # nothing has run yet: no records to read
+        except PermissionError:
+            unreadable = True              # a parent can't be searched: it may be there, unreadable
+        else:
+            unreadable = stat.S_ISDIR(st.st_mode) and not os.access(where, os.R_OK | os.X_OK)
+        if unreadable:
             print(f"dciab hypervisors: can't read {os.path.abspath(where)}: permission denied. --print needs "
                   "no root unless the state folder is root-only, as it is here (try: sudo dciab hypervisors "
                   "--print ...)", file=sys.stderr)
             return 2
-    # A refused config is "could not run": exit 2, as for the other Python commands (#387).
+    # A held host (or a Proxmox VE that ran before DCiaB) is no reason to refuse: --reinstall
+    # is what validate suggests for it, and the other hosts don't need its token.
+    # As for dciab validate: an unreadable config exits 2 (could not run), an unparseable or
+    # invalid one 1 (a check failed).
     doc = _load(config, root, Path(args.state) if args.state else None, held_is_pending=True, notes=True,
-                prog="dciab hypervisors", code=2)
+                prog="dciab hypervisors", unreadable=2)
     hv = doc["spec"].get("hypervisors")
     if not hv:
         print("dciab hypervisors: the config has no spec.hypervisors; nothing to do (this site starts at seed)")

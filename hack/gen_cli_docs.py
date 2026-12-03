@@ -90,11 +90,11 @@ INTRO = [
 
 EXIT_CODES = [
     "The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, "
-    "`cluster-values`) use the same codes: `0` done (valid, matching, every check ok), `1` a step or check "
-    "failed, `2` could not run (bad arguments, an unreadable config, for `hypervisors` a config `dciab validate` "
-    "refuses, or for `templates` an unreadable payload file). Run without root, `media`, `hypervisors`, "
-    "`templates` and `seed` exit `2`. `--print` needs no root, unless the state folder it reads is root-only "
-    "(`hypervisors` reads its install records there). The shell steps (`services`, `mgmt`) exit "
+    "`cluster-values`) use the same codes. `0` done (valid, matching, every check ok). `1` a step or check "
+    "failed, including a config that doesn't parse or isn't valid. `2` could not run: bad arguments or an "
+    "unreadable config. For `templates`, also an unreadable payload file. Run without root, `media`, "
+    "`hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root, except for `hypervisors` once "
+    "the state folder exists: it reads the install records there. The shell steps (`services`, `mgmt`) exit "
     "non-zero on any failure.",
 ]
 

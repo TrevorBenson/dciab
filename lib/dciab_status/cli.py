@@ -311,7 +311,9 @@ def no_access(exc: PermissionError, state: Optional[Path], config: Optional[Path
             "(sudo dciab status ...), or as a user who can read the state folder")
 
 
-# The state files the checks read, relative to the state folder.
+# The state files the checks read, relative to the state folder. pki/ca.crt is only stat'ed
+# (check_pki), but listed for pki/ itself: that folder is 0700, so the folder refusal for it
+# fires on this first entry.
 STATE_FILES = ("pki/ca.crt", "pki/registry.crt", "pki/trust-bundle.pem", "bootstrap.kubeconfig",
                "mgmt.kubeconfig", "capi-backup/LAST")
 

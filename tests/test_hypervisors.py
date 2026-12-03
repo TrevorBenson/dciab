@@ -3212,8 +3212,13 @@ def test_config_path_keeps_a_linked_folder_and_resolves_a_linked_file(tmp_path):
 
 
 # --- #387: the shared config loader speaks for dciab hypervisors -------------------------------
+# Exit codes as dciab validate's: an unreadable config is 2 (could not run); one that doesn't
+# parse or isn't valid is 1 (a check failed).
 
-def test_a_refused_config_is_dciab_hypervisors_and_exit_2(tmp_path, monkeypatch, capsys):
+needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+
+
+def test_an_invalid_config_is_dciab_hypervisors_and_exit_1(tmp_path, monkeypatch, capsys):
     Site(tmp_path, monkeypatch, capsys)
     doc = bare()
     del doc["spec"]["bootstrap"]["address"]
@@ -3223,11 +3228,21 @@ def test_a_refused_config_is_dciab_hypervisors_and_exit_2(tmp_path, monkeypatch,
     with pytest.raises(SystemExit) as exc:
         cli.main(["--root", str(ROOT), "--print", str(cfg)])
     err = capsys.readouterr().err
-    assert exc.value.code == 2
+    assert exc.value.code == 1
     assert f"dciab hypervisors: {cfg} is not valid" in err and "dciab services" not in err
 
 
-def test_an_unreadable_config_is_dciab_hypervisors_and_exit_2(tmp_path, monkeypatch, capsys):
+def test_an_unparseable_config_is_dciab_hypervisors_and_exit_1(tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text("spec: [unclosed\n")
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(cfg)])
+    err = capsys.readouterr().err
+    assert exc.value.code == 1 and err.startswith(f"dciab hypervisors: {cfg}: ")
+
+
+def test_a_missing_config_is_dciab_hypervisors_and_exit_2(tmp_path, capsys):
     cfg = tmp_path / "dciab.yaml"
     with pytest.raises(SystemExit) as exc:
         cli.main(["--root", str(ROOT), "--print", str(cfg)])
@@ -3235,11 +3250,56 @@ def test_an_unreadable_config_is_dciab_hypervisors_and_exit_2(tmp_path, monkeypa
     assert exc.value.code == 2 and f"dciab hypervisors: cannot read {cfg}" in err
 
 
+@needs_non_root
+def test_an_unreadable_config_is_dciab_hypervisors_and_exit_2(tmp_path, capsys):
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(bare(), sort_keys=False))
+    cfg.chmod(0)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(cfg)])
+    err = capsys.readouterr().err
+    assert exc.value.code == 2 and f"dciab hypervisors: cannot read {cfg}: Permission denied" in err
+
+
+def test_an_unreadable_config_with_a_root_only_state_folder_says_cannot_read(tmp_path, monkeypatch, capsys):
+    """The --print peek falls through on a config it can't read: _load says what is wrong."""
+    state = tmp_path / ".dciab" / "state"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    real_access = os.access
+    monkeypatch.setattr(cli.os, "access",
+                        lambda p, m, *a, **k: False if Path(p) == state else real_access(p, m, *a, **k))
+    cfg = tmp_path / "dciab.yaml"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(cfg)])
+    err = capsys.readouterr().err
+    assert exc.value.code == 2 and f"dciab hypervisors: cannot read {cfg}" in err and "can't read" not in err
+
+
 def test_services_keeps_its_own_prefix_and_exit_1(tmp_path, capsys):
+    """The services helper's codes are unchanged: 1 for all three (services.sh passes it on)."""
     from dciab_services import cli as services_cli
     with pytest.raises(SystemExit) as exc:
         services_cli._load(tmp_path / "nope.yaml", ROOT)
     assert exc.value.code == 1 and "dciab services: cannot read" in capsys.readouterr().err
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("spec: [unclosed\n")
+    with pytest.raises(SystemExit) as exc:
+        services_cli._load(bad, ROOT)
+    assert exc.value.code == 1 and capsys.readouterr().err.startswith(f"dciab services: {bad}: ")
+    doc = bare()
+    del doc["spec"]["bootstrap"]["address"]
+    invalid = tmp_path / "invalid.yaml"
+    invalid.write_text(yaml.safe_dump(doc, sort_keys=False))
+    with pytest.raises(SystemExit) as exc:
+        services_cli._load(invalid, ROOT, tmp_path / "state")
+    assert exc.value.code == 1 and f"dciab services: {invalid} is not valid" in capsys.readouterr().err
+
+
+def _deny(monkeypatch, state):
+    real_access = os.access
+    monkeypatch.setattr(cli.os, "access",
+                        lambda p, m, *a, **k: False if Path(p) == state else real_access(p, m, *a, **k))
 
 
 @pytest.mark.parametrize("state_arg", [True, False])
@@ -3252,11 +3312,82 @@ def test_print_without_root_on_a_root_only_state_folder_says_so(tmp_path, monkey
     state = tmp_path / "s" if state_arg else tmp_path / ".dciab" / "state"
     state.mkdir(parents=True)
     monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
-    real_access = os.access
-    monkeypatch.setattr(cli.os, "access",
-                        lambda p, m, *a, **k: False if Path(p) == state else real_access(p, m, *a, **k))
+    _deny(monkeypatch, state)
     extra = ["--state", str(state)] if state_arg else []
     code = cli.main(["--root", str(ROOT), "--print", *extra, str(cfg)])
     out, err = capsys.readouterr()
     assert code == 2 and out == ""
     assert f"dciab hypervisors: can't read {state}: permission denied" in err and "sudo" in err
+
+
+def test_print_without_root_whose_state_folder_parent_cant_be_searched_says_so(tmp_path, monkeypatch, capsys):
+    """os.stat raising PermissionError (a parent folder root-only) is the same refusal, not a
+    config refused for records it couldn't read."""
+    Site(tmp_path, monkeypatch, capsys)
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(bare(), sort_keys=False))
+    state = tmp_path / "locked" / "state"
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    real_stat = os.stat
+
+    def fake_stat(p, *a, **k):
+        if Path(p) == state:
+            raise PermissionError(13, "Permission denied", str(p))
+        return real_stat(p, *a, **k)
+    monkeypatch.setattr(cli.os, "stat", fake_stat)
+    code = cli.main(["--root", str(ROOT), "--print", "--state", str(state), str(cfg)])
+    out, err = capsys.readouterr()
+    assert code == 2 and out == ""
+    assert f"dciab hypervisors: can't read {state}: permission denied" in err
+
+
+@needs_non_root
+def test_print_as_a_user_on_a_real_root_only_state_folder(tmp_path, monkeypatch, capsys):
+    """The same two refusals on real permissions: the folder itself, and its parent, at 0700 of
+    someone else (here: mode 000, which the owner can't search either)."""
+    Site(tmp_path, monkeypatch, capsys)
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(bare(), sort_keys=False))
+    parent = tmp_path / "locked"
+    state = parent / "state"
+    state.mkdir(parents=True)
+    try:
+        state.chmod(0)
+        assert cli.main(["--root", str(ROOT), "--print", "--state", str(state), str(cfg)]) == 2
+        assert f"can't read {state}: permission denied" in capsys.readouterr().err
+        state.chmod(0o700)
+        parent.chmod(0)
+        assert cli.main(["--root", str(ROOT), "--print", "--state", str(state), str(cfg)]) == 2
+        assert f"can't read {state}: permission denied" in capsys.readouterr().err
+    finally:
+        parent.chmod(0o700)
+        state.chmod(0o700)
+
+
+def test_print_without_root_and_without_hypervisors_ignores_a_root_only_state_folder(tmp_path, monkeypatch,
+                                                                                     capsys):
+    """A config without spec.hypervisors reads no install records: no refusal, its own
+    "nothing to do"."""
+    Site(tmp_path, monkeypatch, capsys)
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(load_example("proxmox"), sort_keys=False))
+    state = tmp_path / ".dciab" / "state"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    _deny(monkeypatch, state)
+    assert cli._has_hypervisors(cfg) is False
+    code = cli.main(["--root", str(ROOT), "--print", str(cfg)])
+    out, err = capsys.readouterr()
+    assert "can't read" not in err and "permission denied" not in err
+    assert code == 0 and "nothing to do" in out
+
+
+def test_has_hypervisors_peek(tmp_path):
+    cfg = tmp_path / "dciab.yaml"
+    assert cli._has_hypervisors(cfg) is False                          # unreadable: _load says so
+    cfg.write_text("spec: [unclosed\n")
+    assert cli._has_hypervisors(cfg) is False                          # unparseable: likewise
+    cfg.write_text("- a list\n")
+    assert cli._has_hypervisors(cfg) is False
+    cfg.write_text(yaml.safe_dump(bare(), sort_keys=False))
+    assert cli._has_hypervisors(cfg) is True
