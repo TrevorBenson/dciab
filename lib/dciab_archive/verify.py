@@ -194,18 +194,26 @@ def default_cosign(root: Path) -> str:
     return str(root / "payload" / "bin" / "cosign")
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
     p = argparse.ArgumentParser(prog="dciab verify-archive",
-                                description="Check a DCiaB archive against its signed MANIFEST.")
-    p.add_argument("path", nargs="?", type=Path, help="dciab-<version>.tar or its unpacked folder (default: --root)")
-    p.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2],
-                   help="the unpacked archive (set by the dciab entrypoint)")
+                                description="Check a DCiaB archive against its signed MANIFEST.",
+                                usage="dciab verify-archive (--key PUB | --checksums-only) [--cosign BIN] [<archive>]")
+    p.add_argument("path", nargs="?", type=Path, metavar="archive",
+                   help="the archive to check: dciab-<version>.tar or its unpacked folder (default: the one this dciab runs from)")
+    # Set by the dciab entrypoint.
+    p.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help=argparse.SUPPRESS)
     key = p.add_mutually_exclusive_group(required=True)
-    key.add_argument("--key", type=Path, help="the cosign public key the archive was signed with")
+    key.add_argument("--key", type=Path, metavar="PUB", help="the cosign public key the archive was signed with")
     key.add_argument("--checksums-only", action="store_true",
                      help="skip the signature: only compare files with MANIFEST (unsigned builds)")
-    p.add_argument("--cosign", help="the cosign binary (default: cosign on PATH, else payload/bin/cosign)")
-    args = p.parse_args(argv)
+    p.add_argument("--cosign", metavar="BIN",
+                   help="the cosign binary (default: cosign on PATH, else the archive's payload/bin/cosign)")
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parser().parse_args(argv)
 
     path = args.path or args.root
     if args.key is not None and not args.key.is_file():

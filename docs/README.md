@@ -33,7 +33,7 @@ People who plan a site, write its config and run the steps.
 | Page | What it covers |
 | --- | --- |
 | [CONFIG.md](CONFIG.md) | Every key of the site config, generated from the schema |
-| [CLI.md](CLI.md) | Every command and its options |
+| [CLI.md](CLI.md) | Every command and its options, generated from the commands |
 | [STATE.md](STATE.md) | The state folder: what each file is, which step writes it, what's secret, what to keep |
 | [PROXMOX.md](PROXMOX.md) | The Proxmox VE API tokens DCiaB needs, and their privileges |
 | [COMPONENTS.md](COMPONENTS.md) | What a site runs, where each piece runs, and what each consumer wires to |
@@ -55,6 +55,7 @@ People who change DCiaB: its code, charts, classes and docs. Read the decision r
 | [VERSIONING.md](VERSIONING.md) | Release names (`r1alpha1`, `r1beta1`, `r1`) and their SemVer versions, the config schema, class revisions, charts and pins |
 | [RELEASING.md](RELEASING.md) | Cutting a release: the release workflow, its dry run, the signing key and its assets |
 | [CONFIG.md](CONFIG.md) | Generated from `schema/dciab.schema.json` by `hack/gen_config_docs.py`; CI fails when they differ, or when a schema key has no description |
+| [CLI.md](CLI.md) | Generated from the commands' parsers and the shell steps' headers by `hack/gen_cli_docs.py`; CI fails when they differ |
 | [Charts: capi-cluster](../charts/capi-cluster/README.md), [capi-clusterclasses](../charts/capi-clusterclasses/README.md) | One cluster's topology, and the ClusterClasses |
 | [Add-ons](../addons/) | Cilium, Longhorn, the CSI drivers, the vSphere cloud provider and kubelet-csr-approver, each with a README |
 

@@ -542,18 +542,29 @@ def _bmc(host: dict, config_dir: Path, attach_timeout: float = 60.0):
                _redfish_trust(host["bmc"], config_dir), attach_timeout=attach_timeout)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(prog="dciab hypervisors")
-    ap.add_argument("--root", required=True)
-    ap.add_argument("--state")
-    ap.add_argument("--host", action="append", default=[], help="only this host (repeatable)")
-    ap.add_argument("--until", choices=STEPS)
-    ap.add_argument("--iso", help="installer ISO file name in the ISOs folder (default: the bundle.lock file name)")
-    ap.add_argument("--isos", help="the ISOs folder (default: as for dciab services)")
-    ap.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait for each host's install")
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
+    ap = argparse.ArgumentParser(
+        prog="dciab hypervisors", description="Install Proxmox VE on spec.hypervisors.hosts over Redfish.",
+        usage="dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME ...] "
+              "[--reinstall NAME ...]\n"
+              "                         [--first-install NAME ...] [--age-identity FILE] [--timeout SECONDS] "
+              "[--attach-timeout SECONDS]\n"
+              "                         [--until STEP] [--print]")
+    ap.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
+    ap.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
+                                                    "/var/lib/dciab/work/state on the bootstrap appliance)")
+    ap.add_argument("--host", action="append", default=[], metavar="NAME", help="only this host (repeatable)")
+    ap.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step: %(choices)s")
+    ap.add_argument("--iso", metavar="FILE",
+                    help="installer ISO file name in the ISOs folder (default: the bundle.lock file name)")
+    ap.add_argument("--isos", metavar="DIR", help="the installer ISOs folder (default: spec.bootstrap.workDisk.path/isos, "
+                                                   "else <state>/isos)")
+    ap.add_argument("--timeout", type=float, default=3600.0, metavar="SECONDS",
+                    help="seconds to wait for each host's install (default: %(default)s)")
     ap.add_argument("--attach-timeout", type=_positive_seconds, default=60.0, metavar="SECONDS",
                     help="seconds to wait for a BMC's CD slot to show the installer ISO after attaching it "
-                         "(default 60); when it never does, the ISO is ejected and nothing is reset")
+                         "(default: %(default)s); when it never does, the ISO is ejected and nothing is reset")
     ap.add_argument("--reinstall", action="append", default=[], metavar="NAME",
                     help="wipe and reinstall this host even if its Proxmox VE API answers, it has a "
                          "recorded install or its firmware lists an OS boot entry (repeatable); without "
@@ -566,9 +577,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="an age identity for one of spec.bootstrap.recipients: post opens a generated root "
                          "password with it, and the CAPMOX token's sealed copy to write it where tokenSecret "
                          "points when that file is missing or stale")
-    ap.add_argument("--print", dest="print_only", action="store_true")
-    ap.add_argument("config")
-    args = ap.parse_args(argv)
+    ap.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
+    ap.add_argument("config", help="path to the site config")
+    return ap
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parser().parse_args(argv)
     try:
         import jsonschema  # noqa: F401
         import yaml  # noqa: F401

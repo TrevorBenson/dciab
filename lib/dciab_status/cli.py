@@ -335,14 +335,21 @@ def _in_state(exc: PermissionError, state: Path) -> bool:
         return False
 
 
+def parser() -> argparse.ArgumentParser:
+    """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
+    p = argparse.ArgumentParser(prog="dciab status", description="Where a site's bootstrap stands (read-only).",
+                                usage="dciab status <config> [--state DIR] [--output text|json]")
+    p.add_argument("config", help="path to the site config")
+    p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
+    p.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
+                                                  "/var/lib/dciab/work/state on the bootstrap appliance)")
+    p.add_argument("--output", choices=["text", "json"], default="text", metavar="text|json",
+                   help="report format: %(choices)s (default: %(default)s)")
+    return p
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(prog="dciab status", description="Where a site's bootstrap stands (read-only).")
-    p.add_argument("config")
-    p.add_argument("--root", required=True, help="the unpacked archive (set by the dciab entrypoint)")
-    p.add_argument("--state", help="state folder (default: .dciab/state next to the config; "
-                                   "/var/lib/dciab/work/state on the bootstrap appliance)")
-    p.add_argument("--output", choices=["text", "json"], default="text")
-    args = p.parse_args(argv)
+    args = parser().parse_args(argv)
     # Every refusal below comes before anything is printed, so --output json never prints
     # half a document.
     config = Path(args.config).resolve()

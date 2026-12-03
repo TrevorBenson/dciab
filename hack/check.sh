@@ -62,6 +62,9 @@ echo "ok"
 step "docs/CONFIG.md matches the schema (hack/gen_config_docs.py --check)"
 python3 hack/gen_config_docs.py --check || fail "run python3 hack/gen_config_docs.py and commit docs/CONFIG.md"
 
+step "docs/CLI.md matches the commands (hack/gen_cli_docs.py --check)"
+python3 hack/gen_cli_docs.py --check || fail "run python3 hack/gen_cli_docs.py and commit docs/CLI.md"
+
 step "released ClusterClasses are unchanged (hack/check_frozen_classes.sh)"
 # It reads the release tags and needs the full history, as CI's checkout (fetch-depth: 0) has.
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then

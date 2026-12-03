@@ -3,7 +3,22 @@
 # servers (docs/adr/0001-day0-hypervisors-and-services.md); DNS only for the others.
 #
 #   dciab services <config> [--state DIR] [--isos DIR] [--payload DIR] [--until STEP] [--print]
-#   dciab services <config> --down [--state DIR] [--forget '<record line>']
+#   dciab services <config> --down [--state DIR] [--forget LINE]
+#
+# Options:
+#   --state DIR     the state folder (default: .dciab/state next to the config;
+#                   /var/lib/dciab/work/state on the bootstrap appliance)
+#   --isos DIR      the installer ISOs to serve (default: spec.bootstrap.workDisk.path/isos, else
+#                   <state>/isos); per-host installer ISOs come from <state>/host-isos
+#   --payload DIR   the archive's payload, so nothing is pulled from the internet (default:
+#                   DCIAB_PAYLOAD, else <archive>/payload when it exists)
+#   --until STEP    stop after this step: preflight, render, address, firewall, images, pod,
+#                   ready
+#   --print         show the plan and the rendered files; change nothing
+#   --down          undo what this step added to the host, as listed in <state>/services/created,
+#                   whatever the config says now
+#   --forget LINE   with --down: drop this line from that list without touching the host
+#   -h, --help      show this help
 #
 # CoreDNS, chrony (only with spec.time.servedBy: dciab) and Caddy run as one podman pod with host
 # networking. CoreDNS and chrony answer only on network.dnsServiceIPs, Caddy only on
@@ -29,11 +44,7 @@
 #   ready       DNS (forward, reverse, registry.<domain>) and NTP on each service IP, HTTP on
 #               the bootstrap address
 #
-# --payload DIR (default: $DCIAB_PAYLOAD, else <archive>/payload when it exists) is the archive's
-# payload; nothing is pulled from the internet then. --until STEP stops after STEP. --print shows the plan and the rendered files, and changes
-# nothing. <state> defaults to .dciab/state next to the config (/var/lib/dciab/work/state on the
-# bootstrap appliance; lib/dciab_state). ISOs are served from --isos,
-# default spec.bootstrap.workDisk.path/isos, else <state>/isos; per-host installer ISOs from <state>/host-isos.
+# The default state folder comes from lib/dciab_state.
 # DCIAB_CHRONY_IMAGE names a chrony image already in local storage instead of the pinned one
 # (building and testing DCiaB); the step warns when it is set.
 # What it adds to the host (addresses, firewalld ports, the pod) is listed in
@@ -46,7 +57,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STEPS=(preflight render address firewall images pod ready)
 
 die() { echo "dciab services: $*" >&2; exit 1; }
-usage() { sed -n '5p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 2; }
+# The usage lines (header, from "#   dciab services") and, for --help, the Options block after them.
+header() { awk -v blocks="$1" '/^#   dciab /{on=1} on && /^#$/ && ++n > blocks {exit} on {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"; }
+usage() { header 0 | sed 's/^ *//' >&2; exit 2; }
 
 config="" state="" isos="" until="" print=0 down=0 forget="" payload="${DCIAB_PAYLOAD:-}"
 while (( $# )); do
@@ -58,6 +71,7 @@ while (( $# )); do
     --print) print=1; shift ;;
     --down) down=1; shift ;;
     --forget) forget="${2:?}"; shift 2 ;;
+    -h|--help) header 1; exit 0 ;;
     -*) echo "dciab services: unknown option '$1'" >&2; usage ;;
     *) [[ -z "$config" ]] || usage; config="$1"; shift ;;
   esac
