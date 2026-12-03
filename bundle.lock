@@ -76,15 +76,17 @@ certManager:
   components: [cert-manager.yaml]
 
 # Images referenced directly by DCiaB's own manifests (charts bring their own lists).
-# Pinned by digest; CI checks the tag still resolves to it (hack/check_image_digests.py).
+# Pinned by digest; CI checks the digest still resolves (hack/check_image_digests.py), and a
+# weekly job reports tags that moved upstream (--drift).
 images:
   kubeVip: ghcr.io/kube-vip/kube-vip:v1.3.1@sha256:1962f9daf226503f7e6b107f595cb28b7917fd2d0113957075e19a3e5a6c1e33
   # The node image the bootstrap kind cluster boots: kind's own default for tools.kind.
   kindNode: docker.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
   # The seed registry dciab seed runs on the bootstrap host (Zot).
   zot: ghcr.io/project-zot/zot-linux-amd64:v2.1.20@sha256:95a837a0afacf5b7edc0c92493f04beee6891989b8d2fd50a00cf65a1e6d4fd5
-  # Built from images/pve-assistant and published by CI on main; pinned by digest once
-  # published (dciab hypervisors refuses an unpinned one).
+  # Built from images/pve-assistant and published by CI on main as <version> and the release
+  # tag <version>-N; pin the release tag with its digest, <version>-N@sha256:... (dciab
+  # hypervisors refuses an unpinned one). docs/VERSIONING.md, image release tags.
   pveAssistant: ghcr.io/trevorbenson/dciab-pve-assistant:9.2.9@sha256:e133e61033fedd95f187d9e4393470b2e225c9d03a53e1c22ac6af335d8a5509
   # DCiaB's backup image (images/backup: age, rclone, kubectl, clusterctl and the backup
   # runner), for the etcd snapshot and CAPI export CronJobs (docs/BACKUP.md). Built and
@@ -142,6 +144,11 @@ pveAssistant:
   keyringSHA256: "136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45"
   repository: http://download.proxmox.com/debian/pve trixie pve-no-subscription
   version: "9.2.9"
+  # The io.dciab.inputs label of the image images.pveAssistant pins: pin it with that image,
+  # from CI's publish message (build.sh --print-inputs computes it from the pins above). A
+  # pin_lag test fails while it differs from these pins' inputs. Empty: the pinned build
+  # predates the label.
+  inputs: ""
 hypervisors:
   proxmox:
     version: "9.2-1"
@@ -244,7 +251,7 @@ chartDigests:
 # and cert-manager manifests, and kubeadm's control plane images). The archive pulls these
 # digests and the site registry serves them under the tag too. After a version change:
 # build/archive.py digests --inventory images.yaml, review, paste here.
-# hack/check_image_digests.py checks that each tag still points at its digest.
+# hack/check_image_digests.py checks that each digest still resolves; --drift reports moved tags.
 imageDigests:
   docker.io/longhornio/backing-image-manager:v1.13.0: "sha256:49779b9a8ab535f1e86d224f8e2eb5c2c3713b8f1783403fe00612a75de2b3b8"
   docker.io/longhornio/csi-attacher:v4.13.0: "sha256:fef34c2d823b78da7d6c29fdf0f80d236293b0ac06944d14e8c366add880a4c8"

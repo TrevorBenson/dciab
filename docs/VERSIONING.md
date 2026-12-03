@@ -57,7 +57,7 @@ Minor and patch stay `0`, because fixes ship in the next release. SemVer's prece
 - **`VERSION`** holds the SemVer version of the release being developed. Right after a tag is cut, `VERSION` moves to the next cut (`1.0.0-alpha.1` to `1.0.0-alpha.2`, or to `1.0.0-beta.1` once the alpha stage is done).
 - **A release** is a git tag `v` + `VERSION` on a commit of `main`, plus a GitHub release titled with the `rN` name and the SemVer version: `r1alpha1 (v1.0.0-alpha.1)`.
 - **The archive** is named after `VERSION` (`dciab-1.0.0-alpha.1.tar`). A site config names the archive it was written for in `spec.bundleVersion`, and `dciab validate` rejects a config written for a different archive, because the config has to match that archive's `bundle.lock`.
-- **Images DCiaB builds** (the Day 0 chrony image, the backup image, the lab runner) keep content-derived tags and are pinned by digest in `bundle.lock`. They reach a site inside an archive, so they don't need the release version. The lab runner's tag starts with `VERSION` (`<VERSION>-<id>`), so every bump of `VERSION` rebuilds and republishes it on the lab runner; re-pin `labRunner` in `bundle.lock` afterwards.
+- **Images DCiaB builds** (the Day 0 chrony image, the backup image, the lab runner) keep content-derived tags and are pinned by digest in `bundle.lock`. They reach a site inside an archive, so they don't need the release version. The lab runner's tag starts with `VERSION` (`<VERSION>-<id>`), so every bump of `VERSION` rebuilds and republishes it on the lab runner; re-pin `labRunner` in `bundle.lock` afterwards. The pve-assistant image is tagged by release instead ([Image release tags](#image-release-tags)).
 
 Merging a PR is not a release. Releases are cut when there is something worth testing or shipping, not to unlock development.
 
@@ -121,6 +121,24 @@ There has been no GA release yet, so `r1` is a draft.
 
 Each chart in `charts/` has its own SemVer `version`, bumped on any change to the chart, so a rendered chart can be traced to its source. The charts ship inside the archive, not to a chart repository, so the archive's release version is what a site sees; the chart version is not tied to it or to class revisions. `capi-clusterclasses` also sets `appVersion` to its newest class revision.
 
+## Image release tags
+
+The pve-assistant image (`images/pve-assistant`) is named after the version of `proxmox-auto-install-assistant` it carries, and a rebuild of the same version gets a release number:
+
+| Tag | Example | Names |
+| --- | --- | --- |
+| `<version>` | `9.2.9` | The newest build of that version. It moves with each rebuild |
+| `<version>-N` | `9.2.9-2` | One build. It never moves |
+
+- The first build of a version is published as `9.2.9` and `9.2.9-1`. A rebuild, from a new base for example, is published as `9.2.9-2`, and `9.2.9` moves to it.
+- A rebuild is published only when its inputs changed: the base image, the keyring's SHA-256, the repository, the package version, the Containerfile or `build.sh`. The build labels the image with them (`io.dciab.inputs`), and CI compares that label with the published releases'. Two builds from the same inputs aren't byte-for-byte identical, so digests can't be compared.
+- The Containerfile and `build.sh` count byte for byte, so a comment-only edit to either publishes a new release. The packages the Containerfile installs without a pinned version, such as `xorriso` and `ca-certificates`, aren't inputs: a newer build of them in Debian publishes nothing. They change when an input does, a new base image for example.
+- An older run that finishes later can't move `<version>` back. It publishes nothing when a newer commit on `main` changed the image's inputs, because that commit's run publishes them. A revert on `main` publishes a new release, so `<version>` always names `main`'s own recipe.
+- `bundle.lock` pins the release tag with its digest, and records that release's inputs label next to it: `images.pveAssistant: ghcr.io/<owner>/dciab-pve-assistant:9.2.9-2@sha256:...` and `pveAssistant.inputs: sha256:...`. Anything that reads the assistant's version from the tag drops the `-N`.
+- After a merge that changes an input, CI publishes the next release on `main`, and a follow-up PR pins both values from the publish job's message. Until then a `pin_lag` test fails, because `pveAssistant.inputs` differs from what `build.sh --print-inputs` computes.
+
 ## Upstream pins
 
 `bundle.lock` pins every upstream version the archive ships: Kubernetes, Cluster API and its providers, images (by digest), charts and tools. Downloaded manifests are pinned by SHA-256 in its `checksums` section and checked by `hack/fetch_crds.py`. Changing a pin is an ordinary PR; it reaches sites with the next release.
+
+Pull request CI checks that every image is pinned by digest and that the registry still serves that digest. It doesn't fail when an upstream tag moves to a newer build. A weekly job reports those in one GitHub issue, and they are re-pinned by PR.

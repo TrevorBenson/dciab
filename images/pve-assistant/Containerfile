@@ -1,6 +1,8 @@
 # proxmox-auto-install-assistant and xorriso, for `dciab hypervisors` to build each host's
 # Proxmox VE installer ISO with its answer file inside (lib/dciab_hypervisors/iso.py).
-# Every input is pinned in bundle.lock (pveAssistant); build with images/pve-assistant/build.sh.
+# Every input is pinned in bundle.lock (pveAssistant); build with images/pve-assistant/build.sh,
+# which labels the image with its inputs (io.dciab.inputs). CI publishes it as <version> and
+# <version>-N, a new N only when those inputs change (docs/VERSIONING.md, images DCiaB builds).
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 

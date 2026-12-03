@@ -695,6 +695,14 @@ jobs:
           # Assign before echo: a failure inside "$(...)" in an echo wouldn't fail the step.
           version="$(podman run --rm --entrypoint dpkg-query "$TAG" -W -f '${Version}' proxmox-auto-install-assistant)"
           [[ -n "$version" ]] || { echo "::error::no assistant version"; exit 1; }
+          # Releases are tagged <version>-N: a version that itself ends in -<digits> would read
+          # as a release of another version.
+          if [[ "$version" =~ -[0-9]+$ ]]; then
+            echo "::error::assistant version $version ends in -<digits>: its release tags would be ambiguous"; exit 1
+          fi
+          # The publish job compares this label with the published <version>'s (build.sh sets it).
+          inputs="$(podman image inspect --format '{{index .Labels "io.dciab.inputs"}}' "$TAG")"
+          [[ "$inputs" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no io.dciab.inputs label: '$inputs'"; exit 1; }
           echo "dest=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dciab-pve-assistant:$version" >> "$GITHUB_OUTPUT"
       - name: Save the tested image for the publish job
         # Every run saves it and reads it back as the publish job will, so PRs test that path;
@@ -708,6 +716,11 @@ jobs:
           printf '%s\n' "$DEST" > "$RUNNER_TEMP/publish/dest"
           podman save --format oci-archive -o "$RUNNER_TEMP/publish/image.tar" "$TAG"
           skopeo inspect --raw "oci-archive:$RUNNER_TEMP/publish/image.tar" >/dev/null
+          # The inputs label, read from the archive exactly as publish reads it.
+          built="$(podman image inspect --format '{{index .Labels "io.dciab.inputs"}}' "$TAG")"
+          saved="$(skopeo inspect "oci-archive:$RUNNER_TEMP/publish/image.tar" | jq -r '.Labels["io.dciab.inputs"] // ""')"
+          [[ "$saved" == "$built" ]] || { echo "::error::the saved image's io.dciab.inputs is '$saved', not '$built'"; exit 1; }
+          echo "io.dciab.inputs: $saved"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -878,7 +891,9 @@ jobs:
       - run: python -m pytest -q -m pin_lag
 
   image-digests:
-    name: bundle.lock image digests match the registry
+    # Every image bundle.lock pins is pinned by digest and the registry still serves that
+    # digest. A tag that moved upstream doesn't fail it: image-drift.yml reports those weekly.
+    name: bundle.lock images are pinned by digest and still resolve
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-latest
@@ -1229,10 +1244,16 @@ jobs:
   publish:
     # Publishes the images the jobs above built and tested, on main only and only once every
     # other job in this workflow has passed, except pins and image-digests (see pins). It never
-    # checks out the repository, so no repository code runs while it holds packages: write. Each
-    # image is published once per version or recipe: bundle.lock pins its digest, so a published
-    # tag is never overwritten. The build jobs' artifacts last one day: to retry a failed publish
-    # after that, re-run all jobs, not this one alone.
+    # checks out the repository, so no repository code runs while it holds packages: write, and
+    # so the publish logic stays inline here rather than in a repository script. The chrony and
+    # backup images are published once per recipe tag, which is never overwritten. The
+    # pve-assistant (releases: true) is published as <version> and <version>-N: a new release
+    # only when no published release carries its inputs label (io.dciab.inputs,
+    # images/pve-assistant/build.sh); <version> moves to it, and a -N tag is never overwritten
+    # (docs/VERSIONING.md). An older run that finishes later can't move <version> back: it
+    # skips when a newer commit on main changed the image's inputs, since that commit's run
+    # publishes them. The build jobs' artifacts last one day: to retry a failed publish after
+    # that, re-run all jobs, not this one alone.
     name: publish ${{ matrix.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [changes, test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
@@ -1240,6 +1261,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       packages: write
+      contents: read   # to read main's newer commits (gh api), never to check out
     # Two quick merges mustn't both find a new tag missing and push it twice with different
     # digests: one publish per image at a time. A running publish is never cancelled; a newer
     # merge replaces one still waiting, and publishes its own, newer image instead.
@@ -1252,6 +1274,11 @@ jobs:
         include:
           - image: pve-assistant
             pin: images.pveAssistant
+            releases: true
+            inputs: pveAssistant.inputs
+            # What its inputs come from (build.sh hashes them): a newer commit touching one
+            # publishes a newer build, so this run doesn't (see the step).
+            paths: images/pve-assistant/ bundle.lock
           - image: day0-chrony
             pin: day0.images.chrony
           - image: backup
@@ -1266,8 +1293,38 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE: ${{ matrix.image }}
           PIN: ${{ matrix.pin }}
+          RELEASES: ${{ matrix.releases && 'true' || 'false' }}
+          INPUTS_PIN: ${{ matrix.inputs || '' }}
+          INPUT_PATHS: ${{ matrix.paths || '' }}
         run: |
           set -euo pipefail
+          # A release tag moves, so an older run that reaches this job later must not move it back
+          # to an older build. Skip only when a newer commit on main changed this image's inputs
+          # (INPUT_PATHS): every push runs every job, so that commit's run publishes them. Any
+          # other newer commit leaves this run's build the newest, so it publishes. Images
+          # without releases never move a tag, so they need no such guard.
+          if [[ "$RELEASES" == true ]]; then
+            head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+            if [[ "$head" != "$GITHUB_SHA" ]]; then
+              compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$head" \
+                --jq '.status, (.files | length), .files[].filename')"
+              status="$(sed -n 1p <<< "$compare")" count="$(sed -n 2p <<< "$compare")"
+              [[ "$status" == ahead ]] || { echo "::error::main ($head) isn't ahead of $GITHUB_SHA: $status"; exit 1; }
+              touched=""
+              # The API lists at most 300 files: past that, count the inputs as changed.
+              (( count < 300 )) || touched="more than 300 changed files"
+              while IFS= read -r f; do
+                for p in $INPUT_PATHS; do
+                  if [[ "$f" == "$p" || ( "$p" == */ && "$f" == "$p"* ) ]]; then touched="${touched:-$f}"; fi
+                done
+              done < <(tail -n +3 <<< "$compare")
+              if [[ -n "$touched" ]]; then
+                echo "::notice::main is at $head, and a newer commit changed this image's inputs ($touched): its run publishes, this one doesn't"
+                exit 0
+              fi
+              echo "main is at $head, but no newer commit changed this image's inputs: publishing this build"
+            fi
+          fi
           dir="$RUNNER_TEMP/publish"
           dest="$(cat "$dir/dest")"
           # Only this repository's own package for this image, whatever the artifact says.
@@ -1276,13 +1333,101 @@ jobs:
           if [[ "$dest" != "$prefix"* || ! "${dest#"$prefix"}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
             echo "::error::unexpected destination: $dest"; exit 1
           fi
-          # Log in first, so the check below also sees a private package.
+          # Log in first, so the checks below also see a private package.
           echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          if skopeo inspect --raw "docker://$dest" >/dev/null 2>&1; then
-            echo "already published: $dest"; exit 0
+          if [[ "$RELEASES" != true ]]; then
+            if skopeo inspect --raw "docker://$dest" >/dev/null 2>&1; then
+              echo "already published: $dest"; exit 0
+            fi
+            skopeo copy --digestfile "$RUNNER_TEMP/digest" "oci-archive:$dir/image.tar" "docker://$dest"
+            digest="$(cat "$RUNNER_TEMP/digest")"
+            echo "published: $dest@$digest  (pin it as bundle.lock $PIN)"
+            exit 0
           fi
-          skopeo copy --digestfile "$RUNNER_TEMP/digest" "oci-archive:$dir/image.tar" "docker://$dest"
-          echo "published: $dest@$(cat "$RUNNER_TEMP/digest")  (pin it as bundle.lock $PIN)"
+          # Releases: <version> moves to the newest build of that version, <version>-N never moves.
+          repo="${prefix%:}" version="${dest#"$prefix"}"
+          if [[ "$version" =~ -[0-9]+$ ]]; then
+            echo "::error::$version ends in -<digits>: its release tags would be ambiguous"; exit 1
+          fi
+          # Functions: a failure inside them returns non-zero, so each assignment below fails the job.
+          digest_of() {
+            local sum
+            sum="$(skopeo inspect --raw "docker://$1" | sha256sum)" || return 1
+            printf 'sha256:%s\n' "${sum%% *}"
+          }
+          inputs_of() {
+            local labels
+            labels="$(skopeo inspect "$1" | jq -r '.Labels["io.dciab.inputs"] // ""')" || return 1
+            printf '%s\n' "$labels"
+          }
+          # Moves <version> to the digest of a release and checks it moved.
+          move_to() {
+            local got
+            skopeo copy --all --preserve-digests "docker://$repo@$1" "docker://$dest" || return 1
+            got="$(digest_of "$dest")" || return 1
+            [[ "$got" == "$1" ]] || { echo "::error::$dest is $got, not $1, after the move"; return 1; }
+          }
+          inputs="$(inputs_of "oci-archive:$dir/image.tar")"
+          [[ "$inputs" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the image has no io.dciab.inputs label"; exit 1; }
+          # Every tag of the package; none yet only when the package doesn't exist.
+          if ! tags="$(skopeo list-tags "docker://$repo" 2>"$RUNNER_TEMP/list-tags.err" | jq -r '.Tags[]?')"; then
+            if grep -qiE 'name unknown|not found' "$RUNNER_TEMP/list-tags.err"; then
+              tags=""
+            else
+              cat "$RUNNER_TEMP/list-tags.err" >&2; echo "::error::can't list the tags of $repo"; exit 1
+            fi
+          fi
+          high=0
+          while IFS= read -r t; do
+            n="${t#"$version"-}"
+            if [[ "$t" == "$version"-* && "$n" =~ ^[0-9]+$ ]] && (( 10#$n > high )); then high=$((10#$n)); fi
+          done <<< "$tags"
+          if grep -qxF -- "$version" <<< "$tags"; then
+            current="$(digest_of "$dest")"
+            if (( high == 0 )); then
+              # Published before release tags: that build becomes release 1, so its digest keeps
+              # a tag (bundle.lock may still pin it) and this build is release 2.
+              skopeo copy --all --preserve-digests "docker://$repo@$current" "docker://$repo:$version-1"
+              got="$(digest_of "$repo:$version-1")"
+              [[ "$got" == "$current" ]] || { echo "::error::$version-1 is $got, not $current"; exit 1; }
+              echo "tagged the earlier build $repo@$current as $version-1"
+              high=1
+            fi
+            published="$(inputs_of "docker://$repo@$current")"
+            # Counts only while <version> is the newest release: after a run died before moving
+            # it, a revert to <version>'s inputs is a new release, not "already published".
+            newest="$(digest_of "$repo:$version-$high")"
+            if [[ "$published" == "$inputs" && "$current" == "$newest" ]]; then
+              echo "already published: $dest@$current, built from the same inputs ($inputs)"; exit 0
+            fi
+          fi
+          if (( high > 0 )); then
+            # A run that died after pushing the newest release but before moving <version> (or a
+            # re-run of it): those inputs are already released, so only <version> moves.
+            newest="$(digest_of "$repo:$version-$high")"
+            newest_inputs="$(inputs_of "docker://$repo@$newest")"
+            if [[ "$newest_inputs" == "$inputs" ]]; then
+              move_to "$newest"
+              echo "already released: $repo:$version-$high@$newest, built from the same inputs; moved $version to it"
+              echo "pin it as bundle.lock $PIN: $repo:$version-$high@$newest  and $INPUTS_PIN: $inputs"
+              exit 0
+            fi
+          fi
+          release="$version-$((high + 1))"
+          # A release tag is never overwritten: only "manifest unknown" or "not found" means it's free.
+          if grep -qxF -- "$release" <<< "$tags"; then
+            echo "::error::$repo:$release already exists: not overwriting it"; exit 1
+          fi
+          if skopeo inspect --raw "docker://$repo:$release" >/dev/null 2>"$RUNNER_TEMP/release.err"; then
+            echo "::error::$repo:$release already exists: not overwriting it"; exit 1
+          elif ! grep -qiE 'manifest unknown|not found' "$RUNNER_TEMP/release.err"; then
+            cat "$RUNNER_TEMP/release.err" >&2; echo "::error::can't tell whether $repo:$release exists"; exit 1
+          fi
+          skopeo copy --digestfile "$RUNNER_TEMP/digest" "oci-archive:$dir/image.tar" "docker://$repo:$release"
+          digest="$(cat "$RUNNER_TEMP/digest")"
+          move_to "$digest"
+          echo "published: $repo:$release@$digest, and moved $version to it (inputs $inputs)"
+          echo "pin it as bundle.lock $PIN: $repo:$release@$digest  and $INPUTS_PIN: $inputs"
 
   ci-ok:
     # The one check the "Protect Main" ruleset requires: it passes when every job above passed

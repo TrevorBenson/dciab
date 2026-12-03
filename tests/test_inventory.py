@@ -58,8 +58,38 @@ def test_every_digest_pinned_image_in_bundle_lock_is_listed():
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     found = inventory(lock, [], [], None)
     assert any("kindest/node" in ref for ref in found)
-    assert any("bootc-image-builder" in ref for ref in found)
+    assert any("kube-vip" in ref for ref in found)
     assert all("@sha256:" in ref for ref in found)
+
+
+BUILD_TIME = ("day0.images.chronyBase", "backupImage.base", "nodeImages.bootc.baseImage",
+              "nodeImages.bootc.bootcImageBuilder", "pveAssistant.baseImage")
+
+
+def test_build_time_bases_are_not_in_the_archive():
+    """#250: build inputs of DCiaB's own images never reach a site; the real lock pins each by digest."""
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    found = inventory(lock, [], [], None)
+    sources = {s for srcs in found.values() for s in srcs}
+    for path in BUILD_TIME:
+        node = lock
+        for key in path.split("."):
+            node = node[key]
+        assert "@sha256:" in node, path
+        assert f"bundle.lock {path}" not in sources, path
+    assert not any("bootc-image-builder" in r or "rocky-bootc-base" in r or "rockylinux:10-minimal" in r
+                   or "debian:trixie-slim" in r for r in found)
+    # What the site runs stays: the images built from those bases.
+    for path in ("images.pveAssistant", "images.backup", "day0.images.chrony"):
+        assert f"bundle.lock {path}" in sources, path
+
+
+def test_a_release_tagged_pve_assistant_is_listed_and_counts_as_published():
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    ref = "ghcr.io/example/dciab-pve-assistant:9.2.9-2@sha256:" + "e" * 64
+    lock["images"]["pveAssistant"] = ref
+    assert "images.pveAssistant" not in unpublished(lock)
+    assert inventory(lock, [], [], None)[ref] == {"bundle.lock images.pveAssistant"}
 
 
 def test_unresolved_variables_and_empty_folders_are_errors(tmp_path):

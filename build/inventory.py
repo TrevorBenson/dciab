@@ -6,7 +6,7 @@
 
 Sources, each recorded next to the image:
 - bundle.lock: every image it pins by digest, wherever it sits (kube-vip, the kind node
-  image, the Day 0 services, bootc-image-builder, ...)
+  image, the Day 0 services, ...), except NOT_SHIPPED: test tooling and build-time bases
 - the Cluster API, provider and cert-manager manifests hack/fetch_crds.py downloads
   (rendered with bundle.lock's provider variables, as DCiaB installs them)
 - --extra: rendered manifests of other add-ons, such as Cilium
@@ -68,10 +68,13 @@ def unpublished(lock: dict) -> List[str]:
     return out
 
 
-# bundle.lock sections whose pinned references the site never pulls: test tooling, build-time
-# bases DCiaB's own images are made from, and node disks (OCI artifacts that archive.py nodes
-# copies into payload/nodes/, not container images).
-NOT_SHIPPED = ("labRunner", "pveAssistant.baseImage", "nodeImages.published.disks")
+# bundle.lock sections whose pinned references the site never pulls: test tooling, the
+# build-time inputs DCiaB's own images are made from (the bases of the pve-assistant, chrony
+# and backup images, and the node image's bootc base and bootc-image-builder: node images are
+# built by CI, never at the site), and node disks (OCI artifacts that archive.py nodes copies
+# into payload/nodes/, not container images).
+NOT_SHIPPED = ("labRunner", "pveAssistant.baseImage", "day0.images.chronyBase", "backupImage.base",
+               "nodeImages.bootc.baseImage", "nodeImages.bootc.bootcImageBuilder", "nodeImages.published.disks")
 
 
 def shipped(path: str) -> bool:
