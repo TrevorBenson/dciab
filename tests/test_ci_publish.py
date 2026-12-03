@@ -485,16 +485,18 @@ def test_images_without_releases_publish_whatever_main_is_at(tmp_path):
     assert reg["tags"] == {f"{repo}:abc123": _digest("new")} and r.gh_calls == []
 
 
-def test_inputs_an_earlier_release_carries_neither_publish_nor_move_back(tmp_path):
-    """M2, second guard: A was -2, B is -3 and 9.2.9; a rerun of A's run changes nothing."""
+def test_a_revert_to_an_earlier_releases_inputs_publishes_a_new_release(tmp_path):
+    """A revert on main (A was -2, B is -3 and 9.2.9, main is back on A) publishes -4 and moves
+    9.2.9 to it, with a pin line: main's own recipe is always the newest release. Older runs are
+    stopped by the compare guard, not here."""
     old, a, b = _manifest("old"), _manifest("A", INPUTS_A), _manifest("B", INPUTS_B)
     r, reg, log = _run_publish(tmp_path, {"by_tag": {f"{REPO}:9.2.9": b, f"{REPO}:9.2.9-1": old,
                                                      f"{REPO}:9.2.9-2": a, f"{REPO}:9.2.9-3": b}},
                                _manifest("A again", INPUTS_A))
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "::notice::" in r.stdout and "9.2.9-2" in r.stdout
-    assert reg["tags"][f"{REPO}:9.2.9"] == _digest("B") and f"{REPO}:9.2.9-4" not in reg["tags"]
-    assert _copies(log) == []
+    assert reg["tags"][f"{REPO}:9.2.9-4"] == _digest("A again")
+    assert reg["tags"][f"{REPO}:9.2.9"] == _digest("A again")
+    assert reg["tags"][f"{REPO}:9.2.9-2"] == _digest("A") and "pin it as" in r.stdout
 
 
 def test_a_registry_error_on_the_release_tag_fails_the_job(tmp_path):
@@ -517,14 +519,6 @@ def test_a_registry_error_reading_a_digest_fails_the_job(tmp_path, failing):
     r, reg, log = _run_publish(tmp_path, registry, _manifest("new", INPUTS_B))
     assert r.returncode != 0, r.stdout
     assert set(reg["tags"]) == {f"{REPO}:9.2.9", f"{REPO}:9.2.9-1"} and _copies(log) == []
-
-
-def test_a_registry_error_reading_an_earlier_releases_inputs_fails_the_job(tmp_path):
-    old, a, b = _manifest("old"), _manifest("A", INPUTS_A), _manifest("B", INPUTS_B)
-    registry = {"by_tag": {f"{REPO}:9.2.9": b, f"{REPO}:9.2.9-1": old, f"{REPO}:9.2.9-2": b},
-                "errors": {f"{REPO}:9.2.9-1": "received unexpected HTTP status: 500"}}
-    r, reg, log = _run_publish(tmp_path, registry, _manifest("C", "sha256:" + "c" * 64))
-    assert r.returncode != 0 and f"{REPO}:9.2.9-3" not in reg["tags"] and _copies(log) == []
 
 
 def test_a_move_that_doesnt_land_fails_the_job(tmp_path):

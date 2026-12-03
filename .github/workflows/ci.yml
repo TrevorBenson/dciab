@@ -1409,16 +1409,6 @@ jobs:
               echo "pin it as bundle.lock $PIN: $repo:$version-$high@$newest  and $INPUTS_PIN: $inputs"
               exit 0
             fi
-            # Inputs an earlier release already carries: a newer release replaced them, so
-            # neither publish them again nor move <version> back.
-            for (( n = 1; n < high; n++ )); do
-              grep -qxF -- "$version-$n" <<< "$tags" || continue
-              earlier="$(inputs_of "docker://$repo:$version-$n")"
-              if [[ "$earlier" == "$inputs" ]]; then
-                echo "::notice::these inputs are release $version-$n; $version-$high is newer: not publishing, $version stays"
-                exit 0
-              fi
-            done
           fi
           release="$version-$((high + 1))"
           # A release tag is never overwritten: only "manifest unknown" or "not found" means it's free.
