@@ -18,6 +18,7 @@ On every PR, on GitHub-hosted runners (`.github/workflows/ci.yml`), summed up in
 
 - the pytest suite, and the schema and `dciab validate` checks;
 - `docs/CONFIG.md` regenerated from the schema (`hack/gen_config_docs.py`): CI fails when they differ, or when a schema key has no description;
+- `docs/CLI.md` regenerated from the commands (`hack/gen_cli_docs.py`): each Python command's `parser()` and each shell step's header (its usage lines and `Options:` block). CI fails when they differ, when an option has no help, or when `dciab help` gives a command other usage lines than its parser;
 - both charts rendered with Helm and checked against the pinned CRDs: unknown fields, simple CEL rules, ClusterClass patch paths and the patches applied in order, template references, and topology variables;
 - an end-to-end test on kind: Cluster API and every provider pinned in `bundle.lock`, the ClusterClasses and one Cluster per class, and the objects CAPI's topology controller generates. No VM or server is built. To run it locally, create a throwaway kind cluster and run `hack/e2e/run.sh`;
 - `bundle.lock` image digests still match their registries, and ClusterClass revisions released in a GA release (`vN.0.0`) are unchanged ([docs/VERSIONING.md](docs/VERSIONING.md));

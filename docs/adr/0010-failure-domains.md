@@ -107,7 +107,7 @@ Warnings, where one failure hurts more than it looks:
 
 [VALIDATE.md](../VALIDATE.md#the-checks) lists what is built.
 
-`--live` adds: a node the Proxmox API doesn't know (an unclustered host); node-local storage with more than one allowed node; the N+1 capacity check (decision 5); vSphere tags, tag categories or DRS groups missing for a declared domain; no DRS where cluster modules are used. After the build, `dciab status` shows each Proxmox control plane machine's node ([CLI.md](../CLI.md#dciab-status-config---state-dir---output-textjson)).
+`--live` adds: a node the Proxmox API doesn't know (an unclustered host); node-local storage with more than one allowed node; the N+1 capacity check (decision 5); vSphere tags, tag categories or DRS groups missing for a declared domain; no DRS where cluster modules are used. After the build, `dciab status` shows each Proxmox control plane machine's node ([CLI.md](../CLI.md#dciab-status)).
 
 The old datastore hint ("unless the datastore already replicates") is gone: ADR 0008's double-replication rule covers it.
 

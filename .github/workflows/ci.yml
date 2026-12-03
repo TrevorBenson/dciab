@@ -62,6 +62,10 @@ jobs:
         run: |
           python hack/gen_config_docs.py --check
           python -m pytest -q tests/test_config_docs.py
+      - name: docs/CLI.md matches the commands, and dciab help names the same options
+        run: |
+          python hack/gen_cli_docs.py --check
+          python -m pytest -q tests/test_cli_docs.py
 
   charts:
     name: charts (helm render + CRD checks)
