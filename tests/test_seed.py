@@ -632,6 +632,8 @@ def test_registry_is_recorded_before_it_is_started(tmp_path, monkeypatch):
         out = "sha256:img\n" if cmd[:2] == ["podman", "pull"] else ""
         return subprocess.CompletedProcess(cmd, 0, out, "")
     monkeypatch.setattr(cli, "run", fake_run)
+    # Zot isn't in container storage yet (#233): never ask the real podman.
+    monkeypatch.setattr(cli, "probe_cmd", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""))
     monkeypatch.setattr(cli.units, "persistent", lambda: False)
     monkeypatch.setattr(cli, "open_registry_port", lambda state, s: None)
     monkeypatch.setattr(cli, "wait_registry", lambda *a: None)
@@ -1001,3 +1003,55 @@ def test_providers_are_labelled_for_clusterctl_move_after_they_are_applied(tmp_p
     label = lines.index("kubectl label crd -l cluster.x-k8s.io/provider clusterctl.cluster.x-k8s.io= --overwrite")
     check = lines.index("kubectl get crd -l cluster.x-k8s.io/provider,!clusterctl.cluster.x-k8s.io -o name")
     assert apply < label < check
+
+
+# --- #248: the images.yaml side is normalised too ----------------------------------------------
+
+@pytest.mark.parametrize("listed", ["caddy:2", "library/caddy:2", "docker.io/caddy:2",
+                                    "docker.io/library/caddy:2", "index.docker.io/library/caddy:2"])
+@pytest.mark.parametrize("pinned", ["caddy:2", "docker.io/caddy:2", "docker.io/library/caddy:2"])
+def test_find_image_matches_docker_hub_spellings_on_both_sides(tmp_path, listed, pinned):
+    p = write_payload(tmp_path, [{"image": f"{listed}@{D1}", "name": "caddy-2"}])
+    images = plan.payload_images(p)
+    assert images[0]["repo"] == "docker.io/library/caddy" and images[0]["tag"] == "2"
+    assert plan.find_image(images, f"{pinned}@{D1}")["name"] == "caddy-2"
+    assert plan.upstream(images[0]["repo"]) == "docker.io"            # the mirror's registry
+
+
+# --- #233: the registry uses the Zot image preload already loaded ------------------------------
+
+def test_registry_uses_the_preloaded_zot_image(tmp_path, monkeypatch):
+    """podman image exists <bundle.lock zot> answers: its ID is used, nothing is pulled from
+    the payload (#233)."""
+    calls, state, host = registry_env(tmp_path, monkeypatch)
+    real_run, real_probe = cli.run, cli.probe_cmd
+
+    def probe(cmd, **kw):
+        if [str(c) for c in cmd][:3] == ["podman", "image", "exists"]:
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real_probe(cmd, **kw)
+
+    def run(cmd, **kw):
+        cmd = [str(c) for c in cmd]
+        if cmd[:3] == ["podman", "image", "inspect"]:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "f" * 64 + "\n", "")
+        return real_run(cmd, **kw)
+    monkeypatch.setattr(cli, "probe_cmd", probe)
+    monkeypatch.setattr(cli, "run", run)
+    cli.step_registry(tmp_path / "root", tmp_path, state, Seed())
+    assert ["podman", "image", "exists", "z"] in calls                  # bundle.lock's reference
+    assert ["podman", "image", "inspect", "--format", "{{.Id}}", "z"] in calls
+    assert not any(c[:2] == ["podman", "pull"] for c in calls)
+    assert "Image=" + "f" * 64 in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
+
+
+def test_registry_falls_back_to_the_payload_when_zot_isnt_loaded(tmp_path, monkeypatch):
+    """podman image exists says no (registry_env's probe answers 1): pulled from the layout."""
+    calls, state, host = registry_env(tmp_path, monkeypatch)
+    cli.step_registry(tmp_path / "root", tmp_path, state, Seed())
+    assert ["podman", "image", "exists", "z"] in calls
+    assert ["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:zot"] in calls
+    assert not any(c[:3] == ["podman", "image", "inspect"] for c in calls)
+    assert "Image=sha256:img" in (tmp_path / "quadlet" / "dciab-registry.container").read_text()

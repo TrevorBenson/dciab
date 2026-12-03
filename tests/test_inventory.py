@@ -18,6 +18,9 @@ def test_normalize_spells_out_docker_hub():
     assert normalize("quay.io/a/b:1") == "quay.io/a/b:1"
     assert normalize("localhost/x:1") == "localhost/x:1"
     assert normalize("registry:5000/x:1") == "registry:5000/x:1"
+    # The shared rule (dciab_archive.refs, #248): docker.io/<name> and index.docker.io too.
+    assert normalize("docker.io/nginx:1") == "docker.io/library/nginx:1"
+    assert normalize("index.docker.io/rancher/foo:1") == "docker.io/rancher/foo:1"
 
 
 def test_images_in_finds_containers_and_init_containers():

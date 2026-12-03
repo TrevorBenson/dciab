@@ -461,3 +461,71 @@ def test_media_preload_failure_stops_the_run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(preload, "load", bad)
     assert cli.main(args(src, cfg)) == 1
     assert "doesn't match the pinned digest" in capsys.readouterr().err
+
+
+# --- #248: one normaliser; descriptor digests checked before they make a path -------------------
+
+def test_preload_seed_and_inventory_share_one_normaliser():
+    """dciab_archive.refs.normalize is the one rule: preload, seed.plan and build/inventory.py
+    all use it, so a spelling preload accepts never stops seed or services."""
+    from dciab_archive import refs
+    from dciab_seed import plan
+    sys.path.insert(0, str(ROOT / "build"))
+    import inventory
+    assert preload.normalize is refs.normalize
+    assert plan.normalize is refs.normalize
+    assert inventory.normalize is refs.normalize
+    assert "def normalize" not in (ROOT / "lib" / "dciab_media" / "preload.py").read_text()
+    assert "def normalize" not in (ROOT / "lib" / "dciab_seed" / "plan.py").read_text()
+    assert "def normalize" not in (ROOT / "build" / "inventory.py").read_text()
+
+
+def test_normalize_keeps_tags_and_digests():
+    d = "sha256:" + "a" * 64
+    assert preload.normalize("docker.io/caddy:2") == "docker.io/library/caddy:2"
+    assert preload.normalize(f"index.docker.io/library/caddy@{d}") == f"docker.io/library/caddy@{d}"
+    assert preload.normalize("registry:5000/x:1") == "registry:5000/x:1"
+
+
+def _with_child(d, top_ref, child_digest):
+    """Rewrite the top blob of top_ref into an index listing one child with child_digest; the
+    pinned digest in images.yaml and index.json follows the new blob."""
+    blobs = d / "images" / "blobs" / "sha256"
+    _repo, _tag, old = preload.split_ref(top_ref)
+    data = json.dumps({"manifests": [{"mediaType": "application/vnd.oci.image.manifest.v1+json",
+                                      "digest": child_digest, "size": 1}]}).encode()
+    new = "sha256:" + hashlib.sha256(data).hexdigest()
+    (blobs / new.split(":")[1]).write_bytes(data)
+    for f in (d / "images.yaml", d / "images" / "index.json"):
+        f.write_text(f.read_text().replace(old, new))
+    return top_ref.replace(old, new), len(data)
+
+
+@pytest.mark.parametrize("bad", ["sha256:../../../../etc/passwd", "sha256:" + "A" * 64,
+                                 "sha256:" + "a" * 63, "sha256:" + "a" * 64 + "/x"])
+def test_image_bytes_never_makes_a_path_from_a_bad_digest(tmp_path, monkeypatch, bad):
+    d, refs = _layout(tmp_path, IMAGES[:1])
+    ref, size = _with_child(d, refs[0], bad)
+    stats = []
+    real_stat = Path.stat
+
+    def spy(self, *a, **k):
+        stats.append(str(self))
+        return real_stat(self, *a, **k)
+    monkeypatch.setattr(Path, "stat", spy)
+    assert preload.image_bytes(d, R([ref])) == size                     # the top blob only
+    assert not any(".." in s or s.endswith("/x") or ("A" * 64) in s for s in stats)
+
+
+def test_check_reports_a_bad_descriptor_digest(tmp_path):
+    d, refs = _layout(tmp_path, IMAGES[:1])
+    ref, _size = _with_child(d, refs[0], "sha256:../../x")
+    problems = preload.check(d, R([ref]), full=True)
+    assert any("isn't sha256:<64 hex>" in p for p in problems), problems
+
+
+def test_blob_refuses_a_digest_that_isnt_sha256_hex(tmp_path):
+    with pytest.raises(preload.PreloadError, match="sha256:<64 hex>"):
+        preload._blob(tmp_path, "sha256:../..")
+    assert preload.valid_digest("sha256:" + "0" * 64)
+    assert not preload.valid_digest(None)

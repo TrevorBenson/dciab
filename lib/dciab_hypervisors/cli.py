@@ -447,9 +447,11 @@ def default_iso(root: Path) -> str:
 
 
 def assistant_image(root: Path, lock: dict, run=None) -> str:
-    """The proxmox-auto-install-assistant image: bundle.lock images.pveAssistant, loaded from
-    the archive's payload when there is one (DCIAB_PAYLOAD or <archive>/payload), else pulled.
-    DCIAB_PVE_ASSISTANT_IMAGE names a local image instead (building and testing DCiaB)."""
+    """The proxmox-auto-install-assistant image: bundle.lock images.pveAssistant, used as it is
+    when root's storage already holds it (dciab media's preload loads it, checked against that
+    digest), else loaded from the archive's payload when there is one (DCIAB_PAYLOAD or
+    <archive>/payload), else pulled. DCIAB_PVE_ASSISTANT_IMAGE names a local image instead
+    (building and testing DCiaB)."""
     import subprocess
 
     from .iso import IsoError
@@ -460,6 +462,11 @@ def assistant_image(root: Path, lock: dict, run=None) -> str:
     ref = (lock.get("images") or {}).get("pveAssistant") or ""
     if "@sha256:" not in ref:
         raise IsoError("bundle.lock images.pveAssistant isn't pinned by digest yet (images/pve-assistant)")
+    try:
+        run(["podman", "image", "exists", ref])
+        return ref
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
     payload = Path(os.environ["DCIAB_PAYLOAD"]) if os.environ.get("DCIAB_PAYLOAD") else root / "payload"
     if (payload / "images.yaml").is_file():
         from dciab_seed.plan import find_image, payload_images

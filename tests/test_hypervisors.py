@@ -2842,3 +2842,56 @@ def test_the_token_is_never_written_to_removable_media(tmp_path, monkeypatch):
     assert "exfat, removable media" in logs[0] and not (tmp_path / "secrets").exists()
     assert post.fs_type(tmp_path / "a" / "b", mounts) == "exfat"
     assert post.fs_type(Path("/etc"), mounts) == "xfs"
+
+
+# --- #233: the pve-assistant image preload already loaded is used as it is -----------------------
+
+PVE_REF = "ghcr.io/x/pve-assistant:1@sha256:" + "b" * 64
+
+
+class FakePodman:
+    """podman image exists answers from have; pulls print an image ID."""
+
+    def __init__(self, have=()):
+        self.have, self.calls = set(have), []
+
+    def __call__(self, cmd):
+        cmd = [str(c) for c in cmd]
+        self.calls.append(cmd)
+        if cmd[:3] == ["podman", "image", "exists"] and cmd[3] not in self.have:
+            raise subprocess.CalledProcessError(1, cmd)
+        out = "sha256:pulled\n" if cmd[:2] == ["podman", "pull"] else ""
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+
+def _pve_payload(tmp_path):
+    p = tmp_path / "payload"
+    (p / "images").mkdir(parents=True)
+    (p / "images.yaml").write_text(yaml.safe_dump({"images": [{"image": PVE_REF, "name": "pve-1"}]}))
+    return p
+
+
+def test_assistant_image_uses_the_preloaded_image(tmp_path, monkeypatch):
+    monkeypatch.delenv("DCIAB_PVE_ASSISTANT_IMAGE", raising=False)
+    monkeypatch.setenv("DCIAB_PAYLOAD", str(_pve_payload(tmp_path)))
+    podman = FakePodman(have={PVE_REF})
+    assert cli.assistant_image(ROOT, {"images": {"pveAssistant": PVE_REF}}, run=podman) == PVE_REF
+    assert podman.calls == [["podman", "image", "exists", PVE_REF]]      # nothing pulled
+
+
+def test_assistant_image_falls_back_to_the_payload(tmp_path, monkeypatch):
+    monkeypatch.delenv("DCIAB_PVE_ASSISTANT_IMAGE", raising=False)
+    payload = _pve_payload(tmp_path)
+    monkeypatch.setenv("DCIAB_PAYLOAD", str(payload))
+    podman = FakePodman()
+    assert cli.assistant_image(ROOT, {"images": {"pveAssistant": PVE_REF}}, run=podman) == "sha256:pulled"
+    assert podman.calls == [["podman", "image", "exists", PVE_REF],
+                            ["podman", "pull", "-q", f"oci:{payload / 'images'}:pve-1"]]
+
+
+def test_assistant_image_without_a_payload_pulls_the_pinned_reference(tmp_path, monkeypatch):
+    monkeypatch.delenv("DCIAB_PVE_ASSISTANT_IMAGE", raising=False)
+    monkeypatch.setenv("DCIAB_PAYLOAD", str(tmp_path / "none"))
+    podman = FakePodman()
+    assert cli.assistant_image(ROOT, {"images": {"pveAssistant": PVE_REF}}, run=podman) == PVE_REF
+    assert podman.calls[-1] == ["podman", "pull", "-q", PVE_REF]

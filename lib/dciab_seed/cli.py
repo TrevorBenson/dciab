@@ -220,6 +220,18 @@ def container(name: str) -> dict | None:
     return None
 
 
+def zot_image(ref: str, payload: Path, layout_name: str) -> str:
+    """The Zot image's ID: the one root's storage already holds under bundle.lock's reference
+    (dciab media's preload loads it, checked against that digest), else pulled from the
+    payload's OCI layout, since the registry can't serve itself. As dciab services does."""
+    if probe_cmd(["podman", "image", "exists", ref]).returncode == 0:
+        image_id = run(["podman", "image", "inspect", "--format", "{{.Id}}", ref]).stdout.strip()
+        if image_id:
+            say(f"registry: {ref} already in container storage")
+            return image_id
+    return run(["podman", "pull", "-q", f"oci:{payload / 'images'}:{layout_name}"]).stdout.strip().splitlines()[-1]
+
+
 def step_registry(root: Path, payload: Path, state: Path, s) -> None:
     lock = yaml.safe_load((root / "bundle.lock").read_text())
     images = payload_images(payload)
@@ -247,8 +259,7 @@ def step_registry(root: Path, payload: Path, state: Path, s) -> None:
             path.write_bytes(content)
         path.chmod(0o600 if name == "tls.key" else 0o644)
 
-    # The Zot image comes from the payload's OCI layout: the registry can't serve itself.
-    image_id = run(["podman", "pull", "-q", f"oci:{payload / 'images'}:{zot['name']}"]).stdout.strip().splitlines()[-1]
+    image_id = zot_image(lock["images"]["zot"], payload, zot["name"])
     want = spec_hash(image_id.encode(), *files.values(), f"{s.address}:{REGISTRY_PORT}".encode())
     c = container(REGISTRY_CONTAINER)
     have = [c["labels"].get("dciab.io/spec", ""), c["state"]] if c else []

@@ -43,7 +43,10 @@ back, or bind addresses nobody records).
 Removing an address puts back every other address on the interface that the removal took along,
 the operator's included (with their lifetimes, scope, label and flags): only the recorded one goes.
 Restore lines are replayed before any removal, and a restore line for an address this run
-removes (a recorded address line) is dropped, so a leftover one can't bring it back.
+removes (a recorded address line) isn't replayed, so a leftover one can't bring it back. It is
+dropped once that address's removal succeeds, and stays listed with the address while the
+removal doesn't. A restore line dropped as not provably from this boot is reported with the
+ip addr add command that puts its address back by hand.
 
 A recorded address whose interface no longer exists, or a port in a firewalld zone that no
 longer exists, counts as gone. Anything else that can't be read stays listed; forget() drops one
@@ -283,7 +286,8 @@ def undo(entry: List[str], say: Say = _say, firewalld: Optional[bool] = None,
             why = ("no boot ID" if boot is None else "the boot ID couldn't be read"
                    if boot == "unknown" else "boot " + boot)
             say(f"dropped '{' '.join(entry)}': not provably from this boot ({why}), "
-                f"so {cidr} isn't put back")
+                f"so {cidr} isn't put back; if it belongs there, put it back by hand: "
+                f"{' '.join(['ip', 'addr', 'add', cidr, 'dev', nic, *options])}")
             return
         _restore(nic, cidr, options, say)
     elif kind == "port" and len(args) in (2, 3):
@@ -456,11 +460,13 @@ def prune(conf: Path, wanted: Set[str], kinds: Iterable[str] = ("address", "port
         doomed = {(e[1], e[2]) for e in entries if len(e) == 3 and e[0] == "address"
                   and "address" in kinds and " ".join(e) not in wanted}
         # Restore lines first (a removal that didn't finish putting them back), so a leftover one
-        # is settled before any address goes; one for an address this run removes is dropped.
+        # is settled before any address goes. One for an address this run removes is never
+        # replayed; it is dropped once that address's removal succeeds (held below).
+        held = []
         for entry in [e for e in entries if e and e[0] == "restore"]:
             line = " ".join(entry)
             if len(entry) >= 3 and (entry[1], entry[2]) in doomed:
-                say(f"dropped '{line}': {entry[2]} is being removed")
+                held.append(entry)
                 continue
             try:
                 undo(entry, say)
@@ -481,11 +487,26 @@ def prune(conf: Path, wanted: Set[str], kinds: Iterable[str] = ("address", "port
                 say(f"couldn't undo '{line}': {_why(exc)}")
                 keep.append(entry)
                 left.append(line)
+        keep += _settle_held(held, keep, say)
         if removed:
             left += _restore_addresses(keep, wanted, say)
         left += [" ".join(e) for e in pending]
         write(conf, keep + [e for e in pending if e not in keep])
     return left
+
+
+def _settle_held(held: List[List[str]], kept: List[List[str]], say: Say) -> List[List[str]]:
+    """Restore lines held back because their own address was being removed: each is dropped
+    once that address's removal went through, and stays (returned) while the address line is
+    still kept, so the record never lists an address without the line that goes with it."""
+    stay = []
+    for entry in held:
+        if ["address", entry[1], entry[2]] in kept:
+            say(f"kept '{' '.join(entry)}': removing {entry[2]} didn't finish")
+            stay.append(entry)
+        else:
+            say(f"dropped '{' '.join(entry)}': {entry[2]} was removed")
+    return stay
 
 
 def _restore_addresses(keep: List[List[str]], wanted: Set[str], say: Say) -> List[str]:
@@ -525,13 +546,15 @@ def down(conf: Path, say: Say = _say) -> List[str]:
         left, blocked, pending = [], False, []
         journal = _journal(conf, pending)
         doomed = {(e[1], e[2]) for e in entries if len(e) == 3 and e[0] == "address"}
+        held = []
         for entry in sorted(entries, key=lambda e: ORDER.get(e[0] if e else "", 9)):
             if blocked and entry and entry[0] != "unit":
                 say(f"left '{' '.join(entry)}' alone: a unit above couldn't be stopped")
                 left.append(entry)
                 continue
             if entry and entry[0] == "restore" and len(entry) >= 3 and (entry[1], entry[2]) in doomed:
-                say(f"dropped '{' '.join(entry)}': {entry[2]} is one of the addresses being removed")
+                # Not replayed: its address is being removed. Dropped once that removal succeeds.
+                held.append(entry)
                 continue
             try:
                 undo(entry, say, firewalld, journal)
@@ -541,6 +564,7 @@ def down(conf: Path, say: Say = _say) -> List[str]:
                 say(f"couldn't undo '{' '.join(entry)}': {_why(exc)}")
                 left.append(entry)
                 blocked = blocked or (bool(entry) and entry[0] == "unit")
+        left += [e for e in _settle_held(held, left, say) if e not in left]
         left += [e for e in pending if e not in left]
         write(conf, left)
         if not left and (conf / APPLIED).exists():
