@@ -256,6 +256,118 @@ def test_proxmox_template_id_missing(cert, servers, monkeypatch, tmp_path):
     assert "9999: no VM with this ID on pve01" in f.found
 
 
+def test_proxmox_template_node_not_online_is_a_note(cert, servers, monkeypatch, tmp_path):
+    """#285: a fresh install can report its node as unknown; the template check says it was skipped."""
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    routes = pve_routes()
+    routes[("GET", "/api2/json/nodes")] = (200, {"data": [
+        {"node": "pve01", "status": "unknown"}, {"node": "pve02", "status": "online"},
+        {"node": "pve03", "status": "online"}]})
+    srv = servers(cert, routes, PVE_AUTH)
+    r = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3)
+    assert [f.path[-1] for f in r.findings] == [0] and "pve01 is unknown" in r.findings[0].found
+    assert any("node template check skipped: templateNode pve01 is unknown, not online, so templateID 9010 "
+               "wasn't checked" in n for n in r.notes)
+    assert not any(p.startswith("/api2/json/nodes/pve01/qemu") for _, p, _ in srv.seen)
+
+
+def test_proxmox_online_template_node_gives_no_skip_note(cert, servers, monkeypatch, tmp_path):
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    srv = servers(cert, pve_routes(), PVE_AUTH)
+    r = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3)
+    assert not any("template check skipped" in n for n in r.notes)
+
+
+SHA_NOW = "a" * 64      # the disk bundle.lock pins
+SHA_OLD = "b" * 64      # another node disk
+
+
+def with_template_config(routes, description, name="dciab-node-x", status=200):
+    routes[("GET", "/api2/json/nodes/pve01/qemu/9010/config")] = (
+        status, {"data": {"name": name, "template": 1, "scsi0": "local-lvm:base-9010-disk-0",
+                          "description": description} if status == 200 else None})
+    return routes
+
+
+def test_proxmox_template_of_this_disk_passes(cert, servers, monkeypatch, tmp_path):
+    from dciab_templates.publish import description
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    srv = servers(cert, with_template_config(pve_routes(), description(SHA_NOW, "ref")), PVE_AUTH)
+    r = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3, disk_sha=SHA_NOW)
+    assert r.findings == [] and not any("node disk" in n for n in r.notes)
+
+
+def test_proxmox_template_of_another_disk_is_a_warning(cert, servers, monkeypatch, tmp_path):
+    """#286: dciab templates writes the disk's sha256 into the description; another one warns."""
+    from dciab_templates.publish import description
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    routes = with_template_config(pve_routes(), description(SHA_OLD, "ref"), name="dciab-node-bbbbbbbbbbbb")
+    srv = servers(cert, routes, PVE_AUTH)
+    [f] = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3, disk_sha=SHA_NOW).findings
+    assert f.severity == "warning" and f.path == ("spec", "platform", "proxmox", "templateID")
+    assert "template 9010 (dciab-node-bbbbbbbbbbbb) on pve01 holds another node disk" in f.found
+    assert "dciab-node-aaaaaaaaaaaa" in f.found and "dciab templates" in f.fix
+
+
+@pytest.mark.parametrize("desc", ["", "Rocky 10 built by hand", "sha256: " + SHA_OLD])
+def test_proxmox_template_dciab_didnt_make_is_a_note(cert, servers, monkeypatch, tmp_path, desc):
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    srv = servers(cert, with_template_config(pve_routes(), desc, name="rocky10"), PVE_AUTH)
+    r = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3, disk_sha=SHA_NOW)
+    assert r.findings == []
+    assert any("template 9010 (rocky10) wasn't made by dciab templates" in n for n in r.notes)
+
+
+def test_proxmox_template_config_unreadable_is_a_note(cert, servers, monkeypatch, tmp_path):
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    srv = servers(cert, with_template_config(pve_routes(), "", status=403), PVE_AUTH)
+    r = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3, disk_sha=SHA_NOW)
+    assert r.findings == [] and any("couldn't read template 9010's config (HTTP 403)" in n for n in r.notes)
+
+
+def test_template_disk_config_timeout_is_a_note_and_stays_local():
+    """A failed config read (timeout, refused) is a note from the disk check alone: it must not
+    reach check_proxmox's handler, which would skip the storage, bridge and token checks."""
+    from dciab_validate.probes import ProbeError
+
+    def get(path):
+        raise ProbeError("timed out")
+    r = live.Results()
+    live.check_template_disk({"templateNode": "pve01", "templateID": 9010}, get, r,
+                             ("spec", "platform", "proxmox"), SHA_NOW)
+    assert r.findings == []
+    assert any("couldn't read template 9010's config (timed out)" in n for n in r.notes)
+
+
+def test_proxmox_no_disk_pinned_skips_the_disk_check(cert, servers, monkeypatch, tmp_path):
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    srv = servers(cert, pve_routes(), PVE_AUTH)
+    r = live.check_proxmox(proxmox_spec(srv.port, cert["sha256"]), tmp_path, 3)
+    assert r.findings == [] and not any("node disk" in n for n in r.notes)
+    assert not any(p.endswith("/qemu/9010/config") for _, p, _ in srv.seen)
+
+
+def test_node_disk_sha_reads_the_bundle_lock_pin(tmp_path):
+    import yaml
+    assert live.node_disk_sha(None) is None
+    assert live.node_disk_sha(tmp_path) is None                       # no bundle.lock
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    for sha, want in (("", None), ("XYZ", None), ("A" * 64, None), (SHA_NOW, SHA_NOW)):
+        lock["nodeImages"]["published"]["disks"]["proxmox"]["sha256"] = sha
+        (tmp_path / "bundle.lock").write_text(yaml.safe_dump(lock))
+        assert live.node_disk_sha(tmp_path) == want
+
+
+def test_run_passes_the_pinned_disk_to_the_proxmox_check(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(live, "node_disk_sha", lambda root: f"sha-of-{root}")
+    monkeypatch.setattr(live, "tasks", lambda spec, d, t, state, disk_sha: seen.setdefault("sha", disk_sha) and [])
+    doc = load_example("proxmox")
+    doc["spec"]["network"]["upstreamResolvers"] = ["10.0.0.1"]
+    live.run(doc, tmp_path / "dciab.yaml", 1, tmp_path, root=tmp_path)
+    assert seen["sha"] == f"sha-of-{tmp_path}"
+
+
 def test_proxmox_unreachable(cert, monkeypatch, tmp_path):
     monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
     s = socket.socket()
@@ -284,7 +396,7 @@ def vsphere_routes(template=True, datastore=True):
         ("GET", "/api/vcenter/datastore?names=vsanDatastore" + q): (200, [{"datastore": "ds-1"}] if datastore else []),
         ("GET", "/api/vcenter/network?names=dciab-nodes-110" + q): (200, [{"network": "net-1"}]),
         ("GET", "/api/vcenter/folder?names=dciab" + q + "&type=VIRTUAL_MACHINE"): (200, [{"folder": "group-v1"}]),
-        ("GET", "/api/vcenter/vm?names=rocky10-kube-v1.36.6" + q): (200, [{"vm": "vm-1"}] if template else []),
+        ("GET", "/api/vcenter/vm?names=dciab-node-v1.36.6" + q): (200, [{"vm": "vm-1"}] if template else []),
     }
 
 
@@ -294,7 +406,7 @@ def vsphere_spec(site, monkeypatch, cert):
     vs = spec["platform"]["vsphere"]
     vs.update({"server": "localhost", "thumbprint": cert["sha256"], "datacenter": "DC1", "cluster": "Cluster1",
                "datastore": "vsanDatastore", "folder": "/DC1/vm/dciab", "resourcePool": "/DC1/host/Cluster1/Resources/dciab",
-               "network": "dciab-nodes-110", "template": "rocky10-kube-v1.36.6"})
+               "network": "dciab-nodes-110", "template": "dciab-node-v1.36.6"})
     vs["credentials"] = {"username": "dciab@vsphere.local", "password": {"file": "./secrets/vsphere.pw"}}
     return spec
 
@@ -781,6 +893,23 @@ def test_cli_live_waits_for_offline_errors(site, monkeypatch):
     code, report, _ = _validate_live(site, doc)
     assert code == 1 and called == []
     assert any("live checks run once the errors above are fixed" in n for n in report["notes"])
+
+
+def test_cli_live_passes_its_root_to_the_live_checks(site, monkeypatch, tmp_path_factory):
+    """--root reaches live.run: its bundle.lock pins the node disk the template should hold."""
+    import yaml
+    from dciab_validate import cli
+    root = tmp_path_factory.mktemp("archive")
+    for entry in ROOT.iterdir():         # an archive at another path than this checkout
+        if not entry.name.startswith("."):
+            (root / entry.name).symlink_to(entry)
+    got = []
+    monkeypatch.setattr(live, "run", lambda doc, path, timeout, state, root=None: got.append(root) or ([], []))
+    path = site.dir / "dciab.yaml"
+    path.write_text(yaml.safe_dump(load_example("proxmox"), sort_keys=False))
+    assert cli.main([str(path), "--live", "--root", str(root), "--output", "json"]) == 0
+    site.capsys.readouterr()
+    assert got == [root]
 
 
 def test_cli_live_survives_a_crashing_check(site, monkeypatch):

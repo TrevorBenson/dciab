@@ -85,7 +85,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         from . import live
 
-        more, live_notes = live.run(doc, config_path, args.timeout, FsPath(args.state) if args.state else None)
+        more, live_notes = live.run(doc, config_path, args.timeout, FsPath(args.state) if args.state else None, root)
         findings.extend(more)
         notes.extend(live_notes)
 

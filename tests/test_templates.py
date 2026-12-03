@@ -485,7 +485,7 @@ def test_cli_print_with_a_template_token(tmp_path, monkeypatch, capsys):
     cfg = site_with(tmp_path, monkeypatch, capsys, doc)
     code = cli.main(["--root", str(ROOT), "--print", "--payload", str(make_payload(tmp_path)), str(cfg)])
     out = capsys.readouterr().out
-    assert code == 0 and "template@pve!dciab at https://pve01.dc3.example.net:8006" in out
+    assert code == 0 and "template@pve!dciab at https://pve01.dc3.example.com:8006" in out
 
 
 def test_cli_refuses_a_disk_that_doesnt_match_nodes_yaml(tmp_path, monkeypatch, capsys):

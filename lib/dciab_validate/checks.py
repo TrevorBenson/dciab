@@ -648,7 +648,8 @@ class Checker:
             nodes, template = px["nodes"], px["templateNode"]
             names = [h["name"] for h in hv["hosts"]]
             extra = [n for n in nodes if n != template]
-            # Matched by name offline; a renamed local pool is caught by --live's shared-flag check.
+            # Matched by name only, so a renamed local pool isn't caught yet, offline or by --live
+            # (its node-local storage check, ADR 0010 decision 6, is #377).
             if extra and px["storage"] in ("local", "local-lvm", "local-zfs"):
                 self.error(("spec", "platform", "proxmox", "nodes"), ", ".join(nodes),
                            f"list only the template node ([{template}]): on {px['storage']}, local to one host, "

@@ -19,7 +19,7 @@ spec:
       folder: /DC1/vm/dciab
       resourcePool: /DC1/host/Compute-A/Resources/dciab
       network: dvpg-mgmt-110             # port group for MGMT + INFRA nodes
-      template: rocky10-kube-v1.36.6     # must exist; k8s version must match bundle.lock
+      template: dciab-node-v1.36.6   # must exist; its k8s version must match bundle.lock
       credentials:
         username: svc-dciab@vsphere.local
         password: {file: ./secrets/vsphere.pw}

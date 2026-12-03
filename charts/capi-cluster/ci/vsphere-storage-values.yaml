@@ -84,7 +84,7 @@ vsphere:
   folder: /DC1/vm/dciab
   resourcePool: /DC1/host/Compute-A/Resources/dciab
   network: dvpg-mgmt-110
-  template: rocky10-kube-v1.36.6
+  template: dciab-node-v1.36.6
 vsphereFailureDomains:
 - computeCluster: Compute-A
   hostGroup: az1-hosts
