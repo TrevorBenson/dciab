@@ -24,6 +24,8 @@ On every PR, on GitHub-hosted runners (`.github/workflows/ci.yml`), summed up in
 - `bundle.lock` image digests still match their registries, and ClusterClass revisions released in a GA release (`vN.0.0`) are unchanged ([docs/VERSIONING.md](docs/VERSIONING.md));
 - every relative link in a page the archive ships resolves to a path the archive ships (`tests/test_docs_links.py`).
 
+Every PR runs the whole pytest suite, on purpose. A CI review in November 2026 ([handoff/ARCHIVE.md](handoff/ARCHIVE.md)) found that change-scoped testing could skip tests in only 4–6% of PR runs, and that test time isn't on CI's critical path, so neither change-scoped tests nor a faster test runtime (Mojo) is worth it.
+
 Anything that needs real infrastructure runs on the self-hosted lab runner, from `main` only ([CLAUDE.md](CLAUDE.md), "Test in CI, on the right runner"). [hack/lab/README.md](hack/lab/README.md) has the lab, its workflows, and their environments, secrets and variables.
 
 ## Repository layout
