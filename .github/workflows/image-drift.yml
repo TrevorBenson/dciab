@@ -38,6 +38,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyyaml
+      # A read-only Docker Hub token when the repository has one; anonymous lookups without it.
+      - uses: ./.github/actions/dockerhub-login
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Compare each pinned digest with its tag
         run: python hack/check_image_digests.py --drift --report "$RUNNER_TEMP/drift.md"
       - name: Open, update or close the drift issue
@@ -73,3 +78,7 @@ jobs:
           else
             echo "nothing drifted"
           fi
+      # dockerhub-login wrote the read-only token's auth file under $RUNNER_TEMP: remove it.
+      - name: Remove the Docker Hub auth file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/dciab-dockerhub-auth.json"

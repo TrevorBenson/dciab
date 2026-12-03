@@ -361,13 +361,13 @@ def source_files(root: Path = ROOT, runner: Runner = archive.run_bytes) -> Dict[
 
 
 def payload_files(payload: Path) -> Dict[str, Path]:
-    """Archive path (payload/...) -> file. Dot files are archive.py's work files."""
+    """Archive path (payload/...) -> file, leaving out archive.py's work files (archive.work_file)."""
     if not (payload / "SHA256SUMS").is_file():
         raise ArchiveError(f"{payload}: no SHA256SUMS (run archive.py sums)")
     files: Dict[str, Path] = {}
     for path in sorted(payload.rglob("*")):
         rel = path.relative_to(payload)
-        if any(part.startswith(".") for part in rel.parts):
+        if archive.work_file(rel):
             continue
         if path.is_symlink():
             raise ArchiveError(f"{path}: symbolic links aren't packaged")

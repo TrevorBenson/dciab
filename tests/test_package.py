@@ -504,3 +504,13 @@ def test_finalize_refuses_a_signed_archive_and_its_own_input(tree, monkeypatch):
     unsigned = build(tree, "u")
     with pytest.raises(archive.ArchiveError, match="another folder"):
         package.finalize(unsigned, unsigned.parent, key, runner=fake_cosign())
+
+
+def test_payload_files_leave_out_the_layouts_ingest_folder(tmp_path):
+    """oras's partial downloads (images/ingest/) are archive.py work files: never packaged (#264)."""
+    payload = make_payload(tmp_path)
+    (payload / "images" / "ingest").mkdir(parents=True)
+    (payload / "images" / "ingest" / "partial").write_bytes(b"x")
+    archive.write_sums(payload)
+    assert sorted(package.payload_files(payload)) == ["payload/SHA256SUMS", "payload/bin/oras",
+                                                      "payload/images.yaml"]

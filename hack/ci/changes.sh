@@ -41,7 +41,8 @@ while IFS= read -r -d '' f; do
 done < "$list"
 ((${#files[@]})) || heavy "no changed files found"
 for f in "${files[@]}"; do
-  is_docs "$f" || heavy "$f isn't docs"
+  # %q: a file name can hold spaces, newlines or escapes; print it as one quoted word.
+  is_docs "$f" || heavy "$(printf '%q' "$f") isn't docs"
 done
 echo "heavy=false"
 echo "docs only: ${#files[@]} files; the jobs that don't test docs skip" >&2

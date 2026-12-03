@@ -17,9 +17,9 @@ concurrency:
 jobs:
   changes:
     # A pull request that changes only docs (hack/ci/changes.sh lists what counts) skips the jobs
-    # that don't test docs: they get needs: changes and run only when heavy is true. test,
-    # shellcheck and frozen-classes always run; every push and dispatch runs everything, so on
-    # main nothing is skipped and publish still waits for every job.
+    # that don't test docs: they get needs: changes and run unless heavy is false (a missing
+    # output runs them). test, shellcheck and frozen-classes always run; every push and dispatch
+    # runs everything, so on main nothing is skipped and publish still waits for every job.
     name: changes (docs-only PRs skip the heavy jobs)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -237,6 +237,10 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: ${{ steps.lock.outputs.helm }}
+      # kind pulls docker.io/kindest/node through Docker's daemon (#264).
+      - uses: ./.github/actions/dockerhub-mirror
+        with:
+          docker-daemon: "true"
       - uses: helm/kind-action@v1
         with:
           version: ${{ steps.lock.outputs.kind }}
@@ -893,6 +897,8 @@ jobs:
   image-digests:
     # Every image bundle.lock pins is pinned by digest and the registry still serves that
     # digest. A tag that moved upstream doesn't fail it: image-drift.yml reports those weekly.
+    # Its lookups retry Docker Hub's rate limit with backoff, and use a read-only Docker Hub
+    # token when the repository has one (dockerhub-login; anonymous without it).
     name: bundle.lock images are pinned by digest and still resolve
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
@@ -900,6 +906,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/dockerhub-login
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -1184,6 +1194,9 @@ jobs:
   media-dropin-rocky10:
     # dciab media's storage step moves root's podman storage with a storage.conf.d drop-in;
     # this proves podman on Rocky Linux 10 (the appliance's OS) reads it (#165).
+    # The job container comes from Docker Hub before any step runs, so the mirror action can't
+    # cover its pull (#264): the runner retries that one pull three times with backoff, which is
+    # left as is rather than moving the steps into a docker run or republishing the image.
     name: media storage drop-in on Rocky Linux 10
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
