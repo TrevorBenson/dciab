@@ -248,7 +248,8 @@ def secret_options(args: List[str]) -> Optional[tuple]:
     while i < len(args):
         if args[i] == "--template" and not template:
             template, i = True, i + 1
-        elif args[i] == "--state" and state is None and i + 1 < len(args) and args[i + 1]:
+        elif (args[i] == "--state" and state is None and i + 1 < len(args) and args[i + 1]
+              and not args[i + 1].startswith("--")):
             state, i = Path(args[i + 1]).resolve(), i + 2
         else:
             return None

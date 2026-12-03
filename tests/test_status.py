@@ -228,3 +228,47 @@ def test_cli_root_only_state_folder(tmp_path, monkeypatch, capsys, output):
         state.chmod(0o700)
     out, err = capsys.readouterr()
     assert rc == 2 and out == "" and "run it as root" in err.lower()
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_cli_state_folder_without_access_says_run_as_root(tmp_path, monkeypatch, capsys, output):
+    # #275: checked up front with os.access, so it fails the same on Python 3.12 to 3.14 (where
+    # Path.is_file returns False instead of raising) and when the tests run as root.
+    state = tmp_path / "state"
+    state.mkdir()
+    real_access = os.access
+
+    def access(path, mode, *a, **kw):
+        if Path(path) == state:
+            return False
+        return real_access(path, mode, *a, **kw)
+    monkeypatch.setattr(cli.os, "access", access)
+    monkeypatch.setattr(cli, "collect", lambda *a, **kw: pytest.fail("collect ran"))
+    rc = cli.main(_cli_args(tmp_path, output))
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == ""
+    assert "permission denied" in err and "run it as root" in err.lower() and str(state) in err
+
+
+def test_cli_program_permission_error_has_no_root_hint(tmp_path, monkeypatch, capsys):
+    # A program subprocess can't run isn't the state folder: no "run it as root" hint.
+    def denied(state, runner=None):
+        raise PermissionError(13, "Permission denied", "openssl")
+    monkeypatch.setattr(cli, "check_pki", denied)
+    monkeypatch.setattr(cli, "check_services", lambda site, runner=None: None)
+    rc = cli.main(_cli_args(tmp_path, "text"))
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == ""
+    assert "openssl" in err and "run it as root" not in err.lower()
+
+
+def test_cli_unreadable_config_names_the_config(tmp_path, monkeypatch, capsys):
+    args = _cli_args(tmp_path, "json")
+
+    def denied(self, *a, **kw):
+        raise PermissionError(13, "Permission denied", str(self))
+    monkeypatch.setattr(cli.Path, "read_text", denied)
+    rc = cli.main(args)
+    out, err = capsys.readouterr()
+    assert rc == 2 and out == ""
+    assert "can't read the config" in err and "the config and the state folder" in err

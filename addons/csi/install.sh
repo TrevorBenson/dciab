@@ -21,6 +21,8 @@ usage() {
   exit 2
 }
 [[ $# -eq 3 || ( $# -eq 5 && "$4" == --state && -n "$5" ) ]] || usage
+# --template renders without a cluster or a state folder: --state goes with a kubeconfig only.
+[[ $# -eq 5 && "$3" == -* ]] && usage
 config="$1" cluster="$2" mode="$3"
 state_args=()
 [[ $# -eq 5 ]] && state_args=(--state "$5")

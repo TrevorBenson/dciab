@@ -6,6 +6,7 @@ import base64
 import hashlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 
@@ -220,7 +221,7 @@ def test_api_fingerprint_takes_a_state(tmp_path):
 
 
 @pytest.mark.parametrize("extra", [["--state"], ["--state", ""], ["--bogus"], ["--template", "--template"],
-                                   ["--state", "a", "--state", "b"]])
+                                   ["--state", "a", "--state", "b"], ["--state", "--template"]])
 def test_secret_options_that_dont_parse(tmp_path, capsys, extra):
     cfg = _bare_csi_site(tmp_path)
     assert csi.main(["secret", str(cfg), "infra"] + extra) == 2
@@ -280,6 +281,69 @@ def test_state_reaches_the_secret_from_dciab_mgmt():
     assert 'addons/csi/install.sh" "$config" "$cluster" "$kubeconfig" "${state_args[@]}"' in block
     install = INSTALL.read_text()
     assert 'csi.py" secret "$config" "$cluster" "${state_args[@]}"' in install
+
+
+BLOCK_SH = ROOT / "lib" / "steps" / "block-storage.sh"
+
+
+def _stub_bin(tmp_path, log):
+    """A kubectl that logs and succeeds, and a python3 that logs `csi.py secret`'s arguments
+    and prints a stand-in Secret (no Proxmox VE API to fetch the certificate from), running
+    the real python3 for everything else."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "kubectl").write_text(f'#!/bin/sh\necho "kubectl $*" >> {log}\n'
+                                     'case "$*" in *"-f -"*) cat > /dev/null ;; esac\nexit 0\n')
+    real = shutil.which("python3")
+    (bin_dir / "python3").write_text(
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        f'  *csi.py\\ secret) echo "csi.py $*" >> {log}; echo "kind: Secret"; exit 0 ;;\n'
+        "esac\n"
+        f'exec {real} "$@"\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+def test_block_storage_runs_with_state(tmp_path):
+    # #283: the five-argument form dciab mgmt uses runs (MGMT without overrides.mgmt: nothing to install).
+    log = tmp_path / "calls.log"
+    env = _stub_bin(tmp_path, log)
+    kc = tmp_path / "kc"
+    kc.write_text("x")
+    r = subprocess.run([str(BLOCK_SH), str(ROOT / "examples" / "proxmox.yaml"), "mgmt", str(kc),
+                        "--state", str(tmp_path / "state")], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "block storage: none" in r.stdout
+
+
+@needs_manifests
+def test_block_storage_passes_state_to_the_csi_secret(tmp_path):
+    # #283: --state goes from block-storage.sh through install.sh to csi.py secret.
+    doc = mgmt_csi(yaml.safe_load((ROOT / "examples" / "proxmox.yaml").read_text()))
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump(doc))
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "providers").symlink_to(CRDS)
+    log = tmp_path / "calls.log"
+    env = {**_stub_bin(tmp_path, log), "DCIAB_PAYLOAD": str(payload)}
+    kc = tmp_path / "kc"
+    kc.write_text("x")
+    state = tmp_path / "state"
+    r = subprocess.run([str(BLOCK_SH), str(cfg), "mgmt", str(kc), "--state", str(state)],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "block storage: proxmox-csi" in r.stdout
+    secret = [c for c in log.read_text().splitlines() if c.startswith("csi.py")]
+    assert secret and secret[0].endswith(f"secret {cfg} mgmt --state {state}"), secret
+
+
+def test_install_template_takes_no_state(tmp_path):
+    r = subprocess.run([str(INSTALL), str(ROOT / "examples" / "proxmox.yaml"), "infra", "--template",
+                        "--state", str(tmp_path)], capture_output=True, text=True)
+    assert r.returncode == 2 and "--state DIR" in r.stderr and "--template" in r.stderr
 
 
 def test_install_and_block_storage_usage_with_state():
