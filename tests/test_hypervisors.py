@@ -2833,6 +2833,166 @@ def test_a_new_private_folder_under_a_sticky_folder_is_fine(tmp_path, monkeypatc
     assert (tmp_path / "secrets").stat().st_mode & 0o7777 == 0o1777
 
 
+def test_a_folder_someone_else_owns_is_refused(tmp_path, monkeypatch):
+    # #290: a mode-700 folder another user made passed: its owner could swap the file.
+    import dciab_state
+    monkeypatch.setattr(dciab_state, "SITE", tmp_path / "no-site")
+    target = tmp_path / "secrets" / "pve" / "token"
+    target.parent.mkdir(parents=True, mode=0o700)
+    if os.geteuid() == 0:
+        os.chown(target.parent, 4243, -1)
+    monkeypatch.setattr(post.os, "geteuid", lambda: 4242)     # neither the folder's owner nor root
+    logs = []
+    assert post.write_token("s3cret", api_doc(), tmp_path / "dciab.yaml", logs.append, mounts="") == []
+    assert "neither this user (4242), root, nor the config file's owner" in logs[0] and not target.exists()
+
+
+def test_a_folder_the_config_files_owner_owns_is_fine(tmp_path, monkeypatch):
+    # PR #384 review M2: sudo dciab hypervisors on a config in the operator's home was refused.
+    import dciab_state
+    monkeypatch.setattr(dciab_state, "SITE", tmp_path / "no-site")
+    (tmp_path / "dciab.yaml").write_text("{}\n")             # owned by the folder's owner
+    target = tmp_path / "secrets" / "pve" / "token"
+    target.parent.mkdir(parents=True, mode=0o700)
+    if os.geteuid() == 0:                                     # the operator: not root, not this user
+        os.chown(target.parent, 4243, -1)
+        os.chown(tmp_path / "dciab.yaml", 4243, -1)
+    monkeypatch.setattr(post.os, "geteuid", lambda: 4242)     # neither the folder's owner nor root
+    logs = []
+    assert post.write_token("s3cret", api_doc(), tmp_path / "dciab.yaml", logs.append, mounts="") == [target]
+    assert target.read_text() == "s3cret\n"
+    # A folder a third user owns is still refused, whoever owns the config.
+    target.unlink()
+    monkeypatch.setattr(post, "config_owner", lambda config: 4244)
+    logs = []
+    assert post.write_token("s3cret", api_doc(), tmp_path / "dciab.yaml", logs.append, mounts="") == []
+    assert "nor the config file's owner" in logs[0] and not target.exists()
+
+
+@pytest.mark.parametrize("mode, ok", [(0o777, False), (0o770, False), (0o2775, False), (0o1777, True), (0o755, True)])
+def test_a_folder_above_others_can_write_is_refused_unless_sticky(tmp_path, monkeypatch, mode, ok):
+    # #290: a private folder under a world-writable, non-sticky one can be renamed and swapped.
+    import dciab_state
+    monkeypatch.setattr(dciab_state, "SITE", tmp_path / "no-site")
+    shared = tmp_path / "shared"
+    target = shared / "site" / "secrets" / "pve" / "token"
+    target.parent.mkdir(parents=True)
+    for d in (target.parent, target.parent.parent, target.parent.parent.parent):
+        d.chmod(0o700)
+    shared.chmod(mode)
+    logs = []
+    got = post.write_token("s3cret", api_doc(), shared / "site" / "dciab.yaml", logs.append, mounts="")
+    if ok:
+        assert got == [target] and target.read_text() == "s3cret\n"
+    else:
+        assert got == [] and not target.exists()
+        assert f"{shared}, above {target.parent}" in logs[0] and "without the sticky bit" in logs[0]
+
+
+def appliance(tmp_path, monkeypatch, name=".site-abc"):
+    """A sync'd site: lib/site -> lib/<name>, with lib/site-local beside it."""
+    import dciab_state
+    copy_dir = tmp_path / "lib" / name
+    (copy_dir / "secrets" / "pve").mkdir(parents=True)
+    for d in (tmp_path / "lib", copy_dir, copy_dir / "secrets", copy_dir / "secrets" / "pve"):
+        d.chmod(0o700)
+    site = tmp_path / "lib" / "site"
+    if not os.path.lexists(site):
+        site.symlink_to(name)
+    monkeypatch.setattr(dciab_state, "SITE", site)
+    return site, copy_dir
+
+
+@pytest.mark.parametrize("unsafe", ["local", "copy"])
+def test_a_refused_appliance_target_stops_the_other_being_written(tmp_path, monkeypatch, unsafe):
+    # #290: both files or neither: a refused one stops the other one too.
+    site, copy_dir = appliance(tmp_path, monkeypatch)
+    local = tmp_path / "lib" / "site-local" / "secrets" / "pve"
+    local.mkdir(parents=True)
+    (copy_dir / "secrets" / "pve" if unsafe == "copy" else local).chmod(0o777)
+    logs = []
+    assert post.write_token("s3cret", api_doc(), site / "dciab.yaml", logs.append, mounts="",
+                            medium=lambda p: ("local", f"{p} is on a fixed disk")) == []
+    assert not (local / "token").exists() and not (copy_dir / "secrets" / "pve" / "token").exists()
+    assert "can be written by group or others" in logs[0]
+
+
+def test_the_token_write_holds_the_site_lock_and_lands_in_the_current_copy(tmp_path, monkeypatch):
+    # #290: a sync between post's choice of files and its write left the new site copy without the
+    # token. Now post holds the lock sync_site takes and picks the files under it.
+    import dciab_state
+    site, old = appliance(tmp_path, monkeypatch)
+    new = tmp_path / "lib" / ".site-new"
+    (new / "secrets" / "pve").mkdir(parents=True)
+    for d in (new, new / "secrets", new / "secrets" / "pve"):
+        d.chmod(0o700)
+    done = []
+    with dciab_state.site_lock(site):                   # a sync is running
+        t = threading.Thread(target=lambda: done.append(post.write_token(
+            "s3cret", api_doc(), site / "dciab.yaml", lambda line: None, mounts="",
+            medium=lambda p: ("local", "fixed"))))
+        t.start()
+        t.join(0.5)
+        assert t.is_alive() and not done                # post waits for it
+        tmp_link = tmp_path / "lib" / ".site.link"      # the sync swaps in the new copy
+        tmp_link.symlink_to(".site-new")
+        os.replace(tmp_link, site)
+    t.join(10)
+    assert done and done[0][1] == new / "secrets" / "pve" / "token"
+    assert (new / "secrets" / "pve" / "token").read_text() == "s3cret\n"
+    assert not (old / "secrets" / "pve" / "token").exists()
+    assert (tmp_path / "lib" / ".site.lock").exists()
+
+
+@pytest.mark.parametrize("old_removed", [True, False])
+def test_a_resolved_site_config_still_lands_in_the_current_copy(tmp_path, monkeypatch, old_removed):
+    # PR #384 review M1: hypervisors resolved the config to lib/.site-abc/dciab.yaml; after a sync
+    # during the install wait, the token went into a re-created .site-abc. Now the resolved path
+    # is read as lib/site/dciab.yaml under the lock, and a replaced copy is never made again.
+    import shutil
+
+    import dciab_state
+    site, old = appliance(tmp_path, monkeypatch)
+    resolved = Path(os.path.realpath(site / "dciab.yaml"))
+    assert resolved.parent == old
+    new = tmp_path / "lib" / ".site-new"
+    (new / "secrets" / "pve").mkdir(parents=True)
+    for d in (new, new / "secrets", new / "secrets" / "pve"):
+        d.chmod(0o700)
+    done = []
+    with dciab_state.site_lock(site):                   # a sync is running
+        t = threading.Thread(target=lambda: done.append(post.write_token(
+            "s3cret", api_doc(), resolved, lambda line: None, mounts="",
+            medium=lambda p: ("local", "fixed"))))
+        t.start()
+        t.join(0.5)
+        assert t.is_alive() and not done
+        tmp_link = tmp_path / "lib" / ".site.link"
+        tmp_link.symlink_to(".site-new")
+        os.replace(tmp_link, site)
+        if old_removed:
+            shutil.rmtree(old)                          # as sync_site does once the link is swapped
+    t.join(10)
+    assert done and done[0][1] == new / "secrets" / "pve" / "token"
+    assert (new / "secrets" / "pve" / "token").read_text() == "s3cret\n"
+    assert old.exists() is not old_removed              # never re-created
+    assert not (old / "secrets" / "pve" / "token").exists()
+
+
+def test_a_replaced_site_copy_is_never_made_again(tmp_path, monkeypatch):
+    import dciab_state
+    site, old = appliance(tmp_path, monkeypatch)
+    gone = tmp_path / "lib" / ".site-gone"
+    assert dciab_state.is_site_copy_folder(gone, site) and dciab_state.is_site_copy_folder(old, site)
+    assert not dciab_state.is_site_copy_folder(tmp_path / "lib" / "site-local", site)
+    doc = api_doc()
+    doc["spec"]["platform"]["proxmox"]["credentials"]["tokenSecret"] = {"file": str(gone / "secrets" / "token")}
+    logs = []
+    assert post._write_token("s3cret", doc, gone / "dciab.yaml", logs.append, site, "",
+                             lambda p: ("local", "fixed")) == []
+    assert "a site copy a sync has replaced" in logs[0] and not gone.exists()
+
+
 def test_the_token_is_never_written_to_removable_media(tmp_path, monkeypatch):
     import dciab_state
     monkeypatch.setattr(dciab_state, "SITE", tmp_path / "no-site")
@@ -2895,3 +3055,120 @@ def test_assistant_image_without_a_payload_pulls_the_pinned_reference(tmp_path, 
     podman = FakePodman()
     assert cli.assistant_image(ROOT, {"images": {"pveAssistant": PVE_REF}}, run=podman) == PVE_REF
     assert podman.calls[-1] == ["podman", "pull", "-q", PVE_REF]
+
+
+# --- #289: a host held on signs of an existing install gets a held marker -------------------------
+
+def test_a_host_held_on_signs_of_an_install_gets_a_held_marker(fake_bmc, tmp_path):
+    import dciab_state
+    installs = tmp_path / "installs"
+    # SSH answers.
+    guard(fake_bmc(power="On"), tmp_path, ssh=True)
+    marker = dciab_state.read_held(tmp_path, "pve01")
+    assert marker["outcome"] == "held" and ":22 answered" in marker["why"] and marker["at"]
+    assert (installs / "pve01.held").stat().st_mode & 0o777 == 0o600
+    assert cli.read_install(installs, "pve01") is None          # not an install record: the guard is unchanged
+    # Port 8006 open, not the API.
+    (installs / "pve01.held").unlink()
+    guard(fake_bmc(power="Off", boot_options=[]), tmp_path, port_8006=True)
+    assert ":8006 was open" in dciab_state.read_held(tmp_path, "pve01")["why"]
+    # A boot entry that may load an OS.
+    (installs / "pve01.held").unlink()
+    guard(fake_bmc(power="Off", boot_options=[PROXMOX_OPT, PXE_OPT]), tmp_path)
+    assert "boot entry" in dciab_state.read_held(tmp_path, "pve01")["why"]
+    assert sorted(p.name for p in installs.iterdir()) == ["pve01.held"]
+
+
+def test_a_host_held_because_nothing_shows_gets_no_marker(fake_bmc, tmp_path):
+    import dciab_state
+    # No boot options and no --first-install: nothing shows either way, so no marker.
+    failed, held, _, _ = guard(fake_bmc(power="Off", boot_options=[]), tmp_path)
+    assert held == ["pve01"] and dciab_state.read_held(tmp_path, "pve01") is None
+    # Boot options that can't be read: no marker either.
+    f = fake_bmc(power="Off", boot_options=[PROXMOX_OPT], overrides={SYS + "/BootOptions": {}})
+    assert guard(f, tmp_path)[1] == ["pve01"] and dciab_state.read_held(tmp_path, "pve01") is None
+    # Legacy boot mode (prepare's hold, with --first-install past the empty boot options): none.
+    f = fake_bmc(power="Off", bios={"BootMode": "Bios", "ProcVirtualization": "Disabled"}, secure_boot=False,
+                 drives=[BOSS])
+    failed, held, _, out = guard(f, tmp_path, first_install=["pve01"], boot_mode="UEFISecureBoot")
+    assert held == ["pve01"] and "legacy" in out and dciab_state.read_held(tmp_path, "pve01") is None
+    assert not (tmp_path / "installs").exists() or not list((tmp_path / "installs").iterdir())
+
+
+def test_only_an_install_record_removes_a_held_marker(fake_bmc, tmp_path):
+    # PR #384 review m2: a later run that sees the host off with no boot options cleared the marker,
+    # so validate went back to pending. Only an install record (write_install) removes it now.
+    import dciab_state
+    guard(fake_bmc(power="Off", boot_options=[PROXMOX_OPT]), tmp_path)
+    assert dciab_state.read_held(tmp_path, "pve01") is not None
+    failed, held, _, _ = guard(fake_bmc(power="Off", boot_options=[]), tmp_path)
+    assert held == ["pve01"] and dciab_state.read_held(tmp_path, "pve01") is not None
+
+
+def test_an_install_record_replaces_the_held_marker(fake_bmc, tmp_path):
+    import dciab_state
+    guard(fake_bmc(power="On"), tmp_path, ssh=True)
+    assert dciab_state.read_held(tmp_path, "pve01") is not None
+    # --reinstall installs it: the record says more, and the marker goes.
+    failed, held, _, _ = guard(fake_bmc(power="On"), tmp_path, reinstall=["pve01"], ssh=True)
+    assert (failed, held) == ([], [])
+    assert cli.read_install(tmp_path / "installs", "pve01")["outcome"] == "in-progress"
+    assert dciab_state.read_held(tmp_path, "pve01") is None
+    assert not (tmp_path / "installs" / "pve01.held").exists()
+
+
+def test_an_unreadable_held_marker_still_counts(tmp_path):
+    import dciab_state
+    (tmp_path / "installs").mkdir()
+    (tmp_path / "installs" / "pve01.held").write_text("{not json")
+    assert dciab_state.read_held(tmp_path, "pve01") == {"outcome": "held", "why": "its held marker can't be read"}
+
+
+# --- PR #384 review B1: a held host doesn't stop hypervisors or services before they start ---------
+
+def _held_site(tmp_path, monkeypatch, capsys, kind):
+    """examples/proxmox-bare.yaml with its secrets but no token, and pve01 held (a held marker) or
+    set up before DCiaB (an install record with no ISO)."""
+    import json
+    Site(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(answer, "hash_password", fake_hash)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)      # --print needs no root
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text((ROOT / "examples" / "proxmox-bare.yaml").read_text())
+    installs = tmp_path / ".dciab" / "state" / "installs"
+    installs.mkdir(parents=True)
+    if kind == "held":
+        (installs / "pve01.held").write_text(json.dumps({"outcome": "held", "why": "10.30.110.6:22 answered"}))
+    else:
+        (installs / "pve01.json").write_text(json.dumps({"outcome": "installed", "started": "x"}))
+    return cfg
+
+
+@pytest.mark.parametrize("kind", ["held", "foreign"])
+def test_hypervisors_gets_past_the_config_check_with_a_held_host(tmp_path, monkeypatch, capsys, kind):
+    from dciab_validate import cli as validate_cli
+    cfg = _held_site(tmp_path, monkeypatch, capsys, kind)
+    # validate still refuses it: the token and tlsFingerprint are missing.
+    assert validate_cli.main([str(cfg), "--root", str(ROOT)]) == 1
+    capsys.readouterr()
+    for extra in (["--reinstall", "pve01"], ["--host", "pve02"]):
+        code = cli.main(["--root", str(ROOT), "--print", *extra, str(cfg)])
+        out, err = capsys.readouterr()
+        assert code == 0, err
+        assert "is not valid" not in err and "note: proxmox: deferred: " in err and "--reinstall pve01" in err
+        assert "dciab hypervisors plan" in out
+
+
+def test_config_path_keeps_a_linked_folder_and_resolves_a_linked_file(tmp_path):
+    """#384: the appliance's site link (a linked folder) is kept, so a sync can't strand the run
+    in a replaced copy; a config file that is itself a symlink is resolved, so the run reads the
+    same secrets and state folder as validate, seed, templates and status."""
+    real = tmp_path / ".site-abc"
+    real.mkdir()
+    (real / "dciab.yaml").write_text("x: 1\n")
+    (tmp_path / "site").symlink_to(real)
+    assert cli.config_path(str(tmp_path / "site" / "dciab.yaml")) == tmp_path / "site" / "dciab.yaml"
+    other = tmp_path / "lnk"
+    other.mkdir()
+    (other / "dciab.yaml").symlink_to(real / "dciab.yaml")
+    assert cli.config_path(str(other / "dciab.yaml")) == real / "dciab.yaml"

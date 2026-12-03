@@ -40,7 +40,11 @@ except ImportError:  # PyYAML missing: main() says what to install
 
 
 
-def _load(config: Path, root: Path, state: Optional[Path] = None) -> dict:
+def _load(config: Path, root: Path, state: Optional[Path] = None, held_is_pending: bool = False,
+          notes: bool = False) -> dict:
+    """The config, checked as validate checks it, or SystemExit. held_is_pending: a Proxmox VE
+    host dciab hypervisors held, or one that ran before DCiaB, is noted instead of refused for
+    its missing token and tlsFingerprint (checks.Checker); notes prints those notes."""
     from dciab_validate import checks, schema_check
     from dciab_validate.findings import ERROR
     from dciab_validate.loader import LoadError, load
@@ -52,9 +56,14 @@ def _load(config: Path, root: Path, state: Optional[Path] = None) -> dict:
     except LoadError as exc:
         raise SystemExit(f"dciab services: {config}: {exc.message}")
     findings = schema_check.check(doc, schema_check.load_schema(root))
+    deferred: List[str] = []
     if not findings:
-        findings, _ = checks.run(doc, config, root, state)
+        findings, found = checks.run(doc, config, root, state, held_is_pending=held_is_pending)
+        deferred = [n for n in found if n.startswith(checks.DEFERRED)]
     errors = [f for f in findings if f.severity == ERROR]
+    if notes and not errors:
+        for note in deferred:
+            print(f"note: {note}", file=sys.stderr)
     if errors:
         print(f"dciab services: {config} is not valid ({len(errors)} errors); run: dciab validate {config}",
               file=sys.stderr)
@@ -279,7 +288,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     root = Path(args.root).resolve()
-    doc = _load(Path(args.config), root, Path(args.state))
+    # A held host doesn't stop DNS, NTP and HTTP: hypervisors --reinstall needs them (the note
+    # once per run, from the plan).
+    doc = _load(Path(args.config), root, Path(args.state), held_is_pending=True, notes=args.action == "env")
     paths = Paths(doc, Path(args.state), args.isos)
     try:
         files = _files(doc, root, paths)

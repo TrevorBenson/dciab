@@ -229,4 +229,4 @@ Lists the commands and their main options.
 
 ## Exit codes
 
-The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, `cluster-values`) use the same codes: `0` done (valid, matching, every check ok), `1` a step or check failed, `2` could not run (bad arguments, an unreadable config). Run without root, `media`, `hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root. The shell steps (`services`, `mgmt`) exit non-zero on any failure.
+The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, `cluster-values`) use the same codes: `0` done (valid, matching, every check ok), `1` a step or check failed, `2` could not run (bad arguments, an unreadable config or, for `templates`, an unreadable payload file). Run without root, `media`, `hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root. The shell steps (`services`, `mgmt`) exit non-zero on any failure.

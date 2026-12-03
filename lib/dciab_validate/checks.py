@@ -38,6 +38,8 @@ ONE_YEAR_SECONDS = 365 * 24 * 3600
 MAX_MD_NAME = 30
 # The ClusterClasses' authentication variable takes at most this many issuers.
 MAX_TIER_ISSUERS = 4
+# How the note for a host held_is_pending lets through starts (dciab_services.cli._load prints it).
+DEFERRED = "proxmox: deferred: "
 
 
 @dataclass
@@ -50,8 +52,17 @@ class Claim:
 
 
 class Checker:
-    def __init__(self, doc: dict, config_path: FsPath, root: FsPath, state: Optional[FsPath] = None):
+    def __init__(self, doc: dict, config_path: FsPath, root: FsPath, state: Optional[FsPath] = None,
+                 held_is_pending: bool = False):
+        """held_is_pending: for the steps that run before or around dciab hypervisors (services,
+        hypervisors itself). A host it held on signs of an install (its held marker), or whose
+        Proxmox VE ran before DCiaB (a record with no install ISO), needs its token and
+        tlsFingerprint given by hand or a --reinstall, which those steps make possible: there
+        the missing token and tlsFingerprint are a note, not an error. validate, templates,
+        seed and cluster-values (mgmt) keep the error: they need both."""
         self.doc = doc
+        self.held_is_pending = held_is_pending
+        self._deferred_noted = False
         self.spec = doc["spec"]
         self.config_path = config_path
         self.config_dir = config_path.resolve().parent
@@ -67,6 +78,21 @@ class Checker:
         if self._api is None:
             self._api = pending.proxmox_api(self.spec, self.state)
         return self._api
+
+    def _deferred(self, api: pending.ApiState) -> bool:
+        """A host held_is_pending lets through: held on signs of an install, or set up before DCiaB."""
+        return self.held_is_pending and (api.held or api.foreign)
+
+    def _note_deferred(self, api: pending.ApiState) -> None:
+        if self._deferred_noted:
+            return
+        self._deferred_noted = True
+        why = (f"dciab hypervisors held {api.name} ({api.held_why}; {self.state}/installs/{api.name}.held)"
+               if api.held else f"{api.name}'s Proxmox VE ran before DCiaB (its install record names no install ISO)")
+        self.notes.append(f"{DEFERRED}{why}, so DCiaB creates no Proxmox token and pins no certificate there. This "
+                          f"step goes on, but dciab validate and the later steps refuse the config until the token "
+                          f"and tlsFingerprint are given (docs/PROXMOX.md) or {api.name} is reinstalled (dciab "
+                          f"hypervisors --reinstall {api.name})")
 
     # -- helpers ---------------------------------------------------------------
 
@@ -194,12 +220,21 @@ class Checker:
                        f"not set, and {api.name}'s install record ({self.state}/installs/{api.name}.json) can't be read",
                        "run as root (the state folder is root-only) with --state naming the steps' state folder, "
                        "repair the record, or set tlsFingerprint")
-        elif api.foreign:
+        elif self._deferred(api) and not api.fingerprint:
+            self._note_deferred(api)
+        elif api.foreign and not self.held_is_pending:
             self.error(pending.FINGERPRINT_PATH,
                        f"not set, and {api.name} wasn't installed by DCiaB (its Proxmox VE already ran: its install "
                        "record names no install ISO), so dciab hypervisors pins no certificate for it",
                        "set it to the Proxmox API certificate's fingerprint (SHA-256), and create the CAPMOX token "
                        "as docs/PROXMOX.md says")
+        elif api.held and not self.held_is_pending:
+            self.error(pending.FINGERPRINT_PATH,
+                       f"not set, and dciab hypervisors held {api.name} ({api.held_why}; {self.state}/installs/"
+                       f"{api.name}.held), so it installs nothing there and pins no certificate for it",
+                       "set it to the Proxmox API certificate's fingerprint (SHA-256), and create the CAPMOX token "
+                       f"as docs/PROXMOX.md says; or, if {api.name} may be wiped, run dciab hypervisors --reinstall "
+                       f"{api.name}")
         elif api.fingerprint:
             self.notes.append(f"proxmox: tlsFingerprint isn't set, so the Proxmox API on {api.name} is trusted by the "
                               f"certificate dciab hypervisors pinned in its install record ({api.fingerprint})")
@@ -219,7 +254,7 @@ class Checker:
         """The CAPMOX token doesn't exist yet and dciab hypervisors will create it: a note, not
         an error (#276)."""
         api = self.api_state() if self.spec["platform"]["type"] == "proxmox" else None
-        if api is None or not api.pending:
+        if api is None or not (api.pending or self._deferred(api)):
             return False
         if "env" in ref:
             if os.environ.get(ref["env"]):
@@ -232,6 +267,9 @@ class Checker:
             if target.is_file() and target.stat().st_size > 0:
                 return False
             where = f"file {raw}, which dciab hypervisors' post-install writes"
+        if self._deferred(api):
+            self._note_deferred(api)
+            return True
         self.notes.append(f"proxmox: pending: the CAPMOX token (spec.platform.proxmox.credentials.tokenSecret, {where}): "
                           f"dciab hypervisors creates it once it has installed {api.name}{pending.held_hint(api)}")
         return True
@@ -260,6 +298,11 @@ class Checker:
             elif path == pending.TOKEN_PATH and self.api_state().foreign:
                 fix = (f"{self.api_state().name}'s Proxmox VE ran before DCiaB, so dciab hypervisors creates no token "
                        "there: create it as docs/PROXMOX.md says and write its secret into this file")
+            elif path == pending.TOKEN_PATH and self.api_state().held:
+                name = self.api_state().name
+                fix = (f"dciab hypervisors held {name} ({self.api_state().held_why}), so it creates no token there: "
+                       "create it as docs/PROXMOX.md says and write its secret into this file; or, if "
+                       f"{name} may be wiped, run dciab hypervisors --reinstall {name}")
             elif path == pending.TOKEN_PATH and self.api_state().host is not None:
                 name = self.api_state().name
                 fix = (f"dciab hypervisors' post-install wrote it when it created the token on {name}; open its "
@@ -1425,7 +1468,9 @@ class Checker:
             self.error(path, "holds no PEM certificate", "point it at the issuer's CA certificate, in PEM")
 
 
-def run(doc: dict, config_path: FsPath, root: FsPath, state: Optional[FsPath] = None) -> Tuple[List[Finding], List[str]]:
+def run(doc: dict, config_path: FsPath, root: FsPath, state: Optional[FsPath] = None,
+        held_is_pending: bool = False) -> Tuple[List[Finding], List[str]]:
     """The semantic checks. state: the state folder whose install records say whether a bare
-    site's Proxmox VE is installed yet (default: the step's default state folder)."""
-    return Checker(doc, config_path, root, state).run()
+    site's Proxmox VE is installed yet (default: the step's default state folder).
+    held_is_pending: see Checker (services and hypervisors only)."""
+    return Checker(doc, config_path, root, state, held_is_pending).run()

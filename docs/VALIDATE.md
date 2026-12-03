@@ -78,7 +78,8 @@ Once `post` is done, the token file must exist (the error says how to reopen its
 
 - **No install record** (validating on a laptop, or before `dciab hypervisors` has run): the values are pending.
 - **An install record that can't be read** (not JSON, or the state folder can't be read, for example without root on the appliance): an error, not pending. Run as root, with `--state` naming the steps' state folder, or repair the record.
-- **A host `dciab hypervisors` held** because it found an OS already there gets no install record, so validate can't tell it from one not installed yet: it stays pending, and the pending note says so. Such a host (and any Proxmox VE that ran before DCiaB) isn't set up by `post`: give the token and `tlsFingerprint` yourself ([PROXMOX.md](PROXMOX.md)), which ends the pending notes.
+- **A host `dciab hypervisors` held on signs of an existing install** (SSH or port 8006 answering, a boot entry that may load an OS) gets no install record but a held marker, `<state>/installs/<host>.held`. `post` never sets it up, so the token and `tlsFingerprint` are required, not pending: give them yourself ([PROXMOX.md](PROXMOX.md)), as for any Proxmox VE that ran before DCiaB, or reinstall the host (`--reinstall`). `dciab services` and `dciab hypervisors` still run before then, with a note, since a reinstall needs them; `templates`, `seed` and `cluster-values` refuse, as `validate` does.
+- **A host held because nothing shows either way** (no boot options and no `--first-install`, boot options that can't be read, or a legacy boot mode) gets no marker: it stays pending, like one not installed yet. If you set it up some other way, give the token and `tlsFingerprint` yourself, which ends the pending notes.
 
 ## Live checks
 

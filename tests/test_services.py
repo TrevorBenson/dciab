@@ -467,3 +467,23 @@ def test_services_records_what_it_adds_to_the_host(tmp_path):
     assert created.stat().st_mode & 0o777 == 0o600
     for call in ('record address "$nic" "$want"', 'record port "$zone" "$p"', 'record pod "$POD"'):
         assert call in step
+
+
+@pytest.mark.parametrize("kind", ["held", "foreign"])
+def test_print_gets_past_the_config_check_with_a_held_host(tmp_path, kind):
+    # PR #384 review B1: a held host (or one set up before DCiaB) has no token or tlsFingerprint
+    # yet; services, which hypervisors --reinstall needs, goes on with a note.
+    import json
+    cfg = bare_site(tmp_path)
+    installs = tmp_path / ".dciab" / "state" / "installs"
+    installs.mkdir(parents=True)
+    if kind == "held":
+        (installs / "pve01.held").write_text(json.dumps({"outcome": "held", "why": "10.30.110.6:22 answered"}))
+    else:
+        (installs / "pve01.json").write_text(json.dumps({"outcome": "installed", "started": "x"}))
+    r = run(cfg, "--print")
+    assert r.returncode == 0, r.stderr
+    assert "is not valid" not in r.stderr and r.stderr.count("note: proxmox: deferred: ") == 1
+    assert "6 IN PTR pve01.dc3.example.com." in r.stdout
+    v = subprocess.run([str(ROOT / "dciab"), "validate", str(cfg)], capture_output=True, text=True)
+    assert v.returncode == 1                       # validate still refuses it

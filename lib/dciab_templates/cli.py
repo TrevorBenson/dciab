@@ -19,12 +19,14 @@ record (dciab_validate.pending).
 
 Idempotent: a template at templateID made from this disk is kept. --replace deletes a different
 VM or template there (never a running one) and publishes in its place. --print shows the plan
-and changes nothing. Exit codes: 0 done, 1 a step failed, 2 could not run.
+and changes nothing. Exit codes: 0 done, 1 a step failed, 2 could not run (including a payload
+file it can't read).
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 from pathlib import Path
@@ -127,8 +129,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{PROG}: missing Python module '{exc.name}'. Install python3-jsonschema and python3-pyyaml.",
               file=sys.stderr)
         return 2
-    if args.timeout <= 0:
-        print(f"{PROG}: --timeout must be more than 0", file=sys.stderr)
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print(f"{PROG}: --timeout must be a finite number more than 0", file=sys.stderr)
         return 2
 
     from dciab_hypervisors.post import PostError
@@ -155,10 +157,21 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         disk, sha, ref = pub.node_disk(payload)
+    except pub.PublishError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"{PROG}: cannot read {exc.filename or payload / 'nodes' / 'nodes.yaml'}: {exc.strerror or exc}",
+              file=sys.stderr)
+        return 2
+    try:
         login = login_for(doc, state)
     except pub.PublishError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 1
+    except OSError as exc:              # the state folder's install records, not the payload
+        print(f"{PROG}: cannot read {exc.filename or state / 'installs'}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
 
     if args.print_only:
         print(f"{PROG} plan (--print: nothing is changed)")
@@ -172,7 +185,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     print("\n== templates: check the disk")
-    got = pub.sha256_file(disk)
+    try:
+        got = pub.sha256_file(disk)
+    except OSError as exc:
+        print(f"{PROG}: cannot read {disk}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     if got != sha:
         print(f"{PROG}: {disk} has sha256 {got}, but {payload / 'nodes' / 'nodes.yaml'} says {sha}: the payload is "
               "damaged. Copy the archive again (dciab media) and check it (dciab verify-archive)", file=sys.stderr)
