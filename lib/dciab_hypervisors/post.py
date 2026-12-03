@@ -472,11 +472,36 @@ def write_token(secret: str, doc: dict, config: Path, log: Callable[[str], None]
 
     Never on removable media: neither on a portable file system (exFAT, FAT, NTFS: fs_type) nor
     on a disk the kernel calls removable or that sits on USB, whatever its file system
-    (backing_medium); nor where the disk can't be classified."""
+    (backing_medium); nor where the disk can't be classified.
+
+    On the bootstrap appliance it holds the site's lock (dciab_state.site_lock), as each sync
+    does, and finds the files under it: the site copy it writes is the current one. A config
+    named by a site copy's resolved path (.<site>-*, which a sync may have replaced since) is
+    read as <site>/dciab.yaml, and a replaced copy's folder is never made again."""
+    import dciab_state
+    home = dciab_state.SITE if site is None else Path(site)
+    if dciab_state.site_config(config, home) is None:
+        return _write_token(secret, doc, config, log, site, mounts, medium)
+    with dciab_state.site_lock(home):
+        current = dciab_state.site_config(config, home)   # under the lock: the link names the current copy
+        return _write_token(secret, doc, current or config, log, site, mounts, medium)
+
+
+def _write_token(secret: str, doc: dict, config: Path, log: Callable[[str], None], site,
+                 mounts: Optional[str], medium: Optional[Callable[[Path], Tuple[str, str]]]) -> List[Path]:
     import tempfile
+
+    import dciab_state
     medium = medium or (lambda p: backing_medium(p))
     targets, why = token_targets(doc, config, site)
+    home = dciab_state.SITE if site is None else Path(site)
     for t in targets:
+        gone = next((d for d in (t.parent, *t.parent.parents)
+                     if not d.exists() and dciab_state.is_site_copy_folder(d, home)), None)
+        if gone is not None:
+            # A site copy a sync has replaced: never made again (no later sync would remove it).
+            targets, why = [], f"{gone} is a site copy a sync has replaced"
+            break
         kind = fs_type(t, mounts)
         if kind in PORTABLE_FS:
             targets, why = [], (f"{t} is on {kind}, removable media: the token is never written there in plain "
@@ -491,7 +516,7 @@ def write_token(secret: str, doc: dict, config: Path, log: Callable[[str], None]
             targets, why = [], (f"{detail}, so it might be removable media: the token is never written in plain "
                                 "text where that can't be ruled out")
             break
-        unsafe = unsafe_folder(t)
+        unsafe = unsafe_folder(t, config)
         if unsafe:
             targets, why = [], unsafe
             break
@@ -531,25 +556,58 @@ def write_token(secret: str, doc: dict, config: Path, log: Callable[[str], None]
     return targets
 
 
-def unsafe_folder(target: Path) -> Optional[str]:
-    """Why `target` mustn't be written, or None. Others who can write to the folder the file goes
-    in could swap it, so that folder must not be writable by group or others. When post has to
-    make that folder (mode 700), the nearest existing folder above it may be world-writable only
-    with the sticky bit (/tmp), which stops others renaming what root made there."""
+def config_owner(config: Optional[Path]) -> Optional[int]:
+    """The uid that owns the config file (through links), or None when there is none to read."""
+    if config is None:
+        return None
+    try:
+        return os.stat(config).st_uid
+    except OSError:
+        return None
+
+
+def unsafe_folder(target: Path, config: Optional[Path] = None) -> Optional[str]:
+    """Why `target` mustn't be written, or None. Anyone who can write to the folder the file goes
+    in, or to a folder above it, could swap the file or the folder. So:
+
+    - that folder must not be writable by group or others, and must be owned by the effective
+      user, root, or the owner of the config file (`config`), who controls tokenSecret already:
+      `sudo dciab hypervisors` on a config in the operator's home is fine; a folder a third user
+      owns is not. When post has to make the folder (mode 700), the nearest existing folder
+      above it is checked instead, and may be world-writable only with the sticky bit (/tmp),
+      which stops others renaming what root made there;
+    - every folder above that, through /, must not be writable by group or others unless it has
+      the sticky bit, even when the group holds only its owner (as a mode-775 home under user
+      private groups): who is in a group can't be told for sure (LDAP, sssd), so that is
+      refused. Their owners aren't checked: a config under an operator's home is fine."""
     folder = target.parent
     near = folder
     while not near.exists():
         near = near.parent
     try:
-        mode = near.stat().st_mode
+        st = near.stat()
     except OSError as exc:
         return f"can't check {near} ({exc.strerror})"
-    if not mode & 0o022:
-        return None
-    if near != folder and mode & 0o1000:
-        return None
-    return (f"{near} can be written by group or others (mode {oct(mode & 0o7777)}), who could swap the token's "
-            f"file: point tokenSecret at a private folder. DCiaB doesn't change the mode of a folder it may not own")
+    mode = st.st_mode
+    if mode & 0o022 and not (near != folder and mode & 0o1000):
+        return (f"{near} can be written by group or others (mode {oct(mode & 0o7777)}), who could swap the token's "
+                f"file: point tokenSecret at a private folder. DCiaB doesn't change the mode of a folder it may not "
+                f"own")
+    owners = {os.geteuid(), 0, config_owner(config)}
+    if st.st_uid not in owners:
+        return (f"{near} is owned by user {st.st_uid}, neither this user ({os.geteuid()}), root, nor the config "
+                f"file's owner, and that user could swap the token's file: point tokenSecret at a folder of "
+                f"your own")
+    for above in near.parents:
+        try:
+            mode = above.stat().st_mode
+        except OSError as exc:
+            return f"can't check {above} ({exc.strerror})"
+        if mode & 0o022 and not mode & 0o1000:
+            return (f"{above}, above {folder}, can be written by group or others without the sticky bit (mode "
+                    f"{oct(mode & 0o7777)}), who could rename the folders below it and swap the token's file: "
+                    "point tokenSecret at a private folder")
+    return None
 
 
 def token_missing(doc: dict, config: Path, site=None) -> List[Path]:

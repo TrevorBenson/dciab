@@ -112,7 +112,8 @@ def sync_site(usb: str, site: str) -> bool:
 
     `site` is a symlink to a versioned directory beside it. The new copy is written to a
     fresh directory, then the symlink is replaced in one rename, so a crash at any point
-    leaves either the old copy or the new one, never neither. A lock serializes runs.
+    leaves either the old copy or the new one, never neither. A lock (dciab_state.site_lock)
+    serializes runs, and post's token write.
 
     dciab's state lives beside the site (dciab_state.site_state), never inside it. State an
     older dciab left in the site is moved there first, before the old copy is removed.
@@ -121,18 +122,16 @@ def sync_site(usb: str, site: str) -> bool:
     the appliance's disk) go over the stick's files of the same path in the new copy: a secret
     DCiaB generated here, such as the CAPMOX token `dciab hypervisors` creates, lasts across
     syncs without ever being on the stick."""
-    import fcntl
     import tempfile
 
-    from dciab_state import LEGACY, LOCAL_SECRETS, migrate_legacy, site_local, site_state
+    from dciab_state import LEGACY, LOCAL_SECRETS, migrate_legacy, site_local, site_lock, site_state
 
     if not os.path.isfile(os.path.join(usb, "dciab.yaml")):
         return False
     site = site.rstrip("/")
     parent, base = os.path.split(site)
     os.makedirs(parent, exist_ok=True)
-    with open(os.path.join(parent, f".{base}.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with site_lock(site):
         if os.path.isdir(site):
             moved = migrate_legacy(os.path.join(os.path.realpath(site), LEGACY), site_state(site))
             if moved:
@@ -147,6 +146,10 @@ def sync_site(usb: str, site: str) -> bool:
             if kept:
                 print(f"dciab-bootstrap-setup: kept the appliance-local {', '.join(kept)} from "
                       f"{site_local(site)} (not the stick's)", file=sys.stderr)
+            for rel in unreferenced(staged, site, kept):
+                print(f"dciab-bootstrap-setup: warning: the appliance-local {rel} has no source in dciab.yaml any "
+                      f"more (no {{file: ...}} names it); if nothing needs it, delete "
+                      f"{os.path.join(str(site_local(site)), rel)}", file=sys.stderr)
             for dirpath, _dirnames, filenames in os.walk(staged):
                 os.chmod(dirpath, 0o700)
                 for f in filenames:
@@ -169,6 +172,44 @@ def sync_site(usb: str, site: str) -> bool:
         if previous and os.path.isdir(previous) and previous != os.path.realpath(site):
             shutil.rmtree(previous, ignore_errors=True)
     return True
+
+
+def file_refs(node) -> List[str]:
+    """Every {file: ...} reference in a loaded config, as written."""
+    out: List[str] = []
+    if isinstance(node, dict):
+        if set(node) == {"file"} and isinstance(node["file"], str):
+            return [node["file"]]
+        for value in node.values():
+            out += file_refs(value)
+    elif isinstance(node, list):
+        for value in node:
+            out += file_refs(value)
+    return out
+
+
+def unreferenced(copy: str, site: str, kept: List[str]) -> List[str]:
+    """The appliance-local files in `kept` (secrets/<path>, as overlay_local returns them) that no
+    {file: ...} reference in the copy's dciab.yaml names any more: a relative path from the
+    config's folder, or an absolute one under `site`. Only warned about (#284), never deleted.
+    [] when nothing was kept (the config isn't read then), or when the config can't be read or
+    parsed (not UTF-8, not YAML): nothing to compare with, and the sync goes on."""
+    if not kept:
+        return []
+    import yaml
+    try:
+        with open(os.path.join(copy, "dciab.yaml"), encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+    except (OSError, ValueError, yaml.YAMLError):     # ValueError: UnicodeDecodeError among others
+        return []
+    named = set()
+    for raw in file_refs(doc):
+        if os.path.isabs(raw):
+            rel = os.path.relpath(os.path.normpath(raw), os.path.abspath(site))
+        else:
+            rel = os.path.normpath(raw)
+        named.add(rel)
+    return [k for k in kept if os.path.normpath(k) not in named]
 
 
 def overlay_local(local: str, dest: str) -> List[str]:

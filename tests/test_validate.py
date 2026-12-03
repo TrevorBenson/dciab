@@ -1146,16 +1146,60 @@ def test_a_real_unreadable_state_folder(site):
         state.chmod(0o700)
 
 
-def test_no_record_pending_note_says_a_held_host_needs_its_token(site):
+def test_no_record_pending_note_says_a_host_set_up_otherwise_needs_its_token(site):
     code, report = site.validate(load_example("proxmox-bare"))
     assert code == 0
     notes = [n for n in report["notes"] if "pending" in n]
-    assert notes and all("held pve01" in n and "by hand" in n for n in notes)
+    assert notes and all("set pve01 up some other way" in n and "by hand" in n for n in notes)
     # With a record (installed, post not done yet), the note doesn't need the hint.
     _record(site, outcome="installed", iso="http://x/pve01.iso")
     code, report = site.validate(load_example("proxmox-bare"))
     notes = [n for n in report["notes"] if "pending" in n]
-    assert code == 0 and notes and not any("held" in n for n in notes)
+    assert code == 0 and notes and not any("some other way" in n for n in notes)
+
+
+def _held(site, why="10.30.110.6:22 answered: an OS is running there"):
+    import json
+    d = site.dir / ".dciab" / "state" / "installs"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "pve01.held").write_text(json.dumps({"outcome": "held", "why": why, "at": "2026-12-02T00:00:00+00:00"}))
+
+
+def test_a_host_held_on_signs_of_an_install_needs_its_token_and_fingerprint(site):
+    # #289: dciab hypervisors' held marker: post never sets the host up, so nothing is pending.
+    _held(site)
+    code, report = site.validate(load_example("proxmox-bare"))
+    assert code == 1 and not any("pending" in n for n in report["notes"])
+    by_path = {e["path"]: e for e in errors(report)}
+    fp = by_path["spec.platform.proxmox.tlsFingerprint"]
+    assert "held pve01" in fp["found"] and ":22 answered" in fp["found"] and "pve01.held" in fp["found"]
+    assert "--reinstall pve01" in fp["fix"] and "docs/PROXMOX.md" in fp["fix"]
+    tok = by_path["spec.platform.proxmox.credentials.tokenSecret.file"]
+    assert "held pve01" in tok["fix"] and "docs/PROXMOX.md" in tok["fix"]
+    # Given both by hand: valid.
+    doc = load_example("proxmox-bare")
+    doc["spec"]["platform"]["proxmox"]["tlsFingerprint"] = ":".join(["AB"] * 32)
+    token = site.dir / "secrets" / "pve" / "token"
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text("s3cret\n")
+    token.chmod(0o600)
+    code, report = site.validate(doc)
+    assert code == 0 and errors(report) == [] and not any("pending" in n for n in report["notes"])
+
+
+def test_an_install_record_wins_over_a_held_marker(site):
+    _held(site)
+    _record(site, outcome="installed", iso="http://x/pve01.iso")
+    code, report = site.validate(load_example("proxmox-bare"))
+    assert code == 0 and any("pending: the CAPMOX token" in n for n in report["notes"])
+
+
+def test_live_checks_of_a_held_host_are_not_pending(site):
+    from dciab_validate import live
+    _held(site)
+    doc = load_example("proxmox-bare")
+    pin, why = live.proxmox_pending(doc["spec"], site.dir, site.dir / ".dciab" / "state")
+    assert why is None and pin is None             # not pending: --live reports the missing pin
 
 
 def test_a_held_host_given_its_token_and_fingerprint_is_not_pending(site):
@@ -1169,6 +1213,32 @@ def test_a_held_host_given_its_token_and_fingerprint_is_not_pending(site):
     assert code == 0 and not any("pending" in n for n in report["notes"])
 
 
+def test_held_is_pending_turns_the_held_hosts_errors_into_one_note(site):
+    # PR #384 review B1: services and hypervisors run the checks with held_is_pending; validate,
+    # templates, seed and cluster-values don't, and keep the errors.
+    import yaml
+    from dciab_validate import checks
+    config = site.dir / "dciab.yaml"
+    config.write_text(yaml.safe_dump(load_example("proxmox-bare"), sort_keys=False))
+    state = site.dir / ".dciab" / "state"
+    for kind in ("held", "foreign"):
+        if kind == "held":
+            _held(site)
+        else:
+            (state / "installs" / "pve01.held").unlink()
+            _record(site, outcome="installed")              # no iso: set up before DCiaB
+        doc = load_example("proxmox-bare")
+        findings, _ = checks.run(doc, config, ROOT, state)
+        assert {f.path_str for f in findings if f.severity == "error"} == {
+            "spec.platform.proxmox.tlsFingerprint", "spec.platform.proxmox.credentials.tokenSecret.file"}
+        findings, notes = checks.run(doc, config, ROOT, state, held_is_pending=True)
+        assert [f for f in findings if f.severity == "error"] == []
+        deferred = [n for n in notes if n.startswith(checks.DEFERRED)]
+        assert len(deferred) == 1 and "--reinstall pve01" in deferred[0]
+        assert ("held pve01" if kind == "held" else "ran before DCiaB") in deferred[0]
+        assert not any("pending: the CAPMOX token" in n for n in notes)
+
+
 def test_steps_pass_their_state_to_the_validate_gate(site, tmp_path, monkeypatch):
     """services, cluster-values and seed's preflight read the install records in their own state."""
     import yaml
@@ -1176,9 +1246,9 @@ def test_steps_pass_their_state_to_the_validate_gate(site, tmp_path, monkeypatch
     seen = []
     real = checks.run
 
-    def spy(doc, config, root, state=None):
+    def spy(doc, config, root, state=None, **kw):
         seen.append(state)
-        return real(doc, config, root, state)
+        return real(doc, config, root, state, **kw)
 
     monkeypatch.setattr(checks, "run", spy)
     config = site.dir / "dciab.yaml"
@@ -1211,7 +1281,7 @@ def test_steps_pass_their_state_to_the_validate_gate(site, tmp_path, monkeypatch
 def test_services_main_passes_state_to_validate(monkeypatch, tmp_path):
     from dciab_services import cli as services_cli
     got = {}
-    monkeypatch.setattr(services_cli, "_load", lambda config, root, state=None: got.update(state=state) or
+    monkeypatch.setattr(services_cli, "_load", lambda config, root, state=None, **kw: got.update(state=state) or
                         (_ for _ in ()).throw(SystemExit(9)))
     with pytest.raises(SystemExit):
         services_cli.main(["--root", str(ROOT), str(tmp_path / "dciab.yaml"), "--state", str(tmp_path / "s"), "env"])

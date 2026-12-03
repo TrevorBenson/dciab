@@ -11,7 +11,9 @@
 Idempotent: a template at templateID whose description holds this disk's sha256, and that
 passes the same checks as a new one (verify), is kept. A VM of DCiaB's own at that ID that
 isn't a template yet (a run stopped part-way) is finished; one with no disk that isn't running
-is deleted and made again. Any other VM or template there is never touched without
+is deleted and made again. A VM of DCiaB's own that isn't a template yet and runs is never
+converted or deleted: the step says so (stop it). Whether a VM runs comes from its node's
+current status, not the lagging cluster listing. Any other VM or template there is never touched without
 replace=True, and never when it runs or lives on another node.
 
 A VM to delete is deleted only once nothing that can be told beforehand would stop the new one:
@@ -108,6 +110,10 @@ def existing(api: PveApi, node: str, vmid: int) -> Optional[dict]:
             # after a run it still shows a new template as a VM with no name.
             info["template"] = int(conf.get("template") or 0)
             info["name"] = conf.get("name") or info["name"]
+            # The same for whether it runs: read before any delete or convert.
+            now = _try(lambda: api.get(f"/nodes/{quote(node)}/qemu/{vmid}/status/current")) or {}
+            if now.get("status"):
+                info["status"] = now["status"]
     return info
 
 
@@ -187,6 +193,16 @@ def publish(api: PveApi, node: str, doc: dict, disk: Path, sha: str, ref: str, l
             raise PublishError(f"{where} is this disk's template, but {'; '.join(unsound)}. Nothing was changed. "
                                "Pass --replace to delete it and publish it again (never while it runs), or fix it "
                                "by hand")
+        running = have.get("status") == "running"
+        if not have["template"] and has_marker(desc) and running:
+            # A VM DCiaB made that isn't a template yet, and runs: Proxmox VE converts and
+            # deletes only a stopped VM.
+            same = has_marker(desc, sha)
+            nxt = (("run again to finish it" if have["config"].get("scsi0") else "run again to make it again")
+                   if same else "pass --replace to publish this disk's template there")
+            raise PublishError(f"{where} is a VM DCiaB made from {'this' if same else 'another'} node disk, not yet "
+                               f"a template, and it is running. Nothing was changed. Stop it, then {nxt}"
+                               f"{'' if same else ', or choose another templateID'}")
         ours_half = not have["template"] and has_marker(desc, sha) and have["config"].get("scsi0")
         if ours_half:
             log(f"{where} is this disk's, made by an earlier run that stopped before the template step: finishing it")
@@ -194,10 +210,11 @@ def publish(api: PveApi, node: str, doc: dict, disk: Path, sha: str, ref: str, l
             verify(api, node, vmid, sha)
             log(f"template {vmid} ({template_name(sha)}) on {node}: done")
             return "finished"
-        ours_broken = not have["template"] and has_marker(desc, sha) and have.get("status") != "running"
+        ours_broken = not have["template"] and has_marker(desc, sha) and not running
         what = ("this disk's, part-made with no disk" if ours_broken else
                 f"this disk's template, but {'; '.join(unsound)}" if unsound else
-                "a template of another DCiaB node disk" if has_marker(desc) else
+                "a template of another DCiaB node disk" if has_marker(desc) and have["template"] else
+                "a VM of another DCiaB node disk, not a template" if has_marker(desc) else
                 "a template DCiaB didn't make" if have["template"] else "a VM DCiaB didn't make")
         if ours_broken:
             replace = True          # DCiaB's own, for this disk, with no disk: made again
@@ -205,7 +222,7 @@ def publish(api: PveApi, node: str, doc: dict, disk: Path, sha: str, ref: str, l
             raise PublishError(f"{where} is {what}, not this disk's template (sha256 {sha[:12]}...). Nothing was "
                                "changed. Choose another templateID, or pass --replace to delete it and publish there "
                                "(its clones keep running: CAPMOX makes full clones)")
-        if have.get("status") == "running":
+        if running:
             raise PublishError(f"{where} is running: --replace never deletes a running VM. Stop it first if it may go")
         blocked = can_recreate(api, vmid)
         if blocked:
@@ -308,9 +325,14 @@ def node_disk(payload: Path) -> tuple:
     if not listing.is_file():
         raise PublishError(f"{listing}: no such file. This archive carries no node disks (build/archive.py nodes)")
     try:
-        disks = (yaml.safe_load(listing.read_text()) or {}).get("disks") or []
+        top = yaml.safe_load(listing.read_text()) or {}
     except yaml.YAMLError as exc:
         raise PublishError(f"{listing}: not valid YAML ({exc})") from None
+    if not isinstance(top, dict):
+        raise PublishError(f"{listing}: its top level isn't a mapping; the payload is damaged")
+    disks = top.get("disks") or []
+    if not isinstance(disks, list):
+        raise PublishError(f"{listing}: disks isn't a list; the payload is damaged")
     entry = next((d for d in disks if isinstance(d, dict) and d.get("platform") == "proxmox"), None)
     if entry is None:
         raise PublishError(f"{listing} lists no Proxmox VE disk: this archive was built before it was published")
