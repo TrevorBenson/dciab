@@ -1394,7 +1394,10 @@ jobs:
               high=1
             fi
             published="$(inputs_of "docker://$repo@$current")"
-            if [[ "$published" == "$inputs" ]]; then
+            # Counts only while <version> is the newest release: after a run died before moving
+            # it, a revert to <version>'s inputs is a new release, not "already published".
+            newest="$(digest_of "$repo:$version-$high")"
+            if [[ "$published" == "$inputs" && "$current" == "$newest" ]]; then
               echo "already published: $dest@$current, built from the same inputs ($inputs)"; exit 0
             fi
           fi

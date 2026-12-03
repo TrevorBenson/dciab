@@ -38,7 +38,7 @@ def test_print_inputs_labels_every_input_and_their_sha256():
     assert labels["io.dciab.inputs.version"] == p["version"]
     assert labels["io.dciab.inputs.containerfile"] == containerfile
     assert labels["io.dciab.inputs.buildScript"] == build_script
-    text = (f"base={p['baseImage']}\nkeyringSHA256={p['keyringSHA256']}\nrepository={p['repository']}\n"
+    text = (f"base={p['baseImage']}\nkeyringURL={p['keyringURL']}\nkeyringSHA256={p['keyringSHA256']}\nrepository={p['repository']}\n"
             f"version={p['version']}\ncontainerfile={containerfile}\nbuildScript={build_script}\n")
     assert labels["io.dciab.inputs"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 

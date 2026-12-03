@@ -547,3 +547,16 @@ def test_the_build_job_reads_the_saved_label_as_publish_does():
     script = _publish_script()
     assert f'skopeo inspect "$1" {INPUTS_READ}' in script
     assert 'inputs="$(inputs_of "oci-archive:$dir/image.tar")"' in script
+
+
+def test_a_revert_after_a_run_died_before_moving_publishes_a_new_release(tmp_path):
+    """CodeRabbit on #390: 9.2.9 and -1 hold A, a run pushed -2 (B) and died before moving
+    9.2.9, then main reverted to A. The alias still holds A, but it isn't the newest release,
+    so this is a new release (-3), not "already published"."""
+    a, b = _manifest("A", INPUTS_A), _manifest("B", INPUTS_B)
+    r, reg, log = _run_publish(tmp_path, {"by_tag": {f"{REPO}:9.2.9": a, f"{REPO}:9.2.9-1": a,
+                                                     f"{REPO}:9.2.9-2": b}},
+                               _manifest("A again", INPUTS_A))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "already published" not in r.stdout
+    assert reg["tags"][f"{REPO}:9.2.9-3"] == _digest("A again") == reg["tags"][f"{REPO}:9.2.9"]

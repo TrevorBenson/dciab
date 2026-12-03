@@ -47,12 +47,13 @@ tag="${tag:-localhost/dciab/pve-assistant:${version:-unpinned}}"
 # The inputs, one per line, in a fixed order; io.dciab.inputs is their sha256.
 containerfile="sha256:$(sha256sum "$HERE/Containerfile" | cut -d' ' -f1)"
 build_script="sha256:$(sha256sum "$HERE/build.sh" | cut -d' ' -f1)"
-inputs_text="$(printf 'base=%s\nkeyringSHA256=%s\nrepository=%s\nversion=%s\ncontainerfile=%s\nbuildScript=%s\n' \
-  "$base" "$keyring_sha" "$repo" "$version" "$containerfile" "$build_script")"
+inputs_text="$(printf 'base=%s\nkeyringURL=%s\nkeyringSHA256=%s\nrepository=%s\nversion=%s\ncontainerfile=%s\nbuildScript=%s\n' \
+  "$base" "$keyring_url" "$keyring_sha" "$repo" "$version" "$containerfile" "$build_script")"
 inputs="sha256:$(printf '%s\n' "$inputs_text" | sha256sum | cut -d' ' -f1)"
 labels=(
   "io.dciab.inputs=$inputs"
   "io.dciab.inputs.base=$base"
+  "io.dciab.inputs.keyringURL=$keyring_url"
   "io.dciab.inputs.keyringSHA256=$keyring_sha"
   "io.dciab.inputs.repository=$repo"
   "io.dciab.inputs.version=$version"
