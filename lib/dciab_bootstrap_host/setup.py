@@ -192,12 +192,15 @@ def unreferenced(copy: str, site: str, kept: List[str]) -> List[str]:
     """The appliance-local files in `kept` (secrets/<path>, as overlay_local returns them) that no
     {file: ...} reference in the copy's dciab.yaml names any more: a relative path from the
     config's folder, or an absolute one under `site`. Only warned about (#284), never deleted.
-    [] when the config can't be read: nothing to compare with."""
+    [] when nothing was kept (the config isn't read then), or when the config can't be read or
+    parsed (not UTF-8, not YAML): nothing to compare with, and the sync goes on."""
+    if not kept:
+        return []
     import yaml
     try:
         with open(os.path.join(copy, "dciab.yaml"), encoding="utf-8") as fh:
             doc = yaml.safe_load(fh)
-    except (OSError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError):     # ValueError: UnicodeDecodeError among others
         return []
     named = set()
     for raw in file_refs(doc):

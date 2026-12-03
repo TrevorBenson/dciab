@@ -157,13 +157,20 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         disk, sha, ref = pub.node_disk(payload)
-        login = login_for(doc, state)
     except pub.PublishError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
         print(f"{PROG}: cannot read {exc.filename or payload / 'nodes' / 'nodes.yaml'}: {exc.strerror or exc}",
               file=sys.stderr)
+        return 2
+    try:
+        login = login_for(doc, state)
+    except pub.PublishError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:              # the state folder's install records, not the payload
+        print(f"{PROG}: cannot read {exc.filename or state / 'installs'}: {exc.strerror or exc}", file=sys.stderr)
         return 2
 
     if args.print_only:

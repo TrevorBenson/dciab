@@ -366,9 +366,8 @@ def media(hosts: List[dict], doc: dict, installs: Path, reinstall: List[str], bm
                     continue
                 if entries is None:
                     # No record, no ports, and no boot options to look at: a lost state folder looks
-                    # exactly like a new server here, so only the operator can say which it is.
-                    # No signs of an install any more either: an older held marker goes.
-                    clear_held(installs, name)
+                    # exactly like a new server here, so only the operator can say which it is. An
+                    # older held marker stays: only an install record removes it (write_install).
                     if name not in first_install:
                         log(f"  {name}: no install recorded and the BMC lists no boot options, so DCiaB can't "
                             f"tell a new server from one whose install record was lost. If {name} is new or "
@@ -599,8 +598,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     from . import answer, iso
 
     root = Path(args.root).resolve()
-    config = Path(args.config).resolve()
-    doc = _load(config, root)
+    # The path as given, made absolute but not resolved: on the appliance the site link, never
+    # the copy it names today (.site-*), which a sync during the install wait replaces.
+    config = Path(os.path.abspath(args.config))
+    # A held host (or a Proxmox VE that ran before DCiaB) is no reason to refuse: --reinstall
+    # is what validate suggests for it, and the other hosts don't need its token.
+    doc = _load(config, root, Path(args.state) if args.state else None, held_is_pending=True, notes=True)
     hv = doc["spec"].get("hypervisors")
     if not hv:
         print("dciab hypervisors: the config has no spec.hypervisors; nothing to do (this site starts at seed)")

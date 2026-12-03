@@ -794,3 +794,19 @@ def test_cli_reports_an_unreadable_nodes_yaml_or_disk_with_its_path(tmp_path, mo
     assert cli.main(["--root", str(ROOT), "--payload", str(payload), str(cfg)]) == 2
     disk = (payload / "nodes" / "proxmox" / "disk.qcow2").resolve()
     assert f"cannot read {disk}: Permission denied" in capsys.readouterr().err
+
+
+def test_cli_doesnt_blame_nodes_yaml_for_an_unreadable_install_record(tmp_path, monkeypatch, capsys):
+    # PR #384 review nit: an OSError from login_for was reported as "cannot read .../nodes.yaml".
+    cfg = site_with(tmp_path, monkeypatch, capsys, doc_for())
+    installed(tmp_path / ".dciab" / "state")
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    payload = make_payload(tmp_path)
+    record = tmp_path / ".dciab" / "state" / "installs" / "pve01.json"
+
+    def deny(doc, state):
+        raise PermissionError(13, "Permission denied", str(record))
+    monkeypatch.setattr(cli, "login_for", deny)
+    assert cli.main(["--root", str(ROOT), "--payload", str(payload), str(cfg)]) == 2
+    err = capsys.readouterr().err
+    assert f"cannot read {record}: Permission denied" in err and "nodes.yaml" not in err

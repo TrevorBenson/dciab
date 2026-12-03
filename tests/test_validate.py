@@ -1196,6 +1196,32 @@ def test_a_held_host_given_its_token_and_fingerprint_is_not_pending(site):
     assert code == 0 and not any("pending" in n for n in report["notes"])
 
 
+def test_held_is_pending_turns_the_held_hosts_errors_into_one_note(site):
+    # PR #384 review B1: services and hypervisors run the checks with held_is_pending; validate,
+    # templates, seed and cluster-values don't, and keep the errors.
+    import yaml
+    from dciab_validate import checks
+    config = site.dir / "dciab.yaml"
+    config.write_text(yaml.safe_dump(load_example("proxmox-bare"), sort_keys=False))
+    state = site.dir / ".dciab" / "state"
+    for kind in ("held", "foreign"):
+        if kind == "held":
+            _held(site)
+        else:
+            (state / "installs" / "pve01.held").unlink()
+            _record(site, outcome="installed")              # no iso: set up before DCiaB
+        doc = load_example("proxmox-bare")
+        findings, _ = checks.run(doc, config, ROOT, state)
+        assert {f.path_str for f in findings if f.severity == "error"} == {
+            "spec.platform.proxmox.tlsFingerprint", "spec.platform.proxmox.credentials.tokenSecret.file"}
+        findings, notes = checks.run(doc, config, ROOT, state, held_is_pending=True)
+        assert [f for f in findings if f.severity == "error"] == []
+        deferred = [n for n in notes if n.startswith(checks.DEFERRED)]
+        assert len(deferred) == 1 and "--reinstall pve01" in deferred[0]
+        assert ("held pve01" if kind == "held" else "ran before DCiaB") in deferred[0]
+        assert not any("pending: the CAPMOX token" in n for n in notes)
+
+
 def test_steps_pass_their_state_to_the_validate_gate(site, tmp_path, monkeypatch):
     """services, cluster-values and seed's preflight read the install records in their own state."""
     import yaml
@@ -1203,9 +1229,9 @@ def test_steps_pass_their_state_to_the_validate_gate(site, tmp_path, monkeypatch
     seen = []
     real = checks.run
 
-    def spy(doc, config, root, state=None):
+    def spy(doc, config, root, state=None, **kw):
         seen.append(state)
-        return real(doc, config, root, state)
+        return real(doc, config, root, state, **kw)
 
     monkeypatch.setattr(checks, "run", spy)
     config = site.dir / "dciab.yaml"
@@ -1238,7 +1264,7 @@ def test_steps_pass_their_state_to_the_validate_gate(site, tmp_path, monkeypatch
 def test_services_main_passes_state_to_validate(monkeypatch, tmp_path):
     from dciab_services import cli as services_cli
     got = {}
-    monkeypatch.setattr(services_cli, "_load", lambda config, root, state=None: got.update(state=state) or
+    monkeypatch.setattr(services_cli, "_load", lambda config, root, state=None, **kw: got.update(state=state) or
                         (_ for _ in ()).throw(SystemExit(9)))
     with pytest.raises(SystemExit):
         services_cli.main(["--root", str(ROOT), str(tmp_path / "dciab.yaml"), "--state", str(tmp_path / "s"), "env"])

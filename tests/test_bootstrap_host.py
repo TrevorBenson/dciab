@@ -235,3 +235,19 @@ def test_a_local_secret_the_config_no_longer_names_is_warned_about(tmp_path, cap
     (usb / "dciab.yaml").write_text("spec: [unclosed\n")
     assert setup.sync_site(str(usb), str(site)) is True
     assert "warning:" not in capsys.readouterr().err
+
+
+def test_a_config_that_isnt_utf8_doesnt_stop_the_sync(tmp_path, capsys, monkeypatch):
+    # PR #384 review m1: a non-UTF-8 dciab.yaml raised UnicodeDecodeError out of the boot sync.
+    usb, site = tmp_path / "usb", tmp_path / "site"
+    usb.mkdir()
+    (usb / "dciab.yaml").write_bytes(b"spec: {name: \xff\xfe}\n")
+    local = tmp_path / "site-local" / "secrets" / "pve"
+    local.mkdir(parents=True)
+    (local / "token").write_text("s\n")
+    assert setup.sync_site(str(usb), str(site)) is True
+    assert "warning:" not in capsys.readouterr().err and (site / "secrets" / "pve" / "token").exists()
+    # Nothing kept: the config isn't even read.
+    (usb / "dciab.yaml").write_text("spec: {}\n")
+    monkeypatch.setattr(setup, "file_refs", lambda doc: pytest.fail("read the config with nothing kept"))
+    assert setup.unreferenced(str(usb), str(site), []) == []

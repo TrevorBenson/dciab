@@ -76,6 +76,30 @@ def synced_site(config: PathLike, site: PathLike = SITE) -> Optional[Path]:
     return None
 
 
+def is_site_copy_folder(folder: PathLike, site: PathLike = SITE) -> bool:
+    """True when `folder` is one of the versioned copies a sync makes beside the `site` link
+    (.<site>-*, dciab_bootstrap_host.sync_site), whether current or replaced since."""
+    site = os.path.abspath(site).rstrip("/")
+    parent, base = os.path.split(site)
+    for f in {os.path.abspath(folder), os.path.realpath(folder)}:
+        up, name = os.path.split(f.rstrip("/"))
+        if name.startswith(f".{base}-") and os.path.realpath(up) == os.path.realpath(parent):
+            return True
+    return False
+
+
+def site_config(config: PathLike, site: PathLike = SITE) -> Optional[Path]:
+    """<site>/<config's name> when `config` is the sync'd site's copy, reached through the `site`
+    link or by its resolved path (.<site>-*, which a later sync replaces), else None. Call it
+    under site_lock: the link then names the current copy."""
+    config_dir = Path(os.path.abspath(config)).parent
+    if not os.path.exists(site):
+        return None
+    if os.path.realpath(config_dir) == os.path.realpath(site) or is_site_copy_folder(config_dir, site):
+        return Path(os.path.abspath(site)) / Path(config).name
+    return None
+
+
 def read_install(state: PathLike, name: str) -> Optional[dict]:
     """The install record <state>/installs/<name>.json that `dciab hypervisors` writes, or None
     when there is none. Fails closed: anything at the path that isn't a non-empty JSON object is
