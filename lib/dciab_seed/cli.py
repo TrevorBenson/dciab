@@ -223,9 +223,11 @@ def container(name: str) -> dict | None:
 def zot_image(ref: str, payload: Path, layout_name: str) -> str:
     """The Zot image's ID: the one root's storage already holds under bundle.lock's reference
     (dciab media's preload loads it, checked against that digest), else pulled from the
-    payload's OCI layout, since the registry can't serve itself. As dciab services does."""
+    payload's OCI layout, since the registry can't serve itself. As dciab services does. An
+    image whose ID can't be read is pulled from the payload too."""
     if probe_cmd(["podman", "image", "exists", ref]).returncode == 0:
-        image_id = run(["podman", "image", "inspect", "--format", "{{.Id}}", ref]).stdout.strip()
+        res = probe_cmd(["podman", "image", "inspect", "--format", "{{.Id}}", ref])
+        image_id = res.stdout.strip() if res.returncode == 0 else ""
         if image_id:
             say(f"registry: {ref} already in container storage")
             return image_id

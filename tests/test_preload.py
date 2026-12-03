@@ -514,7 +514,7 @@ def test_image_bytes_never_makes_a_path_from_a_bad_digest(tmp_path, monkeypatch,
         return real_stat(self, *a, **k)
     monkeypatch.setattr(Path, "stat", spy)
     assert preload.image_bytes(d, R([ref])) == size                     # the top blob only
-    assert not any(".." in s or s.endswith("/x") or ("A" * 64) in s for s in stats)
+    assert not any(bad.split(":", 1)[1] in s for s in stats), stats
 
 
 def test_check_reports_a_bad_descriptor_digest(tmp_path):

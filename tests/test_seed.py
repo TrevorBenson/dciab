@@ -629,7 +629,7 @@ def test_registry_is_recorded_before_it_is_started(tmp_path, monkeypatch):
             rec = cli.load_created(tmp_path)["registry"]
             seen.append(rec)
             assert f"dciab.io/seed-token={rec['token']}" in cmd
-        out = "sha256:img\n" if cmd[:2] == ["podman", "pull"] else ""
+        out = ZOT_ID + "\n" if cmd[:2] == ["podman", "pull"] else ""
         return subprocess.CompletedProcess(cmd, 0, out, "")
     monkeypatch.setattr(cli, "run", fake_run)
     # Zot isn't in container storage yet (#233): never ask the real podman.
@@ -655,6 +655,10 @@ def test_registry_is_recorded_before_it_is_started(tmp_path, monkeypatch):
     assert seen[1]["token"] == seen[0]["token"]
 
 
+# The image ID podman pull -q prints, and podman image inspect --format {{.Id}} gives: 64 hex.
+ZOT_ID = "a" * 64
+
+
 def registry_env(tmp_path, monkeypatch, persistent=True):
     """step_registry against a fake host; returns (calls, state)."""
     calls = []
@@ -665,7 +669,7 @@ def registry_env(tmp_path, monkeypatch, persistent=True):
         calls.append(cmd)
         out = ""
         if cmd[:2] == ["podman", "pull"]:
-            out = "sha256:img\n"
+            out = ZOT_ID + "\n"
         elif cmd[:3] == ["podman", "ps", "-a"]:
             # podman ps --format json, as podman 4 and 5 both give it ("spec state" in host).
             assert cmd[-2:] == ["--format", "json"], cmd
@@ -1020,31 +1024,53 @@ def test_find_image_matches_docker_hub_spellings_on_both_sides(tmp_path, listed,
 
 # --- #233: the registry uses the Zot image preload already loaded ------------------------------
 
+def _preloaded(calls, monkeypatch, inspect_rc=0):
+    """probe_cmd answers podman image exists (yes) and podman image inspect (ZOT_ID, or
+    inspect_rc), as when dciab media's preload loaded Zot."""
+    real_probe = cli.probe_cmd
+
+    def probe(cmd, **kw):
+        cmd = [str(c) for c in cmd]
+        if cmd[:3] == ["podman", "image", "exists"]:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[:3] == ["podman", "image", "inspect"]:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, inspect_rc, ZOT_ID + "\n" if not inspect_rc else "",
+                                               "boom" if inspect_rc else "")
+        return real_probe(cmd, **kw)
+    monkeypatch.setattr(cli, "probe_cmd", probe)
+
+
 def test_registry_uses_the_preloaded_zot_image(tmp_path, monkeypatch):
     """podman image exists <bundle.lock zot> answers: its ID is used, nothing is pulled from
     the payload (#233)."""
     calls, state, host = registry_env(tmp_path, monkeypatch)
-    real_run, real_probe = cli.run, cli.probe_cmd
-
-    def probe(cmd, **kw):
-        if [str(c) for c in cmd][:3] == ["podman", "image", "exists"]:
-            calls.append([str(c) for c in cmd])
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        return real_probe(cmd, **kw)
-
-    def run(cmd, **kw):
-        cmd = [str(c) for c in cmd]
-        if cmd[:3] == ["podman", "image", "inspect"]:
-            calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, "f" * 64 + "\n", "")
-        return real_run(cmd, **kw)
-    monkeypatch.setattr(cli, "probe_cmd", probe)
-    monkeypatch.setattr(cli, "run", run)
+    _preloaded(calls, monkeypatch)
     cli.step_registry(tmp_path / "root", tmp_path, state, Seed())
     assert ["podman", "image", "exists", "z"] in calls                  # bundle.lock's reference
     assert ["podman", "image", "inspect", "--format", "{{.Id}}", "z"] in calls
     assert not any(c[:2] == ["podman", "pull"] for c in calls)
-    assert "Image=" + "f" * 64 in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
+    assert "Image=" + ZOT_ID in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
+
+
+def test_a_registry_pulled_from_the_payload_is_already_serving_once_zot_is_preloaded(tmp_path, monkeypatch):
+    """An earlier seed pulled Zot from the payload (podman pull -q gave ZOT_ID); now preload
+    has loaded the same image, so inspect gives the same ID: same spec, nothing restarts (#233)."""
+    calls, state, host = registry_env(tmp_path, monkeypatch)
+    cli.step_registry(tmp_path / "root", tmp_path, state, Seed())        # the earlier pull
+    assert ["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:zot"] in calls
+    files = [json.dumps(cli.zot_config(), indent=2).encode(), b"", b"x", b"x"]
+    spec = cli.spec_hash(ZOT_ID.encode(), *files, f"10.0.0.5:{cli.REGISTRY_PORT}".encode())
+    assert f"Label=dciab.io/spec={spec}" in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
+    host["have"] = f"{spec} running"
+    calls.clear()
+    _preloaded(calls, monkeypatch)
+    msgs = []
+    monkeypatch.setattr(cli, "say", msgs.append)
+    cli.step_registry(tmp_path / "root", tmp_path, state, Seed())
+    assert "registry: already serving" in msgs
+    assert not any(c[:2] in (["podman", "pull"], ["systemctl", "restart"], ["podman", "rm"]) for c in calls)
 
 
 def test_registry_falls_back_to_the_payload_when_zot_isnt_loaded(tmp_path, monkeypatch):
@@ -1054,4 +1080,15 @@ def test_registry_falls_back_to_the_payload_when_zot_isnt_loaded(tmp_path, monke
     assert ["podman", "image", "exists", "z"] in calls
     assert ["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:zot"] in calls
     assert not any(c[:3] == ["podman", "image", "inspect"] for c in calls)
-    assert "Image=sha256:img" in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
+    assert "Image=" + ZOT_ID in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
+
+
+def test_registry_pulls_from_the_payload_when_the_preloaded_id_cant_be_read(tmp_path, monkeypatch):
+    """podman image exists says yes but podman image inspect fails: pulled from the layout,
+    not a stopped seed."""
+    calls, state, host = registry_env(tmp_path, monkeypatch)
+    _preloaded(calls, monkeypatch, inspect_rc=125)
+    cli.step_registry(tmp_path / "root", tmp_path, state, Seed())
+    assert ["podman", "image", "inspect", "--format", "{{.Id}}", "z"] in calls
+    assert ["podman", "pull", "-q", f"oci:{tmp_path / 'images'}:zot"] in calls
+    assert "Image=" + ZOT_ID in (tmp_path / "quadlet" / "dciab-registry.container").read_text()
