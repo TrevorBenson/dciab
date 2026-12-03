@@ -222,12 +222,15 @@ else:
     sys.exit(f"fake skopeo: unknown command {cmd}")
 """
 
-# A fake gh: "gh api repos/<repo>/commits/main --jq .sha" prints $FAKE_MAIN_SHA.
+# A fake gh: "gh api <path> --jq <filter>" applies the filter (with jq) to the JSON
+# $FAKE_GH_RESPONSES holds for <path>; a path it doesn't hold fails like an HTTP error.
 FAKE_GH = r"""#!/usr/bin/env bash
 set -euo pipefail
-[[ "$*" == "api repos/$GITHUB_REPOSITORY/commits/main --jq .sha" ]] || { echo "fake gh: $*" >&2; exit 2; }
-[[ -n "${FAKE_GH_FAIL:-}" ]] && { echo "HTTP 502" >&2; exit 1; }
-echo "$FAKE_MAIN_SHA"
+printf '%s\n' "$*" >> "$FAKE_REGISTRY.gh.log"
+[[ "$1" == api && "$3" == --jq && $# == 4 ]] || { echo "fake gh: $*" >&2; exit 2; }
+body="$(jq -c --arg p "$2" '.[$p] // empty' <<< "$FAKE_GH_RESPONSES")"
+[[ -n "$body" ]] || { echo "HTTP 404: $2" >&2; exit 1; }
+jq -r "$4" <<< "$body"
 """
 
 
@@ -238,12 +241,16 @@ def _publish_script() -> str:
 def test_pve_assistant_publishes_release_tags():
     pve = next(m for m in PUBLISH["strategy"]["matrix"]["include"] if m["image"] == "pve-assistant")
     assert pve == {"image": "pve-assistant", "pin": "images.pveAssistant", "releases": True,
-                   "inputs": "pveAssistant.inputs"}
-    assert all("releases" not in m and "inputs" not in m
+                   "inputs": "pveAssistant.inputs", "paths": "images/pve-assistant/ bundle.lock"}
+    assert all("releases" not in m and "inputs" not in m and "paths" not in m
                for m in PUBLISH["strategy"]["matrix"]["include"] if m is not pve)
     env = next(s["env"] for s in PUBLISH["steps"] if s.get("name") == "Publish")
     assert env["RELEASES"] == "${{ matrix.releases && 'true' || 'false' }}"
     assert env["INPUTS_PIN"] == "${{ matrix.inputs || '' }}"
+    assert env["INPUT_PATHS"] == "${{ matrix.paths || '' }}"
+    # The paths build.sh hashes: its own folder (Containerfile, build.sh) and bundle.lock.
+    build = (ROOT / "images/pve-assistant/build.sh").read_text()
+    assert '"$HERE/Containerfile"' in build and '"$HERE/build.sh"' in build and '"$ROOT/bundle.lock"' in build
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     assert "inputs" in lock["pveAssistant"]   # the key the publish message names
 
@@ -265,10 +272,21 @@ INPUTS_B = "sha256:" + "b" * 64
 
 
 SHA = "c0ffee" * 6 + "abcd"
+NEWER = "f" * 40
+DOCS_ONLY = ["docs/VERSIONING.md", "README.md"]
+
+
+def _gh(main_sha=SHA, newer_files=None, status="ahead"):
+    """What gh api answers: main's newest commit and, when it moved, the compare."""
+    out = {"repos/Owner/dciab/commits/main": {"sha": main_sha}}
+    if newer_files is not None:
+        out[f"repos/Owner/dciab/compare/{SHA}...{main_sha}"] = {
+            "status": status, "files": [{"filename": f} for f in newer_files]}
+    return out
 
 
 def _run_publish(tmp_path, registry: dict, image: dict, dest=REPO + ":9.2.9", releases="true",
-                 image_name="pve-assistant", main_sha=SHA, gh_fail=False):
+                 image_name="pve-assistant", gh=None):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, text in (("skopeo", FAKE_SKOPEO), ("gh", FAKE_GH)):
@@ -288,14 +306,16 @@ def _run_publish(tmp_path, registry: dict, image: dict, dest=REPO + ":9.2.9", re
     env = {"GITHUB_REPOSITORY_OWNER": "Owner", "GITHUB_ACTOR": "bot", "GH_TOKEN": "t", "IMAGE": image_name,
            "PIN": "images.pveAssistant", "RELEASES": releases, "RUNNER_TEMP": str(tmp_path),
            "INPUTS_PIN": "pveAssistant.inputs" if releases == "true" else "",
-           "GITHUB_REPOSITORY": "Owner/dciab", "GITHUB_SHA": SHA, "FAKE_MAIN_SHA": main_sha,
+           "INPUT_PATHS": "images/pve-assistant/ bundle.lock" if releases == "true" else "",
+           "GITHUB_REPOSITORY": "Owner/dciab", "GITHUB_SHA": SHA,
+           "FAKE_GH_RESPONSES": json.dumps(_gh() if gh is None else gh),
            "FAKE_REGISTRY": str(state),
            "PATH": f"{bin_dir}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"}
-    if gh_fail:
-        env["FAKE_GH_FAIL"] = "1"
     r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _publish_script()], env=env,
                        capture_output=True, text=True)
     log = (tmp_path / "registry.json.log").read_text() if (tmp_path / "registry.json.log").exists() else ""
+    gh_log = tmp_path / "registry.json.gh.log"
+    r.gh_calls = gh_log.read_text().splitlines() if gh_log.exists() else []
     return r, json.loads(state.read_text()), log
 
 
@@ -411,30 +431,58 @@ def test_a_rerun_after_dying_before_the_first_move_creates_the_version(tmp_path)
     assert reg["tags"] == {f"{REPO}:9.2.9-1": _digest("A"), f"{REPO}:9.2.9": _digest("A")}
 
 
-def test_an_older_run_reaching_publish_later_publishes_nothing(tmp_path):
-    """M2: main has moved on; its own run publishes."""
+def test_an_older_run_publishes_nothing_once_a_newer_commit_changed_the_inputs(tmp_path):
+    """M2: the newer commit's run publishes its newer build; this one mustn't move 9.2.9 back."""
     a = _manifest("A", INPUTS_A)
     r, reg, log = _run_publish(tmp_path, {"by_tag": {f"{REPO}:9.2.9": a, f"{REPO}:9.2.9-1": a}},
-                               _manifest("older", INPUTS_B), main_sha="f" * 40)
+                               _manifest("older", INPUTS_B),
+                               gh=_gh(NEWER, DOCS_ONLY + ["images/pve-assistant/Containerfile"]))
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "::notice::" in r.stdout and "its own run publishes" in r.stdout
+    assert "::notice::" in r.stdout and "images/pve-assistant/Containerfile" in r.stdout
     assert log == ""   # not even a login
     assert set(reg["tags"]) == {f"{REPO}:9.2.9", f"{REPO}:9.2.9-1"}
+    assert r.gh_calls[1] == f"api repos/Owner/dciab/compare/{SHA}...{NEWER} --jq " \
+        ".status, (.files | length), .files[].filename"
 
 
-@pytest.mark.parametrize("releases, image_name, dest", [
-    ("false", "backup", "ghcr.io/owner/dciab-backup:abc123"),
-    ("true", "pve-assistant", REPO + ":9.2.9"),
+def test_a_newer_bundle_lock_change_counts_as_an_input_change(tmp_path):
+    r, reg, log = _run_publish(tmp_path, {}, _manifest("older", INPUTS_B), gh=_gh(NEWER, ["bundle.lock"]))
+    assert r.returncode == 0 and "::notice::" in r.stdout and log == "", r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("files", [DOCS_ONLY, ["lib/dciab_seed/plan.py", "images/pve-assistant2/x",
+                                               "images/backup/Containerfile", "bundle.lock.bak"]])
+def test_an_older_run_still_publishes_when_newer_commits_left_the_inputs_alone(tmp_path, files):
+    """A docs-only (or otherwise unrelated) newer commit: this run's build is still the newest."""
+    r, reg, _ = _run_publish(tmp_path, {}, _manifest("new", INPUTS_A), gh=_gh(NEWER, files))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "no newer commit changed this image's inputs" in r.stdout
+    assert reg["tags"] == {f"{REPO}:9.2.9-1": _digest("new"), f"{REPO}:9.2.9": _digest("new")}
+
+
+def test_more_files_than_the_compare_lists_count_as_an_input_change(tmp_path):
+    r, reg, log = _run_publish(tmp_path, {}, _manifest("new", INPUTS_A),
+                               gh=_gh(NEWER, [f"docs/{i}.md" for i in range(300)]))
+    assert r.returncode == 0 and "more than 300" in r.stdout and log == "", r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("gh", [
+    {},                                                        # can't read main
+    _gh(NEWER),                                                # main moved, compare fails
+    _gh(NEWER, DOCS_ONLY, status="diverged"),                  # main isn't ahead of this commit
 ])
-def test_only_mains_newest_commit_publishes_any_image(tmp_path, releases, image_name, dest):
-    r, reg, log = _run_publish(tmp_path, {}, _manifest("new", INPUTS_A), dest=dest, releases=releases,
-                               image_name=image_name, main_sha="f" * 40)
-    assert r.returncode == 0 and log == "" and reg["tags"] == {}, r.stdout + r.stderr
+def test_publish_fails_when_it_cant_tell_whether_main_moved_on(tmp_path, gh):
+    r, reg, log = _run_publish(tmp_path, {}, _manifest("new", INPUTS_A), gh=gh)
+    assert r.returncode != 0 and reg["tags"] == {} and log == "", r.stdout
 
 
-def test_publish_fails_when_it_cant_read_main(tmp_path):
-    r, reg, log = _run_publish(tmp_path, {}, _manifest("new", INPUTS_A), gh_fail=True)
-    assert r.returncode != 0 and reg["tags"] == {} and log == ""
+def test_images_without_releases_publish_whatever_main_is_at(tmp_path):
+    """Their tag names the recipe and never moves, so an older run can't roll anything back."""
+    repo = "ghcr.io/owner/dciab-backup"
+    r, reg, _ = _run_publish(tmp_path, {}, _manifest("new"), dest=f"{repo}:abc123", releases="false",
+                             image_name="backup", gh={})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert reg["tags"] == {f"{repo}:abc123": _digest("new")} and r.gh_calls == []
 
 
 def test_inputs_an_earlier_release_carries_neither_publish_nor_move_back(tmp_path):

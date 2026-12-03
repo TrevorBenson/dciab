@@ -1250,10 +1250,10 @@ jobs:
     # pve-assistant (releases: true) is published as <version> and <version>-N: a new release
     # only when no published release carries its inputs label (io.dciab.inputs,
     # images/pve-assistant/build.sh); <version> moves to it, and a -N tag is never overwritten
-    # (docs/VERSIONING.md). Only a run of main's newest commit publishes, so an older run that
-    # finishes later can't move <version> back. The build jobs' artifacts last one day: to retry
-    # a failed publish after that, re-run all jobs, not this one alone; once main has moved on,
-    # its newest commit's run publishes instead.
+    # (docs/VERSIONING.md). An older run that finishes later can't move <version> back: it
+    # skips when a newer commit on main changed the image's inputs, since that commit's run
+    # publishes them. The build jobs' artifacts last one day: to retry a failed publish after
+    # that, re-run all jobs, not this one alone.
     name: publish ${{ matrix.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [changes, test, charts, clusterclass-e2e, archive-inventory, seed-e2e, pve-assistant, day0-chrony, backup-image, frozen-classes, services, redfish-mockups, shellcheck, day0-preload, media-dropin-rocky10, rocky10]
@@ -1261,7 +1261,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       packages: write
-      contents: read   # to read main's newest commit (gh api), never to check out
+      contents: read   # to read main's newer commits (gh api), never to check out
     # Two quick merges mustn't both find a new tag missing and push it twice with different
     # digests: one publish per image at a time. A running publish is never cancelled; a newer
     # merge replaces one still waiting, and publishes its own, newer image instead.
@@ -1276,6 +1276,9 @@ jobs:
             pin: images.pveAssistant
             releases: true
             inputs: pveAssistant.inputs
+            # What its inputs come from (build.sh hashes them): a newer commit touching one
+            # publishes a newer build, so this run doesn't (see the step).
+            paths: images/pve-assistant/ bundle.lock
           - image: day0-chrony
             pin: day0.images.chrony
           - image: backup
@@ -1292,14 +1295,35 @@ jobs:
           PIN: ${{ matrix.pin }}
           RELEASES: ${{ matrix.releases && 'true' || 'false' }}
           INPUTS_PIN: ${{ matrix.inputs || '' }}
+          INPUT_PATHS: ${{ matrix.paths || '' }}
         run: |
           set -euo pipefail
-          # Only main's newest commit publishes: an older run that reaches this job later must
-          # not move a release tag back to its older build. The newer commit's run publishes.
-          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo "::notice::main is at $head now, not $GITHUB_SHA: its own run publishes, this one doesn't"
-            exit 0
+          # A release tag moves, so an older run that reaches this job later must not move it back
+          # to an older build. Skip only when a newer commit on main changed this image's inputs
+          # (INPUT_PATHS): every push runs every job, so that commit's run publishes them. Any
+          # other newer commit leaves this run's build the newest, so it publishes. Images
+          # without releases never move a tag, so they need no such guard.
+          if [[ "$RELEASES" == true ]]; then
+            head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+            if [[ "$head" != "$GITHUB_SHA" ]]; then
+              compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$head" \
+                --jq '.status, (.files | length), .files[].filename')"
+              status="$(sed -n 1p <<< "$compare")" count="$(sed -n 2p <<< "$compare")"
+              [[ "$status" == ahead ]] || { echo "::error::main ($head) isn't ahead of $GITHUB_SHA: $status"; exit 1; }
+              touched=""
+              # The API lists at most 300 files: past that, count the inputs as changed.
+              (( count < 300 )) || touched="more than 300 changed files"
+              while IFS= read -r f; do
+                for p in $INPUT_PATHS; do
+                  if [[ "$f" == "$p" || ( "$p" == */ && "$f" == "$p"* ) ]]; then touched="${touched:-$f}"; fi
+                done
+              done < <(tail -n +3 <<< "$compare")
+              if [[ -n "$touched" ]]; then
+                echo "::notice::main is at $head, and a newer commit changed this image's inputs ($touched): its run publishes, this one doesn't"
+                exit 0
+              fi
+              echo "main is at $head, but no newer commit changed this image's inputs: publishing this build"
+            fi
           fi
           dir="$RUNNER_TEMP/publish"
           dest="$(cat "$dir/dest")"
