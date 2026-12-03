@@ -494,20 +494,24 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="dciab hypervisors", description="Install Proxmox VE on spec.hypervisors.hosts over Redfish.",
         usage="dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME ...] "
-              "[--reinstall NAME ...] [--first-install NAME ...] [--age-identity FILE] [--timeout SECONDS] "
-              "[--attach-timeout SECONDS] [--until STEP] [--print]")
+              "[--reinstall NAME ...]\n"
+              "                         [--first-install NAME ...] [--age-identity FILE] [--timeout SECONDS] "
+              "[--attach-timeout SECONDS]\n"
+              "                         [--until STEP] [--print]")
     ap.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
-    ap.add_argument("--state", metavar="DIR", help="the state folder (default: as for the other steps)")
+    ap.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
+                                                    "/var/lib/dciab/work/state on the bootstrap appliance)")
     ap.add_argument("--host", action="append", default=[], metavar="NAME", help="only this host (repeatable)")
-    ap.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step")
+    ap.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step: %(choices)s")
     ap.add_argument("--iso", metavar="FILE",
                     help="installer ISO file name in the ISOs folder (default: the bundle.lock file name)")
-    ap.add_argument("--isos", metavar="DIR", help="the ISOs folder (default: as for dciab services)")
+    ap.add_argument("--isos", metavar="DIR", help="the installer ISOs folder (default: spec.bootstrap.workDisk.path/isos, "
+                                                   "else <state>/isos)")
     ap.add_argument("--timeout", type=float, default=3600.0, metavar="SECONDS",
-                    help="seconds to wait for each host's install (default 3600)")
+                    help="seconds to wait for each host's install (default: %(default)s)")
     ap.add_argument("--attach-timeout", type=_positive_seconds, default=60.0, metavar="SECONDS",
                     help="seconds to wait for a BMC's CD slot to show the installer ISO after attaching it "
-                         "(default 60); when it never does, the ISO is ejected and nothing is reset")
+                         "(default: %(default)s); when it never does, the ISO is ejected and nothing is reset")
     ap.add_argument("--reinstall", action="append", default=[], metavar="NAME",
                     help="wipe and reinstall this host even if its Proxmox VE API answers, it has a "
                          "recorded install or its firmware lists an OS boot entry (repeatable); without "

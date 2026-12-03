@@ -11,8 +11,9 @@
 #   --isos DIR      the installer ISOs to serve (default: spec.bootstrap.workDisk.path/isos, else
 #                   <state>/isos); per-host installer ISOs come from <state>/host-isos
 #   --payload DIR   the archive's payload, so nothing is pulled from the internet (default:
-#                   $DCIAB_PAYLOAD, else <archive>/payload when it exists)
-#   --until STEP    stop after this step
+#                   DCIAB_PAYLOAD, else <archive>/payload when it exists)
+#   --until STEP    stop after this step: preflight, render, address, firewall, images, pod,
+#                   ready
 #   --print         show the plan and the rendered files; change nothing
 #   --down          undo what this step added to the host, as listed in <state>/services/created,
 #                   whatever the config says now
@@ -58,7 +59,7 @@ STEPS=(preflight render address firewall images pod ready)
 die() { echo "dciab services: $*" >&2; exit 1; }
 # The usage lines (header, from "#   dciab services") and, for --help, the Options block after them.
 header() { awk -v blocks="$1" '/^#   dciab /{on=1} on && /^#$/ && ++n > blocks {exit} on {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"; }
-usage() { header 0 >&2; exit 2; }
+usage() { header 0 | sed 's/^ *//' >&2; exit 2; }
 
 config="" state="" isos="" until="" print=0 down=0 forget="" payload="${DCIAB_PAYLOAD:-}"
 while (( $# )); do

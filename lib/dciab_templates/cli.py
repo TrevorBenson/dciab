@@ -102,7 +102,8 @@ def parser() -> argparse.ArgumentParser:
         usage=f"{PROG} <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--replace] "
               "[--timeout SECONDS] [--print]")
     ap.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
-    ap.add_argument("--state", metavar="DIR", help="the state folder (default: as for the other steps)")
+    ap.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
+                                                    "/var/lib/dciab/work/state on the bootstrap appliance)")
     ap.add_argument("--payload", metavar="DIR",
                     help="the archive's payload (default: DCIAB_PAYLOAD, else <archive>/payload)")
     ap.add_argument("--age-identity", metavar="FILE",
@@ -111,7 +112,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--replace", action="store_true",
                     help="delete a different VM or template at templateID (never a running one) and publish there")
     ap.add_argument("--timeout", type=float, default=3600.0, metavar="SECONDS",
-                    help="for the upload and each Proxmox VE task (default 3600)")
+                    help="for the upload and each Proxmox VE task (default: %(default)s)")
     ap.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
     ap.add_argument("config", help="path to the site config")
     return ap

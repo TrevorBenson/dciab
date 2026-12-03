@@ -341,9 +341,10 @@ def parser() -> argparse.ArgumentParser:
                                 usage="dciab status <config> [--state DIR] [--output text|json]")
     p.add_argument("config", help="path to the site config")
     p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
-    p.add_argument("--state", metavar="DIR", help="state folder (default: .dciab/state next to the config; "
+    p.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
                                                   "/var/lib/dciab/work/state on the bootstrap appliance)")
-    p.add_argument("--output", choices=["text", "json"], default="text", help="report format")
+    p.add_argument("--output", choices=["text", "json"], default="text", metavar="text|json",
+                   help="report format: %(choices)s (default: %(default)s)")
     return p
 
 

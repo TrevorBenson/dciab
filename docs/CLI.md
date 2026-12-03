@@ -49,10 +49,10 @@ dciab validate <config> [--output text|json] [--state DIR] [--live [--timeout SE
 | Option | What it does |
 | --- | --- |
 | `<config>` | Path to the site config, for example `./dciab.yaml`. |
-| `--output text\|json` | Report format. One of `text`, `json`. Default: `text`. |
-| `--state DIR` | The state folder the steps use, whose install records say whether a bare site's Proxmox VE is set up yet (default: as for the steps). |
+| `--output text\|json` | Report format: `text`, `json` (default: `text`). |
+| `--state DIR` | The state folder the steps use, whose install records say whether a bare site's Proxmox VE is set up yet (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--live` | Also check the site's services over the network (hypervisor API, BMCs, NTP, DNS, unused addresses); off by default so review works offline. |
-| `--timeout SECONDS` | Timeout for each live request (default 5). |
+| `--timeout SECONDS` | Timeout for each live request (default: `5.0`). |
 
 ### `dciab media`
 
@@ -66,11 +66,11 @@ dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN
 | --- | --- |
 | `<config>` | Path to the site config. |
 | `--key PUB` | The cosign public key the archive was signed with. |
-| `--checksums-only` | Skip the signature: only compare the copy with MANIFEST (unsigned builds). |
+| `--checksums-only` | Skip the signature: only compare the copy with `MANIFEST` (unsigned builds). |
 | `--source DIR` | The archive to copy (default: the one this dciab runs from). |
-| `--cosign BIN` | The cosign binary (default: cosign on PATH, else the copy's `payload/bin/cosign`). |
+| `--cosign BIN` | The cosign binary (default: cosign on `PATH`, else the copy's `payload/bin/cosign`). |
 | `--isos-from DIR` | Where the pinned installer ISOs are when the archive doesn't carry them (default: the stick's `/var/mnt/dciab/isos`). |
-| `--until STEP` | Stop after this step. One of `target`, `state`, `copy`, `verify`, `storage`, `isos`, `preload`. |
+| `--until STEP` | Stop after this step: `target`, `state`, `copy`, `verify`, `storage`, `isos`, `preload`. |
 | `--print` | Show the plan; change nothing. |
 
 ### `dciab services`
@@ -87,8 +87,8 @@ dciab services <config> --down [--state DIR] [--forget LINE]
 | `<config>` | Path to the site config. |
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--isos DIR` | The installer ISOs to serve (default: `spec.bootstrap.workDisk.path/isos`, else `<state>/isos`); per-host installer ISOs come from `<state>/host-isos`. |
-| `--payload DIR` | The archive's payload, so nothing is pulled from the internet (default: `$DCIAB_PAYLOAD`, else `<archive>/payload` when it exists). |
-| `--until STEP` | Stop after this step. One of `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. |
+| `--payload DIR` | The archive's payload, so nothing is pulled from the internet (default: `DCIAB_PAYLOAD`, else `<archive>/payload` when it exists). |
+| `--until STEP` | Stop after this step: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. |
 | `--print` | Show the plan and the rendered files; change nothing. |
 | `--down` | Undo what this step added to the host, as listed in `<state>/services/created`, whatever the config says now. |
 | `--forget LINE` | With `--down`: drop this line from that list without touching the host. |
@@ -104,16 +104,16 @@ dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME 
 | Option | What it does |
 | --- | --- |
 | `<config>` | Path to the site config. |
-| `--state DIR` | The state folder (default: as for the other steps). |
-| `--isos DIR` | The ISOs folder (default: as for dciab services). |
+| `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
+| `--isos DIR` | The installer ISOs folder (default: `spec.bootstrap.workDisk.path/isos`, else `<state>/isos`). |
 | `--iso FILE` | Installer ISO file name in the ISOs folder (default: the `bundle.lock` file name). |
 | `--host NAME` | Only this host (repeatable). |
 | `--reinstall NAME` | Wipe and reinstall this host even if its Proxmox VE API answers, it has a recorded install or its firmware lists an OS boot entry (repeatable); without it such a host is never reset. |
 | `--first-install NAME` | Install this host when it has no install record and its BMC lists no boot options, so nothing shows whether it holds an install (repeatable). Never overrides a record, an answering host or an OS boot entry: that takes `--reinstall`. |
 | `--age-identity FILE` | An age identity for one of `spec.bootstrap.recipients`: post opens a generated root password with it, and the CAPMOX token's sealed copy to write it where `tokenSecret` points when that file is missing or stale. |
-| `--timeout SECONDS` | Seconds to wait for each host's install (default 3600). |
-| `--attach-timeout SECONDS` | Seconds to wait for a BMC's CD slot to show the installer ISO after attaching it (default 60); when it never does, the ISO is ejected and nothing is reset. |
-| `--until STEP` | Stop after this step. One of `answer`, `iso`, `media`, `wait`, `post`. |
+| `--timeout SECONDS` | Seconds to wait for each host's install (default: `3600.0`). |
+| `--attach-timeout SECONDS` | Seconds to wait for a BMC's CD slot to show the installer ISO after attaching it (default: `60.0`); when it never does, the ISO is ejected and nothing is reset. |
+| `--until STEP` | Stop after this step: `answer`, `iso`, `media`, `wait`, `post`. |
 | `--print` | Show the plan; change nothing. |
 
 ### `dciab templates`
@@ -127,16 +127,16 @@ dciab templates <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--
 | Option | What it does |
 | --- | --- |
 | `<config>` | Path to the site config. |
-| `--state DIR` | The state folder (default: as for the other steps). |
+| `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--payload DIR` | The archive's payload (default: `DCIAB_PAYLOAD`, else `<archive>/payload`). |
-| `--age-identity FILE` | An age identity for one of `spec.bootstrap.recipients`: opens templateNode's generated root password (hosts dciab hypervisors installed, without `templateImport`). |
+| `--age-identity FILE` | An age identity for one of `spec.bootstrap.recipients`: opens `templateNode`'s generated root password (hosts dciab hypervisors installed, without `templateImport`). |
 | `--replace` | Delete a different VM or template at `templateID` (never a running one) and publish there. |
-| `--timeout SECONDS` | For the upload and each Proxmox VE task (default 3600). |
+| `--timeout SECONDS` | For the upload and each Proxmox VE task (default: `3600.0`). |
 | `--print` | Show the plan; change nothing. |
 
 ### `dciab seed`
 
-The seed registry and the bootstrap (kind) cluster, from the archive's payload. `--remove` undoes what it did to the host. Runs as root. See [SEED.md](SEED.md).
+Starts the seed registry and the bootstrap (kind) cluster from the archive's payload. `--remove` undoes what it did to the host. Runs as root. See [SEED.md](SEED.md).
 
 ```text
 dciab seed <config> [--payload DIR] [--state DIR] [--age-identity FILE] [--force-new-ca] [--until STEP]
@@ -147,10 +147,10 @@ dciab seed <config> --remove [--state DIR] [--force] [--purge-state]
 | --- | --- |
 | `<config>` | Path to the site config. |
 | `--payload DIR` | The archive's payload folder (default: `<archive>/payload`). |
-| `--state DIR` | State folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
+| `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--age-identity FILE` | An age identity of `spec.bootstrap.recipients`; needed only to reissue the registry certificate after the CA was generated. |
 | `--force-new-ca` | Generate a new root CA even though the state shows a previous one was issued; whatever trusts the old CA must be re-trusted. |
-| `--until STEP` | Stop after this step. One of `preflight`, `pki`, `dns`, `registry`, `kind`, `providers`. |
+| `--until STEP` | Stop after this step: `preflight`, `pki`, `dns`, `registry`, `kind`, `providers`. |
 | `--remove` | Undo what seed did to this host (the kind cluster, the registry container, the DNS-only services' pod, service IPs and firewalld ports), as recorded in the state. |
 | `--force` | With `--remove`: delete the bootstrap cluster even if it still holds Cluster API Clusters. |
 | `--purge-state` | With `--remove`: also delete the state folder, including the CA. |
@@ -169,8 +169,8 @@ dciab mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle 
 | `--bootstrap-kubeconfig FILE` | The bootstrap cluster's kubeconfig (default: `<state>/bootstrap.kubeconfig`, which dciab seed writes). |
 | `--state DIR` | The state folder; give the one dciab seed used (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--trust-bundle FILE` | The platform CA (default: `<state>/pki/trust-bundle.pem` when dciab seed generated it). |
-| `--payload DIR` | The archive's payload: every chart and manifest comes from it instead of the internet, and its `bin/` goes first in PATH (clusterctl, kubectl, helm), as dciab seed does (default: `<archive>/payload` when it exists). |
-| `--until STEP` | Stop after this step. One of `preflight`, `values`, `cluster`, `control-plane`, `cpi`, `cilium`, `providers`, `move`, `adopt`, `identity`, `storage`, `backups`. |
+| `--payload DIR` | The archive's payload: every chart and manifest comes from it instead of the internet, and its `bin/` goes first in `PATH` (clusterctl, kubectl, helm), as dciab seed does (default: `<archive>/payload` when it exists). |
+| `--until STEP` | Stop after this step: `preflight`, `values`, `cluster`, `control-plane`, `cpi`, `cilium`, `providers`, `move`, `adopt`, `identity`, `storage`, `backups`. |
 
 ## Other commands
 
@@ -185,8 +185,8 @@ dciab status <config> [--state DIR] [--output text|json]
 | Option | What it does |
 | --- | --- |
 | `<config>` | Path to the site config. |
-| `--state DIR` | State folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
-| `--output text\|json` | Report format. One of `text`, `json`. Default: `text`. |
+| `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
+| `--output text\|json` | Report format: `text`, `json` (default: `text`). |
 
 ### `dciab cluster-values`
 
@@ -200,9 +200,9 @@ dciab cluster-values <config> --list [--state DIR]
 | Option | What it does |
 | --- | --- |
 | `<config>` | Path to the site config, for example `./dciab.yaml`. |
-| `<cluster>` | The cluster: mgmt, infra, or a workload cluster's name. |
-| `--state DIR` | The steps' state folder, whose install records validate reads (default: the steps' default). |
-| `--trust-bundle FILE` | The platform CA (PEM). Default: `pki.chain` when `pki.mode` is import-intermediate. |
+| `<cluster>` | The cluster: `mgmt`, `infra`, or a workload cluster's name. |
+| `--state DIR` | The state folder, whose install records validate reads (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
+| `--trust-bundle FILE` | The platform CA in PEM (default: `pki.chain` when `pki.mode` is `import-intermediate`). |
 | `-o FILE`, `--output FILE` | Write the values here (mode 600) instead of stdout. |
 | `--list` | List the config's clusters and exit. |
 
@@ -218,8 +218,8 @@ dciab verify-archive (--key PUB | --checksums-only) [--cosign BIN] [<archive>]
 | --- | --- |
 | `<archive>` | The archive to check: `dciab-<version>.tar` or its unpacked folder (default: the one this dciab runs from). |
 | `--key PUB` | The cosign public key the archive was signed with. |
-| `--checksums-only` | Skip the signature: only compare files with MANIFEST (unsigned builds). |
-| `--cosign BIN` | The cosign binary (default: cosign on PATH, else the archive's `payload/bin/cosign`). |
+| `--checksums-only` | Skip the signature: only compare files with `MANIFEST` (unsigned builds). |
+| `--cosign BIN` | The cosign binary (default: cosign on `PATH`, else the archive's `payload/bin/cosign`). |
 
 ### `dciab help`
 

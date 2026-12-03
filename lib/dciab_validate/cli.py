@@ -23,15 +23,17 @@ def parser() -> argparse.ArgumentParser:
         usage="dciab validate <config> [--output text|json] [--state DIR] [--live [--timeout SECONDS]]")
     parser.add_argument("config", help="path to the site config, for example ./dciab.yaml")
     parser.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
-    parser.add_argument("--output", choices=["text", "json"], default="text", help="report format")
+    parser.add_argument("--output", choices=["text", "json"], default="text", metavar="text|json",
+                        help="report format: %(choices)s (default: %(default)s)")
     parser.add_argument("--live", action="store_true",
                         help="also check the site's services over the network (hypervisor API, BMCs, NTP, DNS, "
                              "unused addresses); off by default so review works offline")
     parser.add_argument("--timeout", type=float, default=5.0, metavar="SECONDS",
-                        help="timeout for each live request (default 5)")
+                        help="timeout for each live request (default: %(default)s)")
     parser.add_argument("--state", metavar="DIR",
                         help="the state folder the steps use, whose install records say whether a bare site's "
-                             "Proxmox VE is set up yet (default: as for the steps)")
+                             "Proxmox VE is set up yet (default: .dciab/state next to the config; "
+                             "/var/lib/dciab/work/state on the bootstrap appliance)")
     return parser
 
 

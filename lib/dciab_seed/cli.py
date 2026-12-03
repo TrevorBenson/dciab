@@ -632,7 +632,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("config", help="path to the site config")
     p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     p.add_argument("--payload", metavar="DIR", help="the archive's payload folder (default: <archive>/payload)")
-    p.add_argument("--state", metavar="DIR", help="state folder (default: .dciab/state next to the config; "
+    p.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
                                                   "/var/lib/dciab/work/state on the bootstrap appliance)")
     p.add_argument("--age-identity", type=Path, metavar="FILE",
                    help="an age identity of spec.bootstrap.recipients; needed only to reissue the "
@@ -640,7 +640,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--force-new-ca", action="store_true",
                    help="generate a new root CA even though the state shows a previous one was issued; "
                         "whatever trusts the old CA must be re-trusted")
-    p.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step")
+    p.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step: %(choices)s")
     p.add_argument("--remove", action="store_true",
                    help="undo what seed did to this host (the kind cluster, the registry container, the "
                         "DNS-only services' pod, service IPs and firewalld ports), as recorded in the state")

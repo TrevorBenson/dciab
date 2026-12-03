@@ -56,6 +56,9 @@ def test_render_ignores_terminal_width(monkeypatch):
 
 
 def test_check_mode_exit_codes(tmp_path, monkeypatch):
+    fresh = tmp_path / "fresh.md"
+    monkeypatch.setattr(gen, "OUT", fresh)
+    assert gen.main([]) == 0
     assert gen.main(["--check"]) == 0
     stale = tmp_path / "CLI.md"
     stale.write_text("stale\n", encoding="utf-8")
@@ -180,10 +183,15 @@ def test_page_lists_every_command_the_entrypoint_runs():
 
 
 def test_anchors_and_links():
-    """Every #anchor docs/ links to in CLI.md is a heading there."""
+    """Every #anchor docs/, the READMEs and handoff/ link to in CLI.md is a heading there."""
     text = (ROOT / "docs" / "CLI.md").read_text(encoding="utf-8")
     anchors = {gen._slug(re.sub(r"`", "", h)) for h in re.findall(r"^#+ (.+)$", text, re.M)}
-    for page in list((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]:
+    pages = [ROOT / "README.md", ROOT / "CONTRIBUTING.md"]
+    for folder in ("docs", "hack", "images", "charts", "addons", "build", "handoff"):
+        pages += sorted((ROOT / folder).rglob("*.md"))
+    for page in pages:
+        if not page.is_file():
+            continue
         for anchor in re.findall(r"CLI\.md#([\w-]+)", page.read_text(encoding="utf-8")):
             assert anchor in anchors, f"{page.relative_to(ROOT)} links to CLI.md#{anchor}, which isn't a heading"
         if page.name == "CLI.md":
@@ -200,6 +208,106 @@ def test_suppressed_root_is_set_by_the_entrypoint():
         p = gen.parser_of(cmd.source.split(":", 1)[1])
         root = next(a for a in p._actions if "--root" in a.option_strings)
         assert root.help == argparse.SUPPRESS
+
+
+STATE_DEFAULT = ("(default: .dciab/state next to the config; "
+                 "/var/lib/dciab/work/state on the bootstrap appliance)")
+
+
+def _parser_actions():
+    for cmd in PYTHON:
+        p = gen.parser_of(cmd.source.split(":", 1)[1])
+        for a in gen.documented(p):
+            yield cmd, a
+
+
+def _shell_options(cmd):
+    """{option: its help, joined onto one line} from a shell step's Options block."""
+    script = ROOT / cmd.source.split(":", 1)[1]
+    lines = script.read_text(encoding="utf-8").splitlines()
+    start = lines.index("# Options:") + 1
+    out, last = {}, None
+    for ln in lines[start:lines.index("#", start)]:
+        m = gen.OPTION_LINE.match(ln)
+        if m:
+            last = m.group(1).split()[0]
+            out[last] = m.group(2) or ""
+        else:
+            out[last] = (out[last] + " " + ln[1:].strip()).strip()
+    return out
+
+
+def test_defaults_come_from_the_parser():
+    """A help that gives a default the parser holds says %(default)s, so --help and the page
+    can't go stale; no help writes a number as a default by hand, and every default is written
+    "(default: ...)"."""
+    for cmd, a in _parser_actions():
+        text = a.help or ""
+        where = f"dciab {cmd.name} {a.option_strings or a.dest}"
+        assert not re.search(r"default:? *\d", text), f"{where}: write the default as %(default)s: {text!r}"
+        assert "Default:" not in text and "default " not in text.replace("by default", ""), \
+            f"{where}: write a default as '(default: ...)': {text!r}"
+        if a.default not in (None, False, []) and "default" in text:
+            assert "%(default)s" in text, f"{where}: its default is {a.default!r}; say %(default)s"
+    for cmd in SHELL:
+        for opt, text in _shell_options(cmd).items():
+            assert "Default:" not in text and not re.search(r"default(?!:)", text.replace("by default", "")), \
+                f"dciab {cmd.name} {opt}: write a default as '(default: ...)': {text!r}"
+
+
+def test_until_help_lists_the_steps():
+    """Every --until help names its steps: the parsers through %(choices)s, the shell steps on
+    their Options line, exactly as STEPS=(...) has them."""
+    for cmd, a in _parser_actions():
+        if "--until" in a.option_strings:
+            assert a.choices and "%(choices)s" in a.help, f"dciab {cmd.name} --until"
+    for cmd in SHELL:
+        script = ROOT / cmd.source.split(":", 1)[1]
+        steps = re.search(r"^STEPS=\(([^)]*)\)", script.read_text(encoding="utf-8"), re.M).group(1).split()
+        assert gen.until_steps(_shell_options(cmd)["--until"]) == steps, f"dciab {cmd.name} --until vs STEPS"
+
+
+def test_until_out_of_sync_with_steps_fails(tmp_path):
+    script = tmp_path / "x.sh"
+    script.write_text("#!/bin/bash\n#\n#   dciab x <config> [--until STEP]\n#\n# Options:\n"
+                      "#   --until STEP    stop after this step: one, two\n#\nSTEPS=(one two three)\n")
+    with pytest.raises(ValueError, match="STEPS"):
+        gen.from_script(script)
+
+
+@pytest.mark.parametrize("text, problem", [
+    ("#!/bin/bash\n# no usage here\n", "no usage line"),
+    ("#!/bin/bash\n#   dciab x <config>\n", "usage lines must end"),
+    ("#!/bin/bash\n#   dciab x <config>\n#\n# Options:\n#   --print  show\n", "Options block must end"),
+])
+def test_malformed_header_names_the_file(tmp_path, text, problem):
+    script = tmp_path / "bad.sh"
+    script.write_text(text)
+    with pytest.raises(ValueError, match=rf"bad\.sh.*{problem}"):
+        gen.from_script(script)
+
+
+def test_state_help_is_the_same_everywhere():
+    """Every --state help starts "the state folder" and gives the default the steps use
+    (dciab_state.find_state)."""
+    seen = 0
+    for cmd, a in _parser_actions():
+        if "--state" in a.option_strings:
+            seen += 1
+            text = " ".join(a.help.split())
+            assert text.startswith("the state folder") and STATE_DEFAULT in text, f"dciab {cmd.name}: {text!r}"
+    for cmd in SHELL:
+        text = _shell_options(cmd)["--state"]
+        seen += 1
+        assert text.startswith("the state folder") and STATE_DEFAULT in text, f"dciab {cmd.name}: {text!r}"
+    assert seen >= 8
+
+
+def test_long_usage_wraps_onto_one_form():
+    """A usage line that doesn't start with "dciab " continues the form before it."""
+    p = argparse.ArgumentParser(prog="dciab x", usage="dciab x <config> [--a A]\n         [--b B]\n"
+                                                      "       dciab x <config> --c")
+    assert gen.from_parser(p).forms == ["dciab x <config> [--a A] [--b B]", "dciab x <config> --c"]
 
 
 if __name__ == "__main__":

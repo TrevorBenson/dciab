@@ -51,7 +51,7 @@ STEPS = [
     Command("templates", "module:dciab_templates.cli", ("TEMPLATES.md", "TEMPLATES.md"),
             "Publishes the Proxmox VE node template from the archive's node disk. Runs as root."),
     Command("seed", "module:dciab_seed.cli", ("SEED.md", "SEED.md"),
-            "The seed registry and the bootstrap (kind) cluster, from the archive's payload. "
+            "Starts the seed registry and the bootstrap (kind) cluster from the archive's payload. "
             "`--remove` undoes what it did to the host. Runs as root."),
     Command("mgmt", "script:lib/steps/mgmt.sh", ("MGMT.md", "MGMT.md"),
             "Builds MGMT from the bootstrap cluster, then moves Cluster API to it so MGMT manages itself."),
@@ -137,7 +137,17 @@ def documented(p: argparse.ArgumentParser) -> List[argparse.Action]:
 
 
 def from_parser(p: argparse.ArgumentParser) -> Usage:
-    forms = [line.strip() for line in (p.usage or "").splitlines() if line.strip()]
+    # A usage line that doesn't start with "dciab " continues the form before it (a long form
+    # wraps in --help, as in `dciab help`); the page prints each form on one line.
+    forms: List[str] = []
+    for line in (p.usage or "").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if text.startswith("dciab ") or not forms:
+            forms.append(text)
+        else:
+            forms[-1] += " " + text
     used = " ".join(forms)
     actions = documented(p)
     positionals = [a for a in actions if not a.option_strings]
@@ -158,23 +168,23 @@ def from_parser(p: argparse.ArgumentParser) -> Usage:
 
 
 def _help(p: argparse.ArgumentParser, a: argparse.Action) -> str:
+    """An option's help as the page prints it. %(default)s and %(choices)s expand as argparse
+    expands them for --help (the choices joined with ", "), each value as code."""
     text = a.help or ""
+    has_default = a.default not in (None, False, [], argparse.SUPPRESS)
     if "%" in text:
-        text = text % dict(vars(a), prog=p.prog)
+        params = dict(vars(a), prog=p.prog, default=f"`{a.default}`")
+        if a.choices:
+            params["choices"] = ", ".join(f"`{c}`" for c in a.choices)
+        text = text % params
+    if has_default and "default" not in text.lower():
+        text += f" (default: `{a.default}`)"
     text = _sentence(text)
     if a.choices and not all(str(c) in text for c in a.choices):
         text += " One of " + ", ".join(f"`{c}`" for c in a.choices) + "."
     if isinstance(a, argparse._AppendAction) and "repeatable" not in text.lower():
         text += " Repeatable."
-    if a.default not in (None, False, [], argparse.SUPPRESS) and "default" not in text.lower():
-        text += f" Default: `{_value(a.default)}`."
     return text
-
-
-def _value(v) -> str:
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))
-    return str(v)
 
 
 OPTION_LINE = re.compile(r"^#   (-\S+(?: [^\s-]\S*)?(?:, -\S+(?: [^\s-]\S*)?)*)(?:\s{2,}(.*))?$")
@@ -185,7 +195,11 @@ def from_script(path: Path) -> Usage:
     then "# Options:" and one entry per option (its help may wrap onto lines indented further)
     up to the next bare "#". The step's --help prints the same lines."""
     lines = path.read_text(encoding="utf-8").splitlines()
-    start = next(i for i, ln in enumerate(lines) if ln.startswith("#   dciab "))
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("#   dciab ")), None)
+    if start is None:
+        raise ValueError(f"{path}: no usage line ('#   dciab <command> ...') in the header")
+    if "#" not in lines[start:]:
+        raise ValueError(f"{path}: the usage lines must end with a bare '#' line")
     forms: List[str] = []
     i = start
     while lines[i] != "#":
@@ -199,6 +213,8 @@ def from_script(path: Path) -> Usage:
     if lines[i] != "# Options:":
         raise ValueError(f"{path}: the usage lines must be followed by a blank '#' and '# Options:'")
     i += 1
+    if "#" not in lines[i:]:
+        raise ValueError(f"{path}: the Options block must end with a bare '#' line")
     entries: List[Tuple[str, List[str]]] = []
     while lines[i] != "#":
         m = OPTION_LINE.match(lines[i])
@@ -216,11 +232,23 @@ def from_script(path: Path) -> Usage:
         written = [n.strip() for n in names.split(",")]
         if "--help" in [w.split()[0] for w in written]:
             continue
-        text = _sentence(" ".join(help_lines))
+        raw = " ".join(help_lines)
+        text = _sentence(raw)
         if written[0].split()[0] == "--until" and steps:
-            text += " One of " + ", ".join(f"`{s}`" for s in steps.group(1).split()) + "."
+            # Its help names the steps, as STEPS=(...) has them (the tests hold it to that).
+            listed = until_steps(raw)
+            want = steps.group(1).split()
+            if listed != want:
+                raise ValueError(f"{path}: --until's help lists {listed}, but STEPS=({' '.join(want)})")
+            text = text.replace(", ".join(want), ", ".join(f"`{s}`" for s in want), 1)
         out.append(Option(written, text))
     return Usage(forms, out)
+
+
+def until_steps(help_text: str) -> List[str]:
+    """The steps a shell step's --until help names: "stop after this step: a, b, c"."""
+    m = re.search(r"stop after this step: ([\w-]+(?:, [\w-]+)*)", help_text)
+    return m.group(1).split(", ") if m else []
 
 
 def usage_of(cmd: Command) -> Usage:
@@ -238,7 +266,10 @@ CODE_WORD = re.compile(
     r"|\S*/\S*"                             # a path
     r"|[a-z][\w-]*\.[a-z][\w.-]*"           # a config key or a file: spec.bootstrap.recipients, bundle.lock
     r"|[a-z]+[A-Z]\w*"                      # a camelCase config key: templateNode
-    r"|\$?[A-Z][A-Z0-9]*_[A-Z0-9_]+")        # an environment variable
+    r"|[A-Z][A-Z0-9]*_[A-Z0-9_]+"            # an environment variable
+    r"|MANIFEST|PATH"                        # the archive's MANIFEST, the PATH variable
+    r"|import-intermediate|generate-root"    # pki.mode values
+    r"|mgmt|infra")                          # cluster names
 
 
 def _sentence(text: str) -> str:
@@ -249,7 +280,7 @@ def _sentence(text: str) -> str:
         text += "."
     words = []
     for i, word in enumerate(text.split(" ")):
-        m = re.fullmatch(r"(\(?)(.*?)([),;:.]*)", word)
+        m = re.fullmatch(r"(\(?)(.*?)((?:'s)?[),;:.]*)", word)
         lead, core, tail = m.groups()
         if core and CODE_WORD.fullmatch(core):
             words.append(lead + _code(core) + tail)

@@ -17,7 +17,8 @@
 #   --payload DIR   the archive's payload: every chart and manifest comes from it instead of the
 #                   internet, and its bin/ goes first in PATH (clusterctl, kubectl, helm), as dciab
 #                   seed does (default: <archive>/payload when it exists)
-#   --until STEP    stop after this step
+#   --until STEP    stop after this step: preflight, values, cluster, control-plane, cpi, cilium,
+#                   providers, move, adopt, identity, storage, backups
 #   -h, --help      show this help
 #
 # Steps, in order. Each is safe to re-run, and a finished run changes nothing:
@@ -94,7 +95,7 @@ CLASS_NS=dciab-clusterclasses
 die() { echo "dciab mgmt: $*" >&2; exit 1; }
 # The usage lines (header, from "#   dciab mgmt") and, for --help, the Options block after them.
 header() { awk -v blocks="$1" '/^#   dciab /{on=1} on && /^#$/ && ++n > blocks {exit} on {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"; }
-usage() { header 0 >&2; exit 2; }
+usage() { header 0 | sed 's/^ *//' >&2; exit 2; }
 
 config="" bootstrap="" state="" trust="" until="" payload=""
 while (( $# )); do

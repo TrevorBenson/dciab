@@ -1039,8 +1039,9 @@ def parser() -> argparse.ArgumentParser:
     """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
     p = argparse.ArgumentParser(
         prog="dciab media", description="Copy the archive to the work disk and put the heavy state there.",
-        usage="dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] "
-              "[--isos-from DIR] [--until STEP] [--print]")
+        usage="dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] [--isos-from DIR] "
+              "[--until STEP]\n"
+              "                   [--print]")
     p.add_argument("config", help="path to the site config")
     p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     p.add_argument("--source", metavar="DIR", help="the archive to copy (default: the one this dciab runs from)")
@@ -1053,7 +1054,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--isos-from", type=Path, metavar="DIR",
                    help=f"where the pinned installer ISOs are when the archive doesn't carry them "
                         f"(default: the stick's {USB_MOUNT / 'isos'})")
-    p.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step")
+    p.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step: %(choices)s")
     p.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
     return p
 

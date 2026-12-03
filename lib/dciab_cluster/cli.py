@@ -23,10 +23,11 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("cluster", nargs="?", help="the cluster: mgmt, infra, or a workload cluster's name")
     parser.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     parser.add_argument("--trust-bundle", metavar="FILE",
-                        help="the platform CA (PEM). Default: pki.chain when pki.mode is import-intermediate")
+                        help="the platform CA in PEM (default: pki.chain when pki.mode is import-intermediate)")
     parser.add_argument("--list", action="store_true", help="list the config's clusters and exit")
     parser.add_argument("--state", metavar="DIR",
-                        help="the steps' state folder, whose install records validate reads (default: the steps' default)")
+                        help="the state folder, whose install records validate reads (default: .dciab/state next to "
+                             "the config; /var/lib/dciab/work/state on the bootstrap appliance)")
     parser.add_argument("-o", "--output", metavar="FILE", help="write the values here (mode 600) instead of stdout")
     return parser
 
