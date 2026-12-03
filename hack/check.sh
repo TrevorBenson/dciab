@@ -5,17 +5,18 @@
 #   hack/check.sh --allow-skips    a skip (a missing tool, such as helm) is a warning instead
 # DCIAB_ALLOW_SKIPS=1 does the same as --allow-skips (for the pre-push hook).
 #
-# Skips: CI's test job runs every test but two kinds, so any other skip means this run tested
-# less than CI will and fails it. Never counted:
+# Skips: CI's test job runs every test but the pin_lag ones (below), and two kinds of skip are
+# expected there, so any other skip means this run tested less than CI will and fails it. Never
+# counted:
 #   - the Redfish mockup tests: they need DCIAB_REDFISH_MOCKUPS, and CI runs them in their own
 #     job (redfish-mockups), not in the test job;
 #   - tests that can't run as root (cloud sessions often are): CI runs them as a normal user.
 # The usual cause of the others is a missing tool (helm, openssl, age): checked first, so the
 # run fails in seconds rather than after the test suite.
 #
-# Cheap checks run first and the first failure stops the run. The pin_lag tests run too: after a
-# recipe change they fail until main publishes the image and a follow-up PR pins it, as CI's
-# pins job does (which isn't a required check).
+# Cheap checks run first and the first failure stops the run. The pin_lag tests run last and
+# only warn, as CI's pins job isn't a required check: after a recipe change they fail until main
+# publishes the image and a follow-up PR pins it. Never hand-edit a pin to make them pass.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -66,11 +67,9 @@ step "docs/CLI.md matches the commands (hack/gen_cli_docs.py --check)"
 python3 hack/gen_cli_docs.py --check || fail "run python3 hack/gen_cli_docs.py and commit docs/CLI.md"
 
 step "released ClusterClasses are unchanged (hack/check_frozen_classes.sh)"
-# It reads the release tags and needs the full history, as CI's checkout (fetch-depth: 0) has.
-if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
-  echo "shallow clone: fetching the full history and tags"
-  git fetch --quiet --unshallow --tags || fail "git fetch --unshallow --tags failed; the check needs the full history"
-fi
+# It reads the release tags and needs the full history, as CI's checkout (fetch-depth: 0) has:
+# fetched in any clone, with a warning when no v* tag is there to compare against.
+hack/fetch_release_tags.sh || fail "the frozen-classes check needs the full history and the release tags"
 hack/check_frozen_classes.sh || fail "a released ClusterClass changed: put the change in the next revision (docs/VERSIONING.md)"
 
 step "test suite (python3 -m pytest -n auto), without pin_lag tests, like CI's test job"
@@ -81,13 +80,6 @@ python3 -m pytest -n auto -q -rs -m "not pin_lag" 2>&1 | tee "$log"
 status="${PIPESTATUS[0]}"
 set -e
 ((status == 0)) || fail "the test suite failed (exit $status)"
-
-# Like CI's pins job, which ci-ok doesn't wait for: after a recipe change these fail until main
-# publishes the image and a follow-up PR pins it. Warn, don't fail, and never hand-edit a pin.
-step "bundle.lock pins this recipe's images (warning only)"
-if ! python3 -m pytest -q -m pin_lag; then
-  echo "check.sh: warning: a pin_lag test failed. Expected after a recipe change: pin the image CI publishes on main in a follow-up PR; don't edit bundle.lock by hand to make it pass." >&2
-fi
 
 # -rs lists each skip as: SKIPPED [count] file:line: reason
 allowed='needs DCIAB_REDFISH_MOCKUPS'
@@ -101,6 +93,18 @@ if [[ -n "$counted" ]]; then
   printf '%s\n' "$counted"
   ((allow_skips)) || fail "tests were skipped (above). Install what they need, or pass --allow-skips"
   echo "warning: tests were skipped (--allow-skips)"
+fi
+
+# Last, like CI's pins job, which ci-ok doesn't wait for: after a recipe change these fail until
+# main publishes the image and a follow-up PR pins it. Warn, don't fail, and never hand-edit a pin.
+# pytest exits 5 when it collects no test: no pin_lag test exists, nothing to warn about.
+step "bundle.lock pins this recipe's images (warning only)"
+set +e
+python3 -m pytest -q -m pin_lag
+pin_status=$?
+set -e
+if ((pin_status != 0 && pin_status != 5)); then
+  echo "check.sh: warning: a pin_lag test failed (exit $pin_status). Expected after a recipe change: pin the image CI publishes on main in a follow-up PR; don't edit bundle.lock by hand to make it pass." >&2
 fi
 
 printf '\ncheck.sh: every check passed\n'

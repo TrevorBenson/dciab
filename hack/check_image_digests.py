@@ -18,15 +18,23 @@ drifted and what couldn't be checked. DCiaB's own images (OWN)
 are left out: their tags don't move upstream, and the pins job tracks them. --report writes
 the report as Markdown, only when something drifted or couldn't be checked.
 
-Both need skopeo and registry access, so they run in CI.
+Both need skopeo and registry access, so they run in CI. Every lookup goes through
+registry_digest(), which retries a rate limit (429, toomanyrequests), a 5xx or a stalled lookup
+with backoff, within one time budget for the whole run (#264): hosted runners share addresses,
+and Docker Hub limits anonymous pulls per address. Tag lookups stay on Docker Hub, never a
+mirror, whose cached tag can be stale. When REGISTRY_AUTH_FILE names an auth file (CI writes
+one when the repository has a read-only Docker Hub token), skopeo reads it; otherwise it pulls
+anonymously.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -65,12 +73,46 @@ def split(ref: str) -> Tuple[str, str, str]:
     return repo, tag, digest
 
 
+# A lookup that may succeed if tried again: a rate limit or a server error. "manifest unknown"
+# or "unauthorized" fails at once.
+TRANSIENT = re.compile(rb"toomanyrequests|too many requests|\b429\b|unexpected HTTP status: 5\d\d"
+                       rb"|\b50[0234] (?:Internal|Bad Gateway|Service Unavailable|Gateway Time)", re.I)
+LOOKUP_TIMEOUT = 60      # seconds for one skopeo inspect; a stalled lookup counts as transient
+BACKOFF = (5, 15, 30)    # seconds before each retry of one lookup
+RETRY_BUDGET = 180       # seconds of backoff and stalls for the whole run's retries, so the job's timeout holds
+
+_budget = {"left": RETRY_BUDGET}
+
+
+def skopeo_raw(ref: str, run=None, sleep=None) -> bytes:
+    """skopeo inspect --raw docker://ref, retried with backoff while the error is transient and
+    the run's retry budget lasts. Raises CalledProcessError (a timeout becomes one) when it gives up."""
+    run, sleep = run or subprocess.run, sleep or time.sleep
+    cmd = ["skopeo", "inspect", "--raw", f"docker://{ref}"]
+    for attempt in range(len(BACKOFF) + 1):
+        try:
+            return run(cmd, check=True, capture_output=True, timeout=LOOKUP_TIMEOUT).stdout
+        except subprocess.TimeoutExpired:
+            err = subprocess.CalledProcessError(124, cmd, stderr=f"timed out after {LOOKUP_TIMEOUT}s".encode())
+            _budget["left"] -= LOOKUP_TIMEOUT   # a stall spends the retry budget too
+        except subprocess.CalledProcessError as exc:
+            err = exc
+            if not TRANSIENT.search(exc.stderr or b""):
+                raise
+        if attempt == len(BACKOFF) or _budget["left"] < BACKOFF[attempt]:
+            raise err
+        wait = BACKOFF[attempt]
+        _budget["left"] -= wait
+        last = ((err.stderr or b"").decode(errors="replace").strip().splitlines() or ["error"])[-1]
+        print(f"{ref}: {last}; retrying in {wait}s", file=sys.stderr)
+        sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def registry_digest(ref: str) -> str:
     """The digest the registry serves for ref (repo:tag or repo@digest): the sha256 of the raw
     manifest, an index for a multi-arch tag."""
-    raw = subprocess.run(["skopeo", "inspect", "--raw", f"docker://{ref}"],
-                         check=True, capture_output=True).stdout
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
+    return "sha256:" + hashlib.sha256(skopeo_raw(ref)).hexdigest()
 
 
 def entries(lock: dict) -> List[Tuple[str, str]]:

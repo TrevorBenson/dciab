@@ -1,0 +1,37 @@
+name: Docker Hub read-only login for skopeo (optional)
+description: >-
+  When the repository has a read-only Docker Hub token (secrets DOCKERHUB_USERNAME and
+  DOCKERHUB_TOKEN), writes a skopeo auth file under $RUNNER_TEMP from stdin and points
+  REGISTRY_AUTH_FILE at it, so hack/check_image_digests.py's Docker Hub lookups are
+  authenticated and get a higher pull limit than anonymous ones from shared hosted-runner
+  addresses (#264). Without the secrets (none set, or a fork's pull request) it does nothing
+  and lookups stay anonymous, exactly as before. A failed login is a warning, not a failure:
+  the lookups go on anonymously. The token is never put on a command line or printed.
+inputs:
+  username:
+    description: Docker Hub user name (secrets.DOCKERHUB_USERNAME); empty means anonymous
+    default: ""
+  token:
+    description: read-only Docker Hub access token (secrets.DOCKERHUB_TOKEN); empty means anonymous
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DOCKERHUB_USERNAME: ${{ inputs.username }}
+        DOCKERHUB_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+          echo "no Docker Hub token: lookups are anonymous"
+          exit 0
+        fi
+        auth="$RUNNER_TEMP/dciab-dockerhub-auth.json"
+        if printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --authfile "$auth" --username "$DOCKERHUB_USERNAME" --password-stdin docker.io >/dev/null; then
+          echo "REGISTRY_AUTH_FILE=$auth" >> "$GITHUB_ENV"
+          echo "Docker Hub lookups use the read-only token"
+        else
+          rm -f "$auth"
+          echo "::warning::Docker Hub login failed; lookups stay anonymous"
+        fi

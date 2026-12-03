@@ -48,6 +48,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -68,6 +69,22 @@ class ArchiveError(Exception):
 
 def run(cmd: Sequence[str]) -> subprocess.CompletedProcess:
     return subprocess.run(list(cmd), check=True, capture_output=True, text=True)
+
+
+# One oras cp attempt may take this long (seconds; DCIAB_ORAS_CP_TIMEOUT overrides it): a mirror
+# that accepts the request and stalls must give way to the next source (#264).
+ORAS_CP_TIMEOUT = 300
+COPY_ROUNDS = 3
+COPY_BACKOFF = (10, 30)   # seconds between rounds: a rate limit needs a pause, not a hammering
+
+
+def oras_cp_timeout() -> int:
+    return int(os.environ.get("DCIAB_ORAS_CP_TIMEOUT") or ORAS_CP_TIMEOUT)
+
+
+def run_timed(cmd: Sequence[str]) -> subprocess.CompletedProcess:
+    """Like run, bounded by oras_cp_timeout(): subprocess kills the command when it expires."""
+    return subprocess.run(list(cmd), check=True, capture_output=True, text=True, timeout=oras_cp_timeout())
 
 
 def run_bytes(cmd: Sequence[str]) -> subprocess.CompletedProcess:
@@ -197,7 +214,8 @@ def resolve_digests(entries: List[dict], runner: Runner = run_bytes) -> List[str
 
 
 def copy_images(entries: List[dict], out: Path, only: Optional[List[str]] = None,
-                runner: Runner = run, oras: str = "oras") -> List[dict]:
+                runner: Runner = run_timed, oras: str = "oras",
+                sleep: Callable[[float], None] = time.sleep) -> List[dict]:
     unpinned = [e["image"] for e in entries if e.get("digest") != "pinned"]
     if unpinned:
         raise ArchiveError("not pinned by digest (pin them in bundle.lock imageDigests; "
@@ -223,17 +241,24 @@ def copy_images(entries: List[dict], out: Path, only: Optional[List[str]] = None
             # into an OCI layout without converting it, which changes the digest.
             # A Docker Hub mirror, when set, is tried first on each attempt (CI's shared
             # addresses hit Docker Hub's anonymous pull limit); Docker Hub is the fallback.
-            # The digest check below holds either way.
+            # The digest check below holds either way. Each attempt is bounded (a stalled
+            # source falls through to the next), and the rounds back off between them.
             sources = [s for s in (mirror_ref(repo), repo) if s]
             copied = False
-            for attempt in range(3):
+            for attempt in range(COPY_ROUNDS):
+                if attempt:
+                    wait = COPY_BACKOFF[min(attempt, len(COPY_BACKOFF)) - 1]
+                    print(f"retry {ref} in {wait}s (round {attempt + 1} of {COPY_ROUNDS})")
+                    sleep(wait)
                 for source in sources:
                     try:
                         runner([oras, "cp", "--to-oci-layout", f"{source}@{digest}", f"{layout}:{name}"])
                         copied = True
                         break
-                    except subprocess.CalledProcessError:
-                        if attempt == 2 and source == sources[-1]:
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                        if isinstance(exc, subprocess.TimeoutExpired):
+                            print(f"oras cp {source}@{digest} stalled: gave up after {exc.timeout}s")
+                        if attempt == COPY_ROUNDS - 1 and source == sources[-1]:
                             raise
                 if copied:
                     break
@@ -577,8 +602,10 @@ def main(argv=None) -> int:
             pull_nodes(load_lock(), args.out, oras=args.oras, require_built=args.require_built)
         elif args.cmd == "sums":
             write_sums(args.out)
-    except (ArchiveError, subprocess.CalledProcessError) as exc:
+    except (ArchiveError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         detail = getattr(exc, "stderr", "") or ""
+        if isinstance(detail, bytes):   # a TimeoutExpired keeps bytes even in text mode
+            detail = detail.decode(errors="replace")
         print(f"archive: {exc}{(': ' + detail.strip()) if detail else ''}", file=sys.stderr)
         return 1
     return 0

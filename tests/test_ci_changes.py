@@ -83,6 +83,19 @@ def test_a_file_renamed_out_of_docs_is_heavy(tmp_path):
     assert r.stdout == "heavy=true\n"
 
 
+def test_the_first_non_docs_file_is_printed_quoted(tmp_path):
+    """#342: printf %q, so a name with a space or a newline reads as one word."""
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    (tmp_path / "a b\nc.txt").write_text("x")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "change"], check=True)
+    r = subprocess.run([str(SCRIPT), "pull_request"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.stdout == "heavy=true\n"
+    assert r.stderr == "heavy: $'a b\\nc.txt' isn't docs\n"
+
+
 def test_changes_job_runs_the_script_without_credentials():
     job = JOBS["changes"]
     checkout = job["steps"][0]

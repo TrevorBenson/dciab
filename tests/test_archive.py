@@ -23,6 +23,12 @@ D1 = "sha256:" + "a" * 64
 D2 = "sha256:" + "b" * 64
 
 
+@pytest.fixture(autouse=True)
+def no_backoff(monkeypatch):
+    """copy_images backs off between rounds: not in the tests that don't count the waits."""
+    monkeypatch.setattr(archive, "COPY_BACKOFF", (0, 0))
+
+
 def done(stdout=""):
     return subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
 
@@ -443,3 +449,132 @@ def test_mirror_ref_knows_docker_hub_aliases(monkeypatch):
     for hub in ("docker.io", "index.docker.io", "registry-1.docker.io"):
         assert archive.mirror_ref(f"{hub}/library/debian") == "mirror.gcr.io/library/debian"
     assert archive.mirror_ref("ghcr.io/x/y") is None
+
+
+# --- #264: backoff between the rounds, and a bound on each oras cp attempt
+
+def test_copy_backs_off_between_rounds_not_after_the_last(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "COPY_BACKOFF", (10, 30))
+    slept, calls = [], []
+
+    def down(cmd):
+        calls.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd)
+    with pytest.raises(subprocess.CalledProcessError):
+        archive.copy_images([{"image": f"registry.k8s.io/pause:3.10.2@{D1}", "digest": "pinned"}], tmp_path,
+                            runner=down, sleep=slept.append)
+    assert slept == [10, 30] and len(calls) == 3
+
+
+def test_copy_that_succeeds_first_time_never_waits(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "COPY_BACKOFF", (10, 30))
+    runner, _ = fake_oras()
+    slept = []
+    archive.copy_images([{"image": f"registry.k8s.io/pause:3.10.2@{D1}", "digest": "pinned"}], tmp_path,
+                        runner=runner, sleep=slept.append)
+    assert slept == []
+
+
+def test_a_stalled_mirror_falls_back_to_docker_hub(tmp_path, monkeypatch):
+    """A mirror that accepts the request and stalls times out; Docker Hub is tried next."""
+    monkeypatch.setenv("DCIAB_MIRROR_DOCKER_IO", "mirror.gcr.io")
+    ok, _ = fake_oras()
+    tried = []
+
+    def mirror_stalls(cmd):
+        tried.append(cmd[3])
+        if cmd[3].startswith("mirror.gcr.io/"):
+            raise subprocess.TimeoutExpired(cmd, 300)
+        return ok(cmd)
+    archive.copy_images([{"image": f"docker.io/coredns/coredns:1.14.6@{D1}", "digest": "pinned"}], tmp_path,
+                        runner=mirror_stalls)
+    assert tried == [f"mirror.gcr.io/coredns/coredns@{D1}", f"docker.io/coredns/coredns@{D1}"]
+
+
+def test_each_oras_cp_attempt_is_bounded(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        return done()
+    monkeypatch.setattr(archive.subprocess, "run", fake_run)
+    archive.run_timed(["oras", "cp"])
+    assert seen["timeout"] == archive.ORAS_CP_TIMEOUT and seen["check"] is True
+    monkeypatch.setenv("DCIAB_ORAS_CP_TIMEOUT", "42")
+    archive.run_timed(["oras", "cp"])
+    assert seen["timeout"] == 42
+    assert archive.copy_images.__defaults__[1] is archive.run_timed   # the default runner
+
+
+def test_a_copy_that_stalls_every_time_fails_cleanly(tmp_path, monkeypatch, capsys):
+    """The last timeout reaches main as an error message, not a traceback."""
+    def stalls(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 300, stderr=b"partial")
+    monkeypatch.setattr(archive.subprocess, "run", stalls)
+    inv = tmp_path / "images.yaml"
+    inv.write_text(yaml.safe_dump({"images": [{"image": f"registry.k8s.io/pause:3.10.2@{D1}", "digest": "pinned"}]}))
+    assert archive.main(["images", "--inventory", str(inv), "--out", str(tmp_path / "out")]) == 1
+    captured = capsys.readouterr()
+    assert "timed out after 300 seconds" in captured.err and "partial" in captured.err
+    assert "stalled: gave up after 300" in captured.out
+
+
+# --- #264: Docker's daemon through the mirror (kind's docker.io/kindest/node)
+
+spec_mirror = __import__("importlib.util").util.spec_from_file_location(
+    "docker_registry_mirror", ROOT / "hack" / "ci" / "docker_registry_mirror.py")
+drm = __import__("importlib.util").util.module_from_spec(spec_mirror)
+spec_mirror.loader.exec_module(drm)
+
+
+def test_docker_mirror_is_added_once_keeping_other_settings(tmp_path, capsys):
+    daemon = tmp_path / "daemon.json"
+    daemon.write_text(json.dumps({"exec-opts": ["native.cgroupdriver=cgroupfs"], "registry-mirrors": ["https://x"]}))
+    assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 0
+    assert json.loads(daemon.read_text()) == {"exec-opts": ["native.cgroupdriver=cgroupfs"],
+                                              "registry-mirrors": ["https://mirror.gcr.io", "https://x"]}
+    assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 0
+    assert capsys.readouterr().out == "changed\nunchanged\n"
+    missing = tmp_path / "new" / "daemon.json"
+    assert drm.main([str(missing), "https://mirror.gcr.io"]) == 0
+    assert json.loads(missing.read_text()) == {"registry-mirrors": ["https://mirror.gcr.io"]}
+
+
+def test_docker_mirror_refuses_a_broken_file_and_a_bare_host(tmp_path):
+    daemon = tmp_path / "daemon.json"
+    daemon.write_text("[1]")
+    assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 1
+    daemon.write_text("{not json")
+    assert drm.main([str(daemon), "https://mirror.gcr.io"]) == 1
+    assert daemon.read_text() == "{not json"
+    assert drm.main([str(daemon), "mirror.gcr.io"]) == 2
+
+
+def test_kind_on_docker_goes_through_the_mirror():
+    """helm/kind-action pulls kindest/node with Docker: the daemon's mirror is set before it."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    for name, job in jobs.items():
+        steps = job.get("steps", [])
+        uses = [s.get("uses", "") for s in steps]
+        kind = [i for i, u in enumerate(uses) if u.startswith("helm/kind-action@")]
+        if not kind:
+            continue
+        mirror = [i for i, s in enumerate(steps) if s.get("uses") == "./.github/actions/dockerhub-mirror"
+                  and (s.get("with") or {}).get("docker-daemon") == "true"]
+        assert mirror and mirror[0] < kind[0], name
+        assert "container" not in job, name
+
+
+def test_dockerhub_mirror_docker_step_only_on_request():
+    action = yaml.safe_load((ROOT / ".github/actions/dockerhub-mirror/action.yml").read_text())
+    assert action["inputs"]["docker-daemon"]["default"] == "false"
+    step = action["runs"]["steps"][1]
+    assert step["if"] == "inputs.docker-daemon == 'true'"
+    assert 'hack/ci/docker_registry_mirror.py" /etc/docker/daemon.json "https://$MIRROR"' in step["run"]
+    assert "systemctl restart docker" in step["run"] and ".RegistryConfig.Mirrors" in step["run"]
+    # No job container asks for it: there's no Docker daemon to restart in one.
+    for wf in (ROOT / ".github/workflows").glob("*.yml"):
+        for name, job in (yaml.safe_load(wf.read_text())["jobs"] or {}).items():
+            for s in job.get("steps", []):
+                if s.get("uses") == "./.github/actions/dockerhub-mirror" and (s.get("with") or {}).get("docker-daemon"):
+                    assert "container" not in job, f"{wf.name}: {name}"
