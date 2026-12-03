@@ -87,7 +87,7 @@ images:
   # Built from images/pve-assistant and published by CI on main as <version> and the release
   # tag <version>-N; pin the release tag with its digest, <version>-N@sha256:... (dciab
   # hypervisors refuses an unpinned one). docs/VERSIONING.md, image release tags.
-  pveAssistant: ghcr.io/trevorbenson/dciab-pve-assistant:9.2.9@sha256:e133e61033fedd95f187d9e4393470b2e225c9d03a53e1c22ac6af335d8a5509
+  pveAssistant: ghcr.io/trevorbenson/dciab-pve-assistant:9.2.9-2@sha256:8ab817310a8650c65b93dc98c20f553c8f149b730c0c111460ea5ea85c4720dd
   # DCiaB's backup image (images/backup: age, rclone, kubectl, clusterctl and the backup
   # runner), for the etcd snapshot and CAPI export CronJobs (docs/BACKUP.md). Built and
   # published by CI on main; pinned by digest once published. dciab mgmt's backups step
@@ -148,7 +148,7 @@ pveAssistant:
   # from CI's publish message (build.sh --print-inputs computes it from the pins above). A
   # pin_lag test fails while it differs from these pins' inputs. Empty: the pinned build
   # predates the label.
-  inputs: ""
+  inputs: "sha256:6b57dde07a09b0259bf9cc8f60b71e3da6f6344f560858f9cd54ec935e12fe6d"
 hypervisors:
   proxmox:
     version: "9.2-1"
