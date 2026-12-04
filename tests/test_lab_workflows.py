@@ -994,6 +994,50 @@ def test_node_image_publish_rechecks_with_the_same_rules(tmp_path, skopeo, oras,
     assert ("sudo podman push --authfile" in calls) is pushed, calls
 
 
+def test_node_image_boots_before_it_is_published():
+    # #404: the disk this job built is boot-tested before the publish pushes it; a separate
+    # workflow would boot another (non-reproducible) build of the same recipe.
+    job = load("lab-node-image.yml")["jobs"]["image"]
+    names = [s.get("name") for s in job["steps"]]
+    boot_i = names.index("Boot it and check (before anything is published)")
+    boot = job["steps"][boot_i]
+    # The "already published" skip is decided first, so a run that finds its tag published (a
+    # merge that changes no tag input) skips the build and the boot test: no hour on the runner.
+    assert names.index("Already published?") < names.index("Node image and qcow2 disk") \
+        < names.index("What was built") < boot_i < names.index("Publish (main only; each tag once)")
+    assert boot["if"] == "steps.published.outputs.skip != 'true'"
+    assert "hack/e2e/boot-node-image.sh images/node-bootc/output/qcow2/disk.qcow2 25" in boot["run"]
+    assert "sudo" not in boot["run"]                      # QEMU as the runner user, as node-image-boot.yml
+    # The publish has no status function in its if, so GitHub adds success(): a failed boot skips it.
+    publish = job["steps"][names.index("Publish (main only; each tag once)")]
+    assert not re.search(r"always\(\)|failure\(\)|cancelled\(\)", publish["if"]), publish["if"]
+    # The boot test's own limit fits in the job's, next to the build's 75 minutes.
+    assert boot["timeout-minutes"] <= 20 and job["timeout-minutes"] >= 75 + boot["timeout-minutes"]
+    # The VM it starts is the one node-image-boot.yml already runs on this runner (#404: RAM).
+    script = (ROOT / "hack/e2e/boot-node-image.sh").read_text()
+    assert "-smp 2 -m 4096" in script and 'qemu-img convert -O qcow2 "$disk_in" "$work/disk.qcow2"' in script
+
+
+def test_node_image_boot_test_runs_on_the_built_disk_and_fails_the_step(tmp_path):
+    run = _step("lab-node-image.yml", "image", "Boot it and check (before anything is published)")["run"]
+    if not os.access("/dev/kvm", os.W_OK):
+        run = run.replace("[ -w /dev/kvm ]", "true")       # hosted test runners have no KVM
+    work = tmp_path / "work"
+    (work / "hack/e2e").mkdir(parents=True)
+    disk = work / "images/node-bootc/output/qcow2/disk.qcow2"
+    disk.parent.mkdir(parents=True)
+    disk.write_bytes(b"built")
+    fake = work / "hack/e2e/boot-node-image.sh"
+    fake.write_text('#!/bin/sh\necho "booted $*" >> "$CALLS"; exit "${BOOT_RC:-0}"\n')
+    fake.chmod(0o755)
+    calls = tmp_path / "calls"
+    for rc in (0, 1):
+        env = {**os.environ, "CALLS": str(calls), "BOOT_RC": str(rc)}
+        r = subprocess.run(["bash", "-e", "-c", run], capture_output=True, text=True, cwd=work, env=env)
+        assert r.returncode == rc, r.stderr
+    assert calls.read_text() == "booted images/node-bootc/output/qcow2/disk.qcow2 25\n" * 2
+
+
 def _built_disk(tmp_path, sums=None):
     """A checkout with a built disk (images/node-bootc/output/qcow2) and the repository's hack/."""
     work = tmp_path / "work"
@@ -1625,6 +1669,47 @@ def test_token_exact_cli_reads_the_tree_and_the_site_config(tmp_path):
     perms.write_text("")
     r = subprocess.run(script, capture_output=True, text=True)
     assert r.returncode == 1 and "can't read" in r.stderr and "Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("path,priv,flag", [
+    ("/sdn/zones/localnetwork/vmbr0", "SDN.Use", 1),     # #408's example: SDN.Use on every VLAN
+    ("/storage/pool0", "Datastore.Audit", 1),
+    ("/vms", "VM.Clone", 0),                              # a propagating grant set without it
+])
+def test_token_exact_compares_each_grants_propagate_flag_at_its_own_path(path, priv, flag):
+    te = _token_exact()
+    assert te.propagate_findings(te.grants(PX), _exact_tree()) == []
+    tree = _exact_tree()
+    assert tree[path][priv] != flag                       # the fixture holds the documented flag
+    tree[path][priv] = flag
+    found = te.propagate_findings(te.grants(PX), tree)
+    assert len(found) == 1 and found[0].startswith(f"propagate on {path}: {priv} held with propagate {flag}"), found
+    assert te.findings(te.grants(PX), tree) == []         # the privileges themselves are exact
+    # Only a grant's own path: a path below a propagating grant inherits its flag, unchecked.
+    tree = _exact_tree()
+    tree["/vms/9101"]["VM.Clone"] = 0
+    assert te.propagate_findings(te.grants(PX), tree) == []
+
+
+def test_token_exact_cli_warns_on_a_propagate_mismatch_until_strict(tmp_path, monkeypatch):
+    import json
+    perms, cfg = tmp_path / "perms.json", tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump({"spec": {"platform": {"proxmox": PX}}}))
+    tree = _exact_tree()
+    tree["/sdn/zones/localnetwork/vmbr0"]["SDN.Use"] = 1
+    perms.write_text(json.dumps(tree))
+    script = [sys.executable, str(ROOT / "hack/lab/token_exact.py"), str(perms), str(cfg), "capmox@pve!dciab"]
+    r = subprocess.run(script, capture_output=True, text=True)
+    # A warning for now (#408): the lab's tokens may predate the check; the next lab run shows them.
+    assert r.returncode == 0, r.stderr
+    assert "::warning::lab: token capmox@pve!dciab: propagate on /sdn/zones/localnetwork/vmbr0: SDN.Use" in r.stdout
+    te = _token_exact()
+    assert te.STRICT_PROPAGATE is False
+    monkeypatch.setattr(te, "STRICT_PROPAGATE", True)
+    assert te.main(["token_exact.py", str(perms), str(cfg), "capmox@pve!dciab"]) == 1
+    perms.write_text(json.dumps(_exact_tree()))
+    r = subprocess.run(script, capture_output=True, text=True)
+    assert r.returncode == 0 and "::warning::" not in r.stdout and "propagate flags" in r.stdout, r.stdout
 
 
 def _token_permissions() -> str:

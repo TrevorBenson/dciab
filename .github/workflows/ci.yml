@@ -81,7 +81,10 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - name: Read the Helm version from bundle.lock
         id: lock
-        run: echo "helm=$(python -c "import yaml; print(yaml.safe_load(open('bundle.lock'))['tools']['helm'])")" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          helm="$(python -c "import yaml; print(yaml.safe_load(open('bundle.lock'))['tools']['helm'])")"
+          echo "helm=$helm" >> "$GITHUB_OUTPUT"
       - uses: azure/setup-helm@v4
         with:
           version: ${{ steps.lock.outputs.helm }}
@@ -90,7 +93,10 @@ jobs:
           path: .cache/crds
           key: crds-${{ hashFiles('bundle.lock') }}
       - name: Fetch the CRDs pinned in bundle.lock
-        run: echo "CRDS=$(python hack/fetch_crds.py)" >> "$GITHUB_ENV"
+        run: |
+          set -euo pipefail
+          crds="$(python hack/fetch_crds.py)"
+          echo "CRDS=$crds" >> "$GITHUB_ENV"
       - name: Lint
         run: |
           set -euo pipefail
@@ -619,7 +625,12 @@ jobs:
       - run: pip install pyyaml jsonschema
       - name: Build the assistant image (prints the pins it used)
         id: build
-        run: echo "tag=$(images/pve-assistant/build.sh --print-pins)" >> "$GITHUB_OUTPUT"
+        # The tag in a variable first: a failure inside $(...) as echo's argument is lost (#409).
+        run: |
+          set -euo pipefail
+          tag="$(images/pve-assistant/build.sh --print-pins)"
+          [[ -n "$tag" ]] || { echo "::error::images/pve-assistant/build.sh printed no tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Installer ISO (pinned in bundle.lock)
         run: |
           set -euo pipefail
@@ -753,7 +764,11 @@ jobs:
       - run: pip install pyyaml
       - name: Build
         id: build
-        run: echo "tag=$(images/day0-chrony/build.sh)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          tag="$(images/day0-chrony/build.sh)"
+          [[ -n "$tag" ]] || { echo "::error::images/day0-chrony/build.sh printed no tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: chrony runs and the pin matches this recipe
         env:
           TAG: ${{ steps.build.outputs.tag }}
@@ -1149,7 +1164,8 @@ jobs:
           set -euo pipefail
           pip install -r requirements-dev.txt
           pip install --require-hashes -r "$(python3 -c 'import yaml; print(yaml.safe_load(open("bundle.lock"))["redfishTesting"]["mockupServer"]["requirements"])')"
-          echo "DCIAB_REDFISH_MOCKUPS=$(python3 hack/redfish/fetch.py "$RUNNER_TEMP/redfish")" >> "$GITHUB_ENV"
+          mockups="$(python3 hack/redfish/fetch.py "$RUNNER_TEMP/redfish")"
+          echo "DCIAB_REDFISH_MOCKUPS=$mockups" >> "$GITHUB_ENV"
       - name: Tests (none may be skipped)
         run: |
           set -euo pipefail

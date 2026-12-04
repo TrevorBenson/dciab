@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           read -r url sha < <(python3 -c 'import yaml; p = yaml.safe_load(open("bundle.lock"))["hypervisors"]["proxmox"]; print(p["isoURL"], p["isoSHA256"])')
-          echo "name=$(basename "$url")" >> "$GITHUB_OUTPUT"
+          echo "name=${url##*/}" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "url=$url" >> "$GITHUB_OUTPUT"
       # The ISO (about 1.7 GB) is cached from main only: PRs restore it, never save a copy of their own.
@@ -120,8 +120,12 @@ jobs:
       - name: This branch's chrony and proxmox-auto-install-assistant images (root's podman)
         run: |
           set -euo pipefail
-          echo "DCIAB_CHRONY_IMAGE=$(sudo images/day0-chrony/build.sh)" >> "$GITHUB_ENV"
-          echo "DCIAB_PVE_ASSISTANT_IMAGE=$(sudo images/pve-assistant/build.sh)" >> "$GITHUB_ENV"
+          # Each tag in a variable first: a failure inside $(...) as echo's argument is lost (#409).
+          chrony="$(sudo images/day0-chrony/build.sh)"
+          assistant="$(sudo images/pve-assistant/build.sh)"
+          [[ -n "$chrony" && -n "$assistant" ]] || { echo "::error::a build printed no tag (chrony '$chrony', assistant '$assistant')"; exit 1; }
+          echo "DCIAB_CHRONY_IMAGE=$chrony" >> "$GITHUB_ENV"
+          echo "DCIAB_PVE_ASSISTANT_IMAGE=$assistant" >> "$GITHUB_ENV"
       - name: Emulated server, switch and BMC
         run: sudo hack/e2e/hypervisors/setup.sh "${{ matrix.mode }}" "$WORK"
       - name: Scenarios

@@ -9,6 +9,12 @@ name: lab node image
 # or a dispatch of main. A change to the recipe is checked before merging by building it
 # locally (images/node-bootc/build.sh) and by node-image-boot.yml / lab-template.yml.
 #
+# The disk is published only after it boots (#404): hack/e2e/boot-node-image.sh boots a copy of
+# the disk this job built under QEMU/KVM on the runner itself (as node-image-boot.yml does) and
+# checks what a Proxmox clone depends on. Builds aren't reproducible, so the boot test runs here,
+# on the very disk the publish pushes (its sha256 is checked against the build's before the push),
+# not on another build of the same recipe.
+#
 # Every GHCR read and push uses a fresh login of this job's own (hack/lab/ghcr.sh), never a
 # saved one: a login an earlier job left behind holds an expired token, and GHCR refuses it
 # even for a public package (#299). A read that fails for any reason but "no such tag" fails
@@ -44,7 +50,8 @@ jobs:
   image:
     name: node image and Proxmox VE disk
     runs-on: [self-hosted, dciab-lab]
-    timeout-minutes: 75
+    # The build and publish had 75 minutes; the boot test adds up to 20 (its own limit).
+    timeout-minutes: 95
     permissions:
       contents: read
       packages: write
@@ -54,8 +61,12 @@ jobs:
         id: tag
         run: |
           set -euo pipefail
-          echo "tag=$(hack/lab/node-image-id.sh)" >> "$GITHUB_OUTPUT"
-          echo "k8s=$(python3 -c 'import yaml;print(yaml.safe_load(open("bundle.lock"))["kubernetes"]["version"])')" >> "$GITHUB_OUTPUT"
+          # Each value in a variable first: a failure inside $(...) as echo's argument is lost (#409).
+          tag="$(hack/lab/node-image-id.sh)"
+          k8s="$(python3 -c 'import yaml;print(yaml.safe_load(open("bundle.lock"))["kubernetes"]["version"])')"
+          [[ -n "$tag" && -n "$k8s" ]] || { echo "::error::no node image tag or Kubernetes version (tag '$tag', k8s '$k8s')"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "k8s=$k8s" >> "$GITHUB_OUTPUT"
           df -h /
       - name: Forget root's saved GHCR login
         # Before anything pulls as root (the build's base image): a login left by an earlier job
@@ -101,6 +112,18 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" images/node-bootc/output
           qemu-img info "$out/disk.qcow2" | sed -n '1,6p'
           cat "$out/disk.qcow2.sha256sum"
+      - name: Boot it and check (before anything is published)
+        # A copy of the disk (boot-node-image.sh converts it into its own work directory), so the
+        # disk the publish pushes stays byte for byte the one the build wrote and this step booted.
+        # The VM is node-image-boot.yml's: 2 vCPU, 4 GiB, a 25G disk, user networking on the runner.
+        if: steps.published.outputs.skip != 'true'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          [ -w /dev/kvm ] \
+            || { echo "::error::no usable /dev/kvm on the runner VM: set its CPU type to host (nested virtualization is on for pve1)"; exit 1; }
+          df -h /var /tmp
+          hack/e2e/boot-node-image.sh images/node-bootc/output/qcow2/disk.qcow2 25
       - name: Publish (main only; each tag once)
         if: steps.published.outputs.skip != 'true' && github.ref == 'refs/heads/main'
         env:
