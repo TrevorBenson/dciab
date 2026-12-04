@@ -319,8 +319,9 @@ def capi_export(kubeconfig: Path, workdir: Path, quiet_minutes: int = 30, sleep=
     try:
         for ns in namespaces:
             (export / ns).mkdir(parents=True)
+            # No release check on the internet (proxy.golang.org, then GitHub): the site may have none.
             run(["clusterctl", "move", "--kubeconfig", str(kubeconfig), "--namespace", ns,
-                 "--to-directory", str(export / ns)])
+                 "--to-directory", str(export / ns)], env=dict(os.environ, CLUSTERCTL_DISABLE_VERSIONCHECK="true"))
             log(f"exported namespace {ns}")
     finally:
         left_classes = paused_classes(kubeconfig) - classes_before

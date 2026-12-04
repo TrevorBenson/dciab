@@ -86,6 +86,9 @@
 # minor release). <state> defaults to .dciab/state next to the config
 # (/var/lib/dciab/work/state on the bootstrap appliance; lib/dciab_state).
 set -euo pipefail
+# clusterctl looks for a newer release on the internet every time it runs (proxy.golang.org,
+# then GitHub): offline, those are connections that can only fail (or hang until they time out).
+export CLUSTERCTL_DISABLE_VERSIONCHECK=true
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STEPS=(preflight values cluster control-plane cpi cilium providers move adopt identity storage backups)
