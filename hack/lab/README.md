@@ -83,6 +83,26 @@ Anything else, to anything outside the allowlist, is logged (prefix `dciab-offli
 
 **A leftover cut.** The runner's own loop runs as root and registers each runner with `api.github.com`, so a table left behind stops the runner from taking any job. Clean up can't be the only guard (a killed runner skips it), so `offline.sh cut` also arms a transient systemd timer, `dciab-offline-expire`, that deletes the table 190 minutes later (after the job's 180-minute timeout). The timer is armed before the table is loaded; `restore` deletes the table, checks that it's gone, and only then stops the timer. The loop's cleanup doesn't flush nftables and firewalld's reload leaves other tables alone, so until then the runner is idle: on the VM, `nft delete table inet dciab_offline` (or a reboot) frees it at once.
 
+### On hosted runners: `services` and `hypervisors-emulated.yml`
+
+`dciab services` and `dciab hypervisors` don't run in `lab-mgmt.yml`, so the hosted jobs that run them for real use the same cut: the `services` job in `ci.yml`, and each leg of `hypervisors-emulated.yml`. Both run on every pull request that touches them.
+
+`offline.sh cut --local` loads the same table, with the same canary, check and restore. It has no `LAB_NETWORK`: the hosted runner has no lab, and the job's own networks (the bridges, veths and network namespaces it makes, and the emulated BMC's network) are local interfaces, so their traffic never leaves by the uplink. The allowlist is only link-local, multicast and broadcast, plus any `--allow` address, range or CIDR (the jobs pass none). There is no DNS entry: root's lookups go to `systemd-resolved` on loopback, which runs as its own user and isn't cut.
+
+Two things differ from the lab, both about the hosted runner's own agents, which run as root:
+
+- **The runner isn't root.** Before it loads anything, `--local` checks that the Actions runner's processes (`Runner.Listener`, `Runner.Worker`) don't run as root, since the cut would cut the job off from GitHub. On GitHub's hosted runners they run as `runner`, and `sudo` steps are root.
+- **The platform's agents are exempt by cgroup, not by address.** GitHub's `provjobd` runs as root in `system.slice/hosted-compute-agent.service` and talks to `github.com` and Azure storage; the job's steps run in that same cgroup. The Azure VM agent (`waagent`) runs as root in `azure.slice` and talks to the platform's wireserver, `168.63.129.16`. Allowing those addresses would also allow `ghcr.io` and much of Azure, which is exactly what the proof must catch. So `--local` moves the job (`Runner.Worker`, and with it every later step) to a cgroup of its own, `dciab-offline-job`, and exempts root's sockets in the cgroup it left (`socket cgroupv2`); the jobs also pass `--exempt-cgroup azure.slice`, which is skipped on runners that have no such cgroup (some hosted runners run no Azure VM agent). Everything DCiaB starts is in `dciab-offline-job` or in a cgroup of its own (the services pod's unit, podman's containers, libvirt's VM), so it stays cut.
+
+| Job | Before the cut (the payload's part) | Under the cut |
+| --- | --- | --- |
+| `services` | packages, this branch's chrony image, the pod's pinned images (`hack/ci/day0-images.sh coredns caddy kea`, what the payload loads at a site) | every `dciab services` run: install, reruns, a simulated reboot, a changed config, `--down`, a tagged management VLAN |
+| `hypervisors-emulated.yml` | packages, the Proxmox VE ISO, this branch's chrony and assistant images, the emulator (`setup.sh`: sushy-tools from PyPI, age), the pod's pinned images (`coredns caddy`) | `run.py`: `dciab services`, `dciab hypervisors` (installs, post, reinstall, reboot), `dciab templates`, and the emulated server itself, whose traffic the runner routes |
+
+The check runs after the last step that uses DCiaB, also after a failed one; the restore comes straight after it, before the report, the diagnostics and the artifact upload. The services job's forwarding check gives CoreDNS an upstream on the node network (`10.30.110.1`, where nothing answers), not a public resolver: it checks who may forward, not the answer.
+
+A hosted runner is throwaway, so the expiry timer only matters while the job runs, and the job's timeout ends it first.
+
 ## Environments, secrets and variables
 
 | Where | Reviewers | Used by | Secrets | Variables |

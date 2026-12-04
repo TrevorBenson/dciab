@@ -4,7 +4,8 @@ name: dciab hypervisors on emulated bare servers
 # in front of libvirt), on a GitHub-hosted runner with KVM: real Proxmox VE installs from the
 # per-host ISO, the reinstall guard, Redfish preparation, post-install through the real Proxmox
 # VE API, then dciab templates publishing a node template through that API, in both node
-# network modes (an access port, and the node VLAN tagged only).
+# network modes (an access port, and the node VLAN tagged only). From the scenarios on, root,
+# the containers and the emulated server have no internet (#418, hack/lab/README.md).
 # hack/e2e/hypervisors/README.md says what each scenario proves and what an emulator can't.
 on:
   pull_request:
@@ -17,6 +18,8 @@ on:
       - build/archive.py
       - lib/steps/services.sh
       - hack/e2e/hypervisors/**
+      - hack/lab/offline.*
+      - hack/ci/day0-images.sh
       - images/pve-assistant/**
       - images/day0-chrony/**
       - examples/proxmox-bare.yaml
@@ -36,6 +39,8 @@ on:
       - build/archive.py
       - lib/steps/services.sh
       - hack/e2e/hypervisors/**
+      - hack/lab/offline.*
+      - hack/ci/day0-images.sh
       - images/pve-assistant/**
       - images/day0-chrony/**
       - examples/proxmox-bare.yaml
@@ -83,7 +88,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system \
-            libvirt-clients ovmf python3-libvirt python3-yaml python3-jsonschema python3-pip python3-venv dnsutils
+            libvirt-clients ovmf python3-libvirt python3-yaml python3-jsonschema python3-pip python3-venv dnsutils nftables
           ls -l /dev/kvm
           free -g
           df -h "$GITHUB_WORKSPACE"
@@ -128,10 +133,30 @@ jobs:
           echo "DCIAB_PVE_ASSISTANT_IMAGE=$assistant" >> "$GITHUB_ENV"
       - name: Emulated server, switch and BMC
         run: sudo hack/e2e/hypervisors/setup.sh "${{ matrix.mode }}" "$WORK"
+      # What the archive's payload holds at a site: the services pod's pinned images (no Kea: the
+      # emulator's site has no spec.dhcp).
+      - name: The services pod's images (bundle.lock day0.images), as the payload would load them
+        run: hack/ci/day0-images.sh coredns caddy
+      # #418: from here on (the ISO, images, sushy-tools and age are in place), root's processes,
+      # the containers and the emulated server reach nothing off this runner; the runner user
+      # (GitHub) is untouched. hack/lab/README.md, "The offline proof".
+      - name: "Offline: cut egress to everything but the job's own networks"
+        # azure.slice: the Azure VM agent (waagent), which talks to the platform as root.
+        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice
       - name: Scenarios
         run: |
           sudo env "DCIAB_CHRONY_IMAGE=$DCIAB_CHRONY_IMAGE" "DCIAB_PVE_ASSISTANT_IMAGE=$DCIAB_PVE_ASSISTANT_IMAGE" \
             "DCIAB_LEG=$DCIAB_LEG" python3 hack/e2e/hypervisors/run.py "$WORK"
+      # Also after a failed scenario: a hidden internet dependency usually fails one first, and
+      # this names it.
+      - name: "Offline: services, hypervisors and templates reached nothing off this runner"
+        if: ${{ !cancelled() }}
+        env:
+          EARLIER_FAILED: ${{ job.status == 'failure' && '1' || '' }}
+        run: hack/lab/offline.sh check
+      - name: "Offline: restore egress"
+        if: always()
+        run: hack/lab/offline.sh restore
       - name: Report
         if: always()
         run: |

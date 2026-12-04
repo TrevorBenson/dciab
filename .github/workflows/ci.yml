@@ -948,7 +948,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y -q python3-yaml python3-jsonschema dnsutils firewalld busybox-static
+          sudo apt-get install -y -q python3-yaml python3-jsonschema dnsutils firewalld busybox-static nftables
           sudo systemctl disable --now firewalld
       - name: This branch's chrony image (job day0-chrony publishes it on main)
         run: |
@@ -960,6 +960,14 @@ jobs:
           echo "DCIAB_CHRONY_IMAGE=$img" >> "$GITHUB_ENV"
       - name: firewalld runs, as on the bootstrap host
         run: sudo systemctl enable --now firewalld && sudo firewall-cmd --state
+      # What the archive's payload holds at a site: the pod's pinned images, in root's storage.
+      - name: The pod's images (bundle.lock day0.images), as the payload would load them
+        run: hack/ci/day0-images.sh coredns caddy kea
+      # #418: from here on, root's processes and the containers reach nothing off this runner;
+      # the runner user (GitHub) is untouched. hack/lab/README.md, "The offline proof".
+      - name: "Offline: cut egress to everything but the job's own networks"
+        # azure.slice: the Azure VM agent (waagent), which talks to the platform as root.
+        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice
       - name: Site, and the node network as a bridge with a client namespace on it
         run: |
           set -euo pipefail
@@ -1163,7 +1171,9 @@ jobs:
           import yaml
           d = yaml.safe_load(open("/tmp/site/dciab.yaml"))
           d["spec"]["network"]["dnsServiceIPs"][1] = "10.30.110.55"
-          d["spec"]["network"]["upstreamResolvers"] = ["8.8.8.8"]
+          # The site's resolver, on the node network (nothing answers there, and the runner is
+          # offline): this checks who may forward, not the answer.
+          d["spec"]["network"]["upstreamResolvers"] = ["10.30.110.1"]
           d["spec"]["network"]["isolated"] = False
           yaml.safe_dump(d, open("/tmp/site/dciab.yaml", "w"), sort_keys=False)
           PY
@@ -1299,6 +1309,16 @@ jobs:
               fi
             done
           done
+      # Also after a failed step: a hidden internet dependency usually fails a step first, and
+      # this names it.
+      - name: "Offline: dciab services and its pod reached nothing off this runner"
+        if: ${{ !cancelled() }}
+        env:
+          EARLIER_FAILED: ${{ job.status == 'failure' && '1' || '' }}
+        run: hack/lab/offline.sh check
+      - name: "Offline: restore egress"
+        if: always()
+        run: hack/lab/offline.sh restore
       - name: Pod logs
         if: failure()
         run: |

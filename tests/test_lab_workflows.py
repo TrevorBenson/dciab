@@ -2167,18 +2167,30 @@ echo "curl: (7) Failed to connect to 1.1.1.1 port 443" >&2; exit 7
 fi
 ''',
     "getent": "exit 2\n",
+    # ps -eo user=,comm=: the Actions runner's processes (cut --local checks they aren't root).
+    # ps -eo pid=,comm=: Runner.Worker's PID (cut --local moves it to a cgroup of its own).
+    "ps": r'''case "$*" in
+  *pid=*) printf "%s" "${FAKE_PS_PIDS-$'1 systemd\n1902 provjobd\n1967 Runner.Worker\n'}";;
+  *) printf "%s" "${FAKE_PS-$'root systemd\nrunner Runner.Listener\nrunner Runner.Worker\n'}";;
+esac
+''',
 }
 
 
-def _offline_sh(tmp_path, cmd, **env):
+def _offline_sh(tmp_path, cmd, *args, **env):
     bin_dir = tmp_path / "bin"
     if not bin_dir.exists():
         bin_dir.mkdir()
         for name, body in FAKE_OFFLINE_BIN.items():
             (bin_dir / name).write_text("#!/usr/bin/env bash\n" + body)
             (bin_dir / name).chmod(0o755)
-    return subprocess.run([str(ROOT / "hack/lab/offline.sh"), cmd], capture_output=True, text=True, cwd=ROOT,
+    proc = tmp_path / "proc" / "1967"
+    if not proc.exists():
+        proc.mkdir(parents=True)
+        (proc / "cgroup").write_text("0::/system.slice/hosted-compute-agent.service\n")
+    return subprocess.run([str(ROOT / "hack/lab/offline.sh"), cmd, *args], capture_output=True, text=True, cwd=ROOT,
                           env={"PATH": f"{bin_dir}:/usr/bin:/bin", "LAB_NETWORK": LAB_NETWORK, "RUNNER_TEMP": str(tmp_path),
+                               "OFFLINE_PROC": str(tmp_path / "proc"), "OFFLINE_CGROUP_ROOT": str(tmp_path / "cg"),
                                "FAKE_LOG": str(tmp_path / "log"), "FAKE_DIR": str(tmp_path),
                                "PVE_URL": "https://198.51.100.11:8006", "FAKE_COUNTER": COUNTER % 0, "FAKE_KLOG": "",
                                "FAKE_COUNTER_TPL": COUNTER.replace("%d", "%s"),
@@ -2274,3 +2286,168 @@ def test_dciab_mgmt_never_asks_github_for_a_clusterctl_release():
     text = (ROOT / "lib/steps/mgmt.sh").read_text()
     assert "\nexport CLUSTERCTL_DISABLE_VERSIONCHECK=true\n" in text
     assert text.index("export CLUSTERCTL_DISABLE_VERSIONCHECK") < text.index("clusterctl version")
+
+
+# --- #418 on hosted runners: offline.sh cut --local in the services and hypervisors jobs ----------
+
+def test_offline_lab_invocation_is_unchanged():
+    # The lab passes no flags: its allowlist is LAB_NETWORK, never --local or --allow.
+    runs = [s.get("run", "") for s in load("lab-mgmt.yml")["jobs"]["mgmt"]["steps"]]
+    assert [r for r in runs if "offline.sh cut" in r] == ["hack/lab/offline.sh cut"]
+
+
+def test_offline_local_allowlist_is_only_what_is_allowed():
+    off = _offline()
+    rules = off.ruleset(off.local_allowlist(["168.63.129.16", "10.30.0.0/16", "fd00::/64"]), ["eth0"])
+    lab4 = rules[rules.index("set lab4"):rules.index("set lab6")]
+    assert "elements = { 168.63.129.16, 10.30.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 }" in lab4
+    assert "fd00::/64" in rules[rules.index("set lab6"):rules.index("set dns4")]
+    # No resolvers: DNS has no way out either.
+    for name in ("dns4", "dns6"):
+        block = rules[rules.index(f"set {name}"):]
+        assert block.split("}", 1)[0].count("elements") == 0
+    assert 'oifname { "eth0" } meta skuid 0 jump egress' in rules
+    # Nothing allowed is fine: the job's own networks never leave by the uplink.
+    assert off.local_allowlist([]) == {"lab4": [], "lab6": [], "dns4": [], "dns6": []}
+    for bad, why in [("0.0.0.0/0", "holds 0.0.0.0"), ("10.0.0.0/7", "wider than /8"), ("::/0", "holds ::"),
+                     ("github.com", "not an address")]:
+        with pytest.raises(SystemExit, match=why):
+            off.local_allowlist([bad])
+
+
+def test_offline_py_modes_dont_mix(tmp_path, capsys):
+    off = _offline()
+    assert off.main(["rules", "--local", "--allow", "192.0.2.7", "--uplink", "eth0"]) == 0
+    assert "192.0.2.7" in capsys.readouterr().out
+    for argv in (["rules", "--local", "--network", LAB_NETWORK, "--uplink", "eth0"],
+                 ["rules", "--uplink", "eth0"],
+                 ["rules", "--network", LAB_NETWORK, "--allow", "192.0.2.7", "--uplink", "eth0"],
+                 ["rules", "--network", LAB_NETWORK, "--exempt-cgroup", "azure.slice", "--uplink", "eth0"],
+                 ["rules", "--local", "--resolver", "192.0.2.53", "--uplink", "eth0"],
+                 ["rules", "--local", "--pve-url", "https://192.0.2.9:8006", "--uplink", "eth0"]):
+        with pytest.raises(SystemExit) as e:
+            off.main(argv)
+        assert e.value.code == 2, argv
+
+
+def test_offline_sh_cut_local_needs_no_lab_and_checks_the_runner_isnt_root(tmp_path):
+    (tmp_path / "cg" / "azure.slice").mkdir(parents=True)
+    r = _offline_sh(tmp_path, "cut", "--local", "--allow", "192.0.2.7", "--exempt-cgroup", "azure.slice",
+                    "--exempt-cgroup", "nosuch.slice", LAB_NETWORK="", PVE_URL="")
+    assert r.returncode == 0, r.stderr
+    assert "the Actions runner runs as runner, not root" in r.stdout
+    assert "except to the job's own networks (uplink: ens18)" in r.stdout
+    # The job (Runner.Worker, and the script itself for its canary) moves to a cgroup of its own;
+    # the one it leaves (the platform's agent, provjobd) and --exempt-cgroup aren't cut.
+    procs = (tmp_path / "cg" / "dciab-offline-job" / "cgroup.procs").read_text().split()
+    assert procs[0] == "1967" and len(procs) == 2
+    assert (tmp_path / "dciab-offline.cgroup").read_text().strip() == "system.slice/hosted-compute-agent.service"
+    assert "root's sockets in system.slice/hosted-compute-agent.service (the platform's) aren't cut" in r.stdout
+    # A runner without that agent: nothing to exempt (nft can't name a cgroup that isn't there).
+    assert "no cgroup nosuch.slice on this host: nothing to exempt" in r.stdout
+    loaded = (tmp_path / "loaded.nft").read_text()
+    assert "192.0.2.7" in loaded and "198.51.100.0/24" not in loaded
+    out = loaded[loaded.index("chain output"):loaded.index("chain forward")].splitlines()
+    assert out[2:5] == ['\t\tsocket cgroupv2 level 1 "azure.slice" return',
+                        '\t\tsocket cgroupv2 level 2 "system.slice/hosted-compute-agent.service" return',
+                        '\t\toifname { "ens18" } meta skuid 0 jump egress']
+    log = (tmp_path / "log").read_text()
+    assert log.index("systemd-run") < log.index("nft -f -") < log.index("curl ") < log.index("nft reset counter")
+    r = _offline_sh(tmp_path, "check")
+    assert r.returncode == 0 and "0 packets refused" in r.stdout, r.stderr
+    # Again, with the job moved already: the cgroup it came from is still the one exempted.
+    (tmp_path / "proc" / "1967" / "cgroup").write_text("0::/dciab-offline-job\n")
+    r = _offline_sh(tmp_path, "cut", "--local")
+    assert r.returncode == 0, r.stderr
+    assert 'level 2 "system.slice/hosted-compute-agent.service" return' in (tmp_path / "loaded.nft").read_text()
+
+
+@pytest.mark.parametrize("args, env, why", [
+    (["--local"], {"FAKE_PS": "root Runner.Listener\nroot Runner.Worker\n"}, "the Actions runner runs as root"),
+    (["--local"], {"FAKE_PS": "root systemd\n"}, "can't find the Actions runner's processes"),
+    (["--local"], {"FAKE_PS_PIDS": "1 systemd\n"}, "want one Runner.Worker process, found: none"),
+    (["--local", "--exempt-cgroup", "../x"], {}, "isn't a plain cgroup path"),
+    (["--exempt-cgroup", "azure.slice"], {}, "go with --local"),
+    (["--allow", "192.0.2.7"], {}, "go with --local"),
+    (["--local", "--allow"], {}, "--allow takes an address"),
+    (["--remote"], {}, "unknown argument --remote"),
+    (["--local", "--allow", "0.0.0.0/0"], {}, "holds 0.0.0.0"),
+])
+def test_offline_sh_cut_local_refuses(tmp_path, args, env, why):
+    r = _offline_sh(tmp_path, "cut", *args, **env)
+    assert r.returncode != 0 and why in r.stderr, r.stderr
+    assert not (tmp_path / "loaded.nft").exists() and not (tmp_path / "dciab-offline.since").exists()
+
+
+def _hosted_offline_steps(steps):
+    runs = [s.get("run", "") for s in steps]
+    cut = runs.index("hack/lab/offline.sh cut --local --exempt-cgroup azure.slice")
+    check = runs.index("hack/lab/offline.sh check")
+    restore = len(runs) - 1 - runs[::-1].index("hack/lab/offline.sh restore")
+    assert cut < check < restore
+    assert steps[check]["if"] == "${{ !cancelled() }}"
+    assert steps[check]["env"]["EARLIER_FAILED"] == "${{ job.status == 'failure' && '1' || '' }}"
+    assert steps[restore]["if"] == "always()" and restore == check + 1
+    assert all(steps[i]["name"].startswith("Offline: ") for i in (cut, check, restore))
+    # While the cut is on, nothing fetches: no action (it may download) and no download command.
+    fetch = re.compile(r"apt-get|pip |curl -fsSL|podman pull|build\.sh|day0-images|setup\.sh|oras ")
+    for s in steps[cut + 1:restore]:
+        assert "uses" not in s, s
+        assert not fetch.search(s.get("run", "")), s["name"]
+    return runs, cut, restore
+
+
+def test_hosted_services_job_runs_offline_after_its_payload():
+    steps = load("ci.yml")["jobs"]["services"]["steps"]
+    runs, cut, restore = _hosted_offline_steps(steps)
+    # The payload's equivalent comes first: the chrony build and the pod's pinned images.
+    assert runs.index("hack/ci/day0-images.sh coredns caddy kea") == cut - 1
+    assert any("images/day0-chrony/build.sh" in r for r in runs[:cut])
+    assert any("nftables" in r for r in runs[:cut])
+    # Every dciab services run is under the cut, and nothing after the restore needs the internet.
+    for i, r in enumerate(runs):
+        if "./dciab services" in r:
+            assert cut < i < restore, steps[i]["name"]
+    assert all(s.get("if") == "failure()" for s in steps[restore + 1:])
+    # The forwarding check's upstream is on the node network, not the internet.
+    text = (WF / "ci.yml").read_text()
+    assert '"upstreamResolvers"] = ["10.30.110.1"]' in text and "8.8.8.8" not in text
+
+
+def test_hosted_hypervisors_job_runs_offline_after_the_iso_and_emulator():
+    wf = load("hypervisors-emulated.yml")
+    steps = wf["jobs"]["emulated"]["steps"]
+    runs, cut, restore = _hosted_offline_steps(steps)
+    names = [s.get("name", "") for s in steps]
+    before = [names.index("Download and check the ISO"), names.index("Emulated server, switch and BMC"),
+              next(i for i, r in enumerate(runs) if "images/pve-assistant/build.sh" in r),
+              runs.index("hack/ci/day0-images.sh coredns caddy")]
+    assert max(before) == cut - 1
+    assert cut < names.index("Scenarios") < restore
+    # Report, diagnostics and the artifact upload come after the restore.
+    assert restore < names.index("Report") and restore < names.index("Diagnostics")
+    assert restore < next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    t = wf.get(True, wf.get("on"))
+    for event in ("pull_request", "push"):
+        assert {"hack/lab/offline.*", "hack/ci/day0-images.sh"} <= set(t[event]["paths"])
+
+
+def test_day0_images_pulls_only_pinned_images(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text('#!/usr/bin/env bash\nexec "$@"\n')
+    (bin_dir / "podman").write_text('#!/usr/bin/env bash\necho "podman $*" >> "$FAKE_LOG"\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_LOG": str(tmp_path / "log")}
+    script = str(ROOT / "hack/ci/day0-images.sh")
+    r = subprocess.run([script, "coredns", "kea"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    images = yaml.safe_load((ROOT / "bundle.lock").read_text())["day0"]["images"]
+    log = (tmp_path / "log").read_text().splitlines()
+    assert log == [f"podman pull -q {images['coredns']}", f"podman image exists {images['coredns']}",
+                   f"podman pull -q {images['kea']}", f"podman image exists {images['kea']}"]
+    r = subprocess.run([script, "nosuch"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0 and "day0.images.nosuch isn't pinned by digest" in r.stderr
+    assert subprocess.run([script], capture_output=True, text=True, env=env).returncode == 2
+    assert "hack/ci/day0-images.sh" in shellchecked()
