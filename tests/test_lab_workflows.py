@@ -1,5 +1,6 @@
 """The lab CI workflows (.github/workflows/lab*.yml) and their scripts (hack/lab/)."""
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -1018,6 +1019,16 @@ def test_node_image_publish_hashes_the_disk_itself_before_pushing(tmp_path):
     assert "podman push" not in (tmp_path / "calls").read_text()
 
 
+def test_node_image_publish_names_a_missing_checksum_file(tmp_path):
+    run = _step("lab-node-image.yml", "image", "Publish (main only; each tag once)")["run"]
+    env = _ghcr_env(tmp_path, TAG="T", K8S="v1", SKOPEO="absent", ORAS="absent")
+    work = _built_disk(tmp_path)
+    (work / "images/node-bootc/output/qcow2/disk.qcow2.sha256sum").unlink()
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=work, env=env)
+    assert r.returncode == 1 and "the build left no images/node-bootc/output/qcow2/disk.qcow2.sha256sum" in r.stdout + r.stderr
+    assert "podman push" not in (tmp_path / "calls").read_text()
+
+
 def test_node_image_cleanup_removes_the_built_image(tmp_path):
     # #249: clean-up left localhost/dciab-node:<k8s> in root's storage on the lab VM.
     step = _step("lab-node-image.yml", "image", "Clean up")
@@ -1416,6 +1427,9 @@ def test_mgmt_denials_scans_every_saved_log_before_a_failed_lookup_fails_it(tmp_
     assert r.returncode == 1 and "can't read CAPMOX's controller or logs on mgmt (the saved logs had no permission failure)" in r.stderr
     r = _denials(tmp_path / "c", LOGFAIL_bootstrap="1")
     assert r.returncode == 1 and "on bootstrap" in r.stderr
+    # Nothing saved to scan: the message says so rather than vouch for logs that don't exist.
+    r = _denials(tmp_path / "d", CAPMOX_mgmt="fail", CAPMOX_bootstrap="absent")
+    assert r.returncode == 1 and "can't read CAPMOX's controller or logs on mgmt (no saved logs)" in r.stderr, r.stderr
 
 
 def test_mgmt_denials_passes_a_clean_run_and_fails_on_a_refusal(tmp_path):
@@ -1631,25 +1645,28 @@ def test_mgmt_token_step_runs_both_checks_with_the_capmox_token():
 
 # --- #252: cluster.sh scale and denials -----------------------------------------------------
 
-# lab01 on a fake management cluster: helm upgrade sets the general pool's count (from the values
-# file it is given), and each read of the Machines moves the pool one Machine toward it, unless
+# lab01 on a fake management cluster: kubectl patch sets the general pool's count (from the JSON
+# patch it is given), and each read of the Machines moves the pool one Machine toward it, unless
 # STUCK=1. Nodes follow the Machines.
-SCALE_FAKES = r'''set -euo pipefail
+SCALE_FAKES = r"""set -euo pipefail
 . hack/lab/pve.sh
 NAME=lab01 NS=cluster-lab01 ROOT=.
 T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
 now() { date +%s; }; note() { echo "note: $*"; }
 diagnostics() { echo DIAGNOSED; }
-echo lab01-general-aaaaa-00000 >"$S/workers"; echo 1 >"$S/want"
-helm() { echo "HELM $*" >>"$S/log"; python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["workerPools"][0]["replicas"])' "${@: -3:1}" >"$S/want"; }
+echo lab01-general-aaaaa-00000 >"$S/workers"; echo 1 >"$S/want"; echo 0 >"$S/made"
 step() {
   [[ -z "${STUCK:-}" ]] || return 0
-  local have want; have="$(grep -c . "$S/workers" || true)"; want="$(cat "$S/want")"
-  if (( have < want )); then echo "lab01-general-aaaaa-new$have" >>"$S/workers"
+  local have want made; have="$(grep -c . "$S/workers" || true)"; want="$(cat "$S/want")"
+  if (( have < want )); then made=$(( $(cat "$S/made") + 1 )); echo "$made" >"$S/made"
+    echo "lab01-general-bbbbb-new$made" >>"$S/workers"
   elif (( have > want )); then sed -i 1d "$S/workers"; echo "REMOVED" >>"$S/log"; fi
+  echo "WORKERS $(grep -c . "$S/workers" || true)" >>"$S/log"
 }
 kubectl() {
   case "$*" in
+    *"patch cluster"*) echo "PATCH $*" >>"$S/log"
+      python3 -c 'import json, sys; p = json.loads(sys.argv[-1]); print(p[-1]["value"])' "$@" >"$S/want";;
     *"get machines -o jsonpath"*) step
       printf 'lab01-cp%s Running\n' 1 2 3; sed 's/$/ Running/' "$S/workers";;
     *"get machines -o name"*) printf 'machine.cluster.x-k8s.io/lab01-cp%s\n' 1 2 3; sed 's|^|machine.cluster.x-k8s.io/|' "$S/workers";;
@@ -1662,49 +1679,48 @@ wk() {
     *) echo "WK $*" >>"$S/log";;
   esac
 }
-'''
+"""
 
 
-def _scale(tmp_path, network=LAB_NETWORK, **env):
+def _scale(tmp_path, **env):
     s = tmp_path / "s"
     s.mkdir(parents=True)
     (s / "log").touch()
-    (s / "lab01-values.yaml").write_text(yaml.safe_dump({"name": "lab01", "controlPlane": {"replicas": 3},
-                                                          "workerPools": [{"name": "general", "replicas": 1}]}))
     script = SCALE_FAKES + f'LAB_DIR="{s}"\n' + _functions_in("cluster.sh", "workers_now", "general_machines",
                                                              "scale_workers", "scale") + "scale\n"
-    r = _run_lab(script, S=str(s), **{**env, "LAB_NETWORK": network})
+    r = _run_lab(script, S=str(s), **{**env, "LAB_NETWORK": LAB_NETWORK})
     return r, (s / "log").read_text(), s
 
 
-def test_cluster_scale_goes_1_2_1_with_helm_and_waits_for_each(tmp_path):
+def test_cluster_scale_goes_1_0_1_and_waits_for_each(tmp_path):
+    """Down first, then up: lab01 never has more than its usual four VMs (one worker)."""
     r, log, s = _scale(tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
-    helm = [l for l in log.splitlines() if l.startswith("HELM")]
-    assert helm == [f"HELM upgrade lab01 ./charts/capi-cluster -n cluster-lab01 -f {s}/lab01-values-workers2.yaml --timeout 5m",
-                    f"HELM upgrade lab01 ./charts/capi-cluster -n cluster-lab01 -f {s}/lab01-values-workers1.yaml --timeout 5m"]
-    assert "scaled up: added lab01-general-aaaaa-new1" in r.stdout
+    patches = [l for l in log.splitlines() if l.startswith("PATCH")]
+    assert len(patches) == 2
+    for p, want in zip(patches, (0, 1)):
+        assert "--request-timeout=60s -n cluster-lab01 patch cluster lab01 --type=json -p" in p
+        ops = json.loads(p.split(" -p ", 1)[1])
+        assert ops == [{"op": "test", "path": "/spec/topology/workers/machineDeployments/0/name", "value": "general"},
+                       {"op": "replace", "path": "/spec/topology/workers/machineDeployments/0/replicas", "value": want}]
     assert "scaled down: removed lab01-general-aaaaa-00000" in r.stdout
-    assert r.stdout.index("milestone: 2 worker(s)") < r.stdout.index("milestone: 1 worker(s)")
-    # Only the worker count changed in the values helm got.
-    two = yaml.safe_load((s / "lab01-values-workers2.yaml").read_text())
-    one = yaml.safe_load((s / "lab01-values.yaml").read_text())
-    assert two["workerPools"][0]["replicas"] == 2 and {**two, "workerPools": one["workerPools"]} == one
+    assert "scaled up: added lab01-general-bbbbb-new1" in r.stdout
+    assert r.stdout.index("milestone: 0 worker(s)") < r.stdout.index("milestone: 1 worker(s)")
+    counts = [int(l.split()[1]) for l in log.splitlines() if l.startswith("WORKERS")]
+    assert max(counts) == 1 and 0 in counts           # never a second worker
+    assert "helm" not in _functions_in("cluster.sh", "scale_workers", "scale")
 
 
 def test_cluster_scale_times_out_with_diagnostics(tmp_path):
-    r, _, _ = _scale(tmp_path, STUCK="1", SCALE_UP_LIMIT="120")
+    r, _, _ = _scale(tmp_path, STUCK="1", SCALE_DOWN_LIMIT="120")
     assert r.returncode == 1 and "DIAGNOSED" in r.stdout
-    assert "lab01 didn't get to 2 worker(s) in 120s (pool Machines, Running, Nodes, Ready: 1 1 4 4" in r.stderr
+    assert "lab01 didn't get to 0 worker(s) in 120s (pool Machines, Running, Nodes, Ready: 1 1 4 4" in r.stderr
 
 
-def test_cluster_scale_needs_five_addresses(tmp_path):
-    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
-    n["clusters"]["lab01"] = dict(n["clusters"]["lab01"], nodeIPRange="198.51.100.200-198.51.100.203")
-    f = tmp_path / "n.yaml"
-    f.write_text(yaml.safe_dump(n))
-    r, log, _ = _scale(tmp_path, network=str(f))
-    assert r.returncode == 1 and "has 4 address(es); scaling to 2 workers needs 5" in r.stderr and "HELM" not in log
+def test_cluster_scale_never_needs_a_fifth_address():
+    """#406 review: scaling down first needs no address beyond the four lab01 already has."""
+    body = _functions_in("cluster.sh", "scale")
+    assert "nodeIPRange" not in body and "scale_workers 2" not in body
 
 
 def test_cluster_scale_runs_after_replace_and_before_denials_and_clean_up():

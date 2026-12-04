@@ -2,7 +2,7 @@ name: lab cluster
 
 # Reusable: a real cluster on Proxmox from the dciab-proxmox class (task 0003's steps): kind
 # management cluster, 3 control plane nodes and a worker, Cilium, checks, node replacement,
-# workers scaled 1 -> 2 -> 1 with only the capmox token, and no Proxmox permission failure in
+# workers scaled 1 -> 0 -> 1 with only the capmox token, and no Proxmox permission failure in
 # CAPMOX's logs (task 0008). It always cleans up. The caller sets the concurrency group.
 on:
   workflow_call:
@@ -59,7 +59,7 @@ jobs:
         run: hack/lab/cluster.sh checks
       - name: Replace a worker and a control plane node
         run: hack/lab/cluster.sh replace
-      - name: Scale the workers 1 to 2 to 1
+      - name: Scale the workers 1 to 0 to 1
         run: hack/lab/cluster.sh scale
       # Also after a failed step: a missing privilege usually makes build, replace or scale fail,
       # and Clean up deletes the management cluster whose CAPMOX logs hold the evidence.

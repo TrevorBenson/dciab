@@ -78,14 +78,9 @@ podman build --pull=missing -t "$tag" "${label_args[@]}" \
 if [[ "${print_pins:-false}" == true || -z "$keyring_sha" || -z "$version" || "$base" != *@sha256:* ]]; then
   got_version="$(podman run --rm --entrypoint dpkg-query "$tag" -W -f '${Version}' proxmox-auto-install-assistant)"
   got_sha="$(podman run --rm --entrypoint sha256sum "$tag" /usr/share/keyrings/proxmox-archive-keyring.gpg | cut -d' ' -f1)"
-  # A pinned base is what this build used: print it as it is, not what its tag serves now (#249).
-  # An unpinned one gets the digest hack/check_image_digests.py compares: the sha256 of the raw
-  # manifest (an index for a multi-arch tag), not podman's per-platform digest.
-  if [[ "$base" == *@sha256:* ]]; then
-    got_base="$base"
-  else
-    got_base="$base@sha256:$(skopeo inspect --raw "docker://$base" | sha256sum | cut -d' ' -f1)"
-  fi
-  echo "pins to record in bundle.lock pveAssistant: version: \"$got_version\"  keyringSHA256: \"$got_sha\"  baseImage: \"$got_base\"" >&2
+  # The digest hack/check_image_digests.py compares: the sha256 of the raw manifest (an index for
+  # a multi-arch tag), not podman's per-platform digest.
+  got_base="sha256:$(skopeo inspect --raw "docker://${base%@*}" | sha256sum | cut -d' ' -f1)"
+  echo "pins to record in bundle.lock pveAssistant: version: \"$got_version\"  keyringSHA256: \"$got_sha\"  baseImage: \"${base%@*}@$got_base\"" >&2
 fi
 echo "$tag"

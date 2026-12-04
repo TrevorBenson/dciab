@@ -128,6 +128,7 @@ jobs:
           out=images/node-bootc/output/qcow2
           sha="$(sha256sum "$out/disk.qcow2" | cut -d' ' -f1)"
           [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::can't compute the sha256 of $out/disk.qcow2"; exit 1; }
+          [[ -s "$out/disk.qcow2.sha256sum" ]] || { echo "::error::the build left no $out/disk.qcow2.sha256sum; not publishing"; exit 1; }
           if [[ "$(cut -d' ' -f1 "$out/disk.qcow2.sha256sum")" != "$sha" ]]; then
             echo "::error::$out/disk.qcow2.sha256sum doesn't match the disk (sha256 $sha); not publishing"; exit 1
           fi

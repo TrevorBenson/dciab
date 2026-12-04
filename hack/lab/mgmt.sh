@@ -253,7 +253,12 @@ denials() {
   if (( ${#logs[@]} )) && ! capmox_denials "${logs[@]}"; then
     lab_die "CAPMOX hit Proxmox permission failures (above): a privilege is missing from docs/PROXMOX.md"
   fi
-  (( ${#failed[@]} == 0 )) || lab_die "can't read CAPMOX's controller or logs on ${failed[*]} (the saved logs had no permission failure)"
+  if (( ${#failed[@]} )); then
+    if (( ${#logs[@]} )); then
+      lab_die "can't read CAPMOX's controller or logs on ${failed[*]} (the saved logs had no permission failure)"
+    fi
+    lab_die "can't read CAPMOX's controller or logs on ${failed[*]} (no saved logs)"
+  fi
   if (( ${#logs[@]} == 0 )); then
     [[ "${EARLIER_FAILED:-}" != 1 ]] || { echo "no CAPMOX controller ran (an earlier step failed before one did): nothing to check"; return 0; }
     lab_die "no CAPMOX controller was found to check"

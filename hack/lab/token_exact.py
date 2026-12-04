@@ -24,6 +24,8 @@ from dciab_validate.proxmox_privs import grants  # noqa: E402
 
 def allowed(want, path: str) -> set:
     """What the grants give on path: a grant on path itself, or on a parent when it propagates."""
+    # The union is the safe direction: Proxmox lets a deeper ACL replace inherited roles, so a
+    # path may hold less than this, never more; anything beyond it is reported as extra.
     out = set()
     for g in want:
         if path == g.path or (g.propagate and path.startswith(g.path.rstrip("/") + "/")):
