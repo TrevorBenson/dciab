@@ -564,27 +564,131 @@ def test_kea_scope_overrides_and_a_relayed_scope():
         node["subnet"]: node["id"], remote["subnet"]: remote["id"]}
 
 
-def test_the_bootstrap_interface_mac_is_looked_up_like_services_sh_does(tmp_path):
-    for name, mac in (("eth0", "52:54:00:00:00:01"), ("eth1", "b8:ca:3a:00:00:05"), ("eth1.110", "b8:ca:3a:00:00:05")):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "address").write_text(mac + "\n")
+def _step_funcs(*names):
+    """These functions' text from services.sh (one-liners or blocks ending in a lone "}")."""
+    lines = (ROOT / "lib" / "steps" / "services.sh").read_text().splitlines()
+    out = []
+    for name in names:
+        i = next(n for n, line in enumerate(lines) if line.startswith(f"{name}() "))
+        j = i if lines[i].rstrip().endswith("}") else next(n for n in range(i, len(lines)) if lines[n] == "}")
+        out.append("\n".join(lines[i:j + 1]))
+    return "\n".join(out) + "\n"
+
+
+def _fake(tmp_path, name, body):
+    fake = tmp_path / "bin"
+    fake.mkdir(parents=True, exist_ok=True)
+    (fake / name).write_text("#!/bin/sh\n" + body)
+    (fake / name).chmod(0o755)
+    return fake
+
+
+IP_TAGGED = """1: lo    inet 127.0.0.1/8 scope host lo
+2: eth1    inet 10.30.110.53/24 scope global eth1
+5: vlan110@eth1    inet 10.30.110.5/24 brd 10.30.110.255 scope global noprefixroute vlan110
+6: eth2    inet 10.30.110.50/24 scope global eth2
+"""
+
+
+def _addr_nics(tmp_path, ip_out, address):
+    fake = _fake(tmp_path, "ip", f"cat <<'EOF'\n{ip_out}EOF\n")
+    r = subprocess.run(["bash", "-c", _step_funcs("addr_nics") + f'addr_nics "{address}"'],
+                       capture_output=True, text=True, env={"PATH": f"{fake}:/usr/bin:/bin"})
+    assert r.returncode == 0, r.stderr
+    return r.stdout.split()
+
+
+def test_kea_listens_on_the_interface_that_holds_the_bootstrap_address(tmp_path):
+    """A tagged management VLAN puts spec.bootstrap.address on vlan<id>, not on the NIC that
+    spec.bootstrap.interface names (its parent): Kea must name the VLAN interface, or it refuses
+    the config (the address isn't on the parent) and restarts forever (#410 review M1)."""
+    assert _addr_nics(tmp_path, IP_TAGGED, "10.30.110.5") == ["vlan110"]
+    assert _addr_nics(tmp_path, IP_TAGGED, "10.30.110.5") != ["eth1"]
+    assert _addr_nics(tmp_path, IP_TAGGED, "10.30.110.55") == []       # preflight stops on it
+    assert _addr_nics(tmp_path, IP_TAGGED, "10.30.110.") == []         # whole addresses only
+    two = IP_TAGGED + "7: eth3    inet 10.30.110.5/32 scope global eth3\n"
+    assert _addr_nics(tmp_path, two, "10.30.110.5") == ["eth3", "vlan110"]   # preflight: more than one
+    # What services.sh found is what Kea's file names; nothing looks the NIC up by MAC again.
     doc = with_dhcp()
-    assert render.interface_name(doc, str(tmp_path)) == "eth1"
-    doc["spec"]["bootstrap"]["interface"] = "B8:CA:3A:00:00:99"
-    assert render.interface_name(doc, str(tmp_path)) == "B8:CA:3A:00:00:99"   # preflight stops on it
-    doc["spec"]["bootstrap"]["interface"] = "ens3"
-    assert render.interface_name(doc, str(tmp_path)) == "ens3"
+    assert doc["spec"]["bootstrap"]["interface"] == "b8:ca:3a:00:00:05"
+    files = render.render(doc, IMAGES, "localhost/dciab/day0-chrony:x", "/state/services",
+                          "/state/isos", "/state/host-isos", dhcp_nic="vlan110")
+    assert '"vlan110/10.30.110.5"' in files["kea/kea-dhcp4.conf"]
+    assert not hasattr(render, "interface_name")
+    # --print on a host without the address: the interface as the config writes it.
+    assert '"b8:ca:3a:00:00:05/10.30.110.5"' in files_for(doc)["kea/kea-dhcp4.conf"]
+    step = (ROOT / "lib" / "steps" / "services.sh").read_text()
+    assert 'args+=(--dhcp-nic "$dhcp_nic")' in step
+    assert "no interface on this host holds spec.bootstrap.address" in step
+    assert "Kea needs exactly one" in step
+
+
+def test_kea_does_not_retry_sockets_so_a_conflict_fails():
+    """No service-sockets retries: a socket Kea can't open (another DHCP server on UDP 67) makes
+    it exit 1 (require-all) instead of running with no socket (#410 review M2)."""
+    ic = kea()["interfaces-config"]
+    assert ic["service-sockets-require-all"] is True
+    assert "service-sockets-max-retries" not in ic and "service-sockets-retry-wait-time" not in ic
+
+
+SS_KEA = 'UNCONN 0      0      10.30.110.5:67 0.0.0.0:* users:(("kea-dhcp4",pid=27719,fd=11))\n'
+SS_OTHER = 'UNCONN 0      0      0.0.0.0%dciab0:67 0.0.0.0:* users:(("dnsmasq",pid=812,fd=4))\n'
+
+
+def test_the_ready_check_reads_kea_socket_from_ss():
+    assert probe.kea_bound(SS_KEA, "10.30.110.5")
+    assert not probe.kea_bound(SS_KEA, "10.30.110.50")                 # another address
+    assert not probe.kea_bound(SS_KEA.replace("10.30.110.5:67", "10.30.110.5:6767"), "10.30.110.5")
+    assert not probe.kea_bound(SS_OTHER, "10.30.110.5")                 # not Kea
+    assert not probe.kea_bound("", "10.30.110.5")
+    assert probe.kea_bound(SS_KEA.replace("10.30.110.5:67", "10.30.110.5%vlan110:67"), "10.30.110.5")
+    assert probe.kea_bound(SS_KEA.replace("10.30.110.5:67", "0.0.0.0:67"), "10.30.110.5")
+    assert probe.others_on_dhcp(SS_KEA + SS_OTHER) == ["0.0.0.0 (dnsmasq)"]
+    assert probe.others_on_dhcp("UNCONN 0 0 10.30.110.5:67 0.0.0.0:*\n") == ["10.30.110.5 (unknown process)"]
+    assert probe.udp_holders(SS_KEA + "garbage line\n") == [("10.30.110.5", ["kea-dhcp4"])]
+
+
+def _kea_ready(tmp_path, ss_out, logs="", tries=3):
+    fake = _fake(tmp_path, "ss", f"cat <<'EOF'\n{ss_out}EOF\n")
+    _fake(tmp_path, "podman", f"cat <<'EOF'\n{logs}EOF\n")
+    _fake(tmp_path, "sleep", "exit 0\n")
+    script = ("set -euo pipefail\nBOOTSTRAP_ADDRESS=10.30.110.5 POD=dciab-services\n"
+              + _step_funcs("kea_bound", "kea_ready")
+              + f"KEA_TRIES={tries} KEA_SETTLE=0\nif kea_ready; then echo READY; else echo \"NOT: $kea_why\"; fi\n")
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                       env={"PATH": f"{fake}:/usr/bin:/bin", "PYTHONPATH": str(ROOT / "lib")})
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_the_ready_step_wants_the_socket_not_the_log_line(tmp_path):
+    """DHCP4_STARTED is logged even when Kea opened no socket; the ready step checks ss."""
+    started = "2026-12-04 07:51:08.054 INFO  [kea-dhcp4.dhcp4/1.1] DHCP4_STARTED Kea DHCPv4 server version 3.0.5 started\n"
+    assert _kea_ready(tmp_path / "a", SS_KEA, started) == "READY"
+    out = _kea_ready(tmp_path / "b", "", started)
+    assert out == "NOT: Kea holds no socket on 10.30.110.5:67 after 3s"
+    out = _kea_ready(tmp_path / "c", SS_OTHER, started)
+    assert out.endswith("; UDP 67 is held by 0.0.0.0 (dnsmasq)")
+    nosock = ("2026-12-04 07:51:08.053 WARN  [kea-dhcp4.dhcpsrv/1.1] DHCPSRV_NO_SOCKETS_OPEN no interface "
+              "configured to listen to DHCP traffic\n") + started
+    out = _kea_ready(tmp_path / "d", "", nosock)
+    assert out.startswith("NOT: Kea opened no socket on 10.30.110.5:67: WARN") and "DHCPSRV_NO_SOCKETS_OPEN" in out
+    step = (ROOT / "lib" / "steps" / "services.sh").read_text()
+    assert 'kea_ready || die "not ready: DHCP: $kea_why' in step
+    assert "grep -q DHCP4_STARTED" not in step
 
 
 def test_kea_joins_the_pod_with_net_raw_and_its_leases_dir():
     files = render.render(with_dhcp(), IMAGES, "localhost/dciab/day0-chrony:x", "/state/services",
-                          "/state/isos", "/state/host-isos", nic="dciab0")
+                          "/state/isos", "/state/host-isos", dhcp_nic="dciab0")
     assert '"dciab0/10.30.110.5"' in files["kea/kea-dhcp4.conf"]
     pod = yaml.safe_load(files["pod.yaml"])
     [c] = [c for c in pod["spec"]["containers"] if c["name"] == "kea"]
     assert c["image"] == IMAGES["kea"]
     assert c["securityContext"]["capabilities"] == {"add": ["NET_RAW"]}
-    assert c["command"][-1] == "rm -f /run/kea/*.pid && exec /usr/sbin/kea-dhcp4 -c /etc/kea/kea-dhcp4.conf"
+    # Stale pid files, Kea's own and kea-lfc's (on the persistent leases mount), from a killed run.
+    assert c["command"][-1] == ("rm -f /run/kea/*.pid /var/lib/kea/*.pid && "
+                                "exec /usr/sbin/kea-dhcp4 -c /etc/kea/kea-dhcp4.conf")
     mounts = {m["name"]: m for m in c["volumeMounts"]}
     assert mounts["kea"]["mountPath"] == "/etc/kea" and mounts["kea"]["readOnly"] is True
     assert mounts["kea-leases"]["mountPath"] == "/var/lib/kea" and "readOnly" not in mounts["kea-leases"]
@@ -626,7 +730,8 @@ def test_print_shows_the_dhcp_plan(tmp_path):
     cfg = bare_site(tmp_path)
     r = run(cfg, "--print")
     assert r.returncode == 0, r.stderr
-    assert "DHCP:        Kea on b8:ca:3a:00:00:05 from 10.30.110.5" in r.stdout
+    # This host doesn't have the bootstrap address.
+    assert "DHCP:        Kea from 10.30.110.5 on the interface that holds it (not exactly one here)" in r.stdout
     assert "--- " + str(tmp_path / ".dciab/state/services/kea/kea-dhcp4.conf") in r.stdout
     assert '"pool": "10.30.110.100 - 10.30.110.149"' in r.stdout
     assert "console01 IN A 10.30.110.60" in r.stdout

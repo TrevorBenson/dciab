@@ -924,7 +924,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/dockerhub-mirror
@@ -1001,20 +1001,27 @@ jobs:
             sudo ip -n client link set dhcpc address "$1" up
             sudo ip netns exec client busybox udhcpc -i dhcpc -n -q -f -t 10 -T 2 -s "$RUNNER_TEMP/udhcpc.sh" | grep '^ip='
           }
+          # What the ready step reads: Kea's UDP socket on the bootstrap address (beside its raw one).
+          sudo ss -H -ulnp 'sport = :67' | tee "$RUNNER_TEMP/ss.txt"
+          grep -E '10\.30\.110\.5(%[^ ]+)?:67 .*"kea-dhcp4"' "$RUNNER_TEMP/ss.txt"
           # The example's reservation: its address and name, the Day 0 DNS and the node gateway.
           got="$(lease b8:ca:3a:02:00:01)"
           echo "$got"
           test "$got" = "ip=10.30.110.60 router=10.30.110.1 dns=10.30.110.53 10.30.110.54 domain=dc3.example.com hostname=console01"
           test "$(dig +short @10.30.110.53 console01.dc3.example.com)" = 10.30.110.60
-          # Any other client: an address from the range.
-          got="$(lease 02:00:00:00:00:42)"
-          echo "$got"
-          ip="$(sed -E 's/^ip=([0-9.]+) .*/\1/' <<<"$got")"
-          last="${ip##*.}"
-          [[ "$ip" == 10.30.110.* ]] && (( last >= 100 && last <= 149 )) || { echo "::error::$ip is outside the range"; exit 1; }
-          # Leases persist in the state folder, not in the container.
-          sudo grep -q "^$ip,02:00:00:00:00:42," /tmp/site/.dciab/state/services/kea-leases/kea-leases4.csv
-          echo "$ip" > "$RUNNER_TEMP/range-ip"   # the simulated reboot below expects it again
+          # Any other client: an address from the range. Two of them, so the simulated reboot
+          # below can ask with the second first: without the leases, Kea would hand it the first's.
+          for mac in 02:00:00:00:00:42 02:00:00:00:00:43; do
+            got="$(lease "$mac")"
+            echo "$got"
+            ip="$(sed -E 's/^ip=([0-9.]+) .*/\1/' <<<"$got")"
+            last="${ip##*.}"
+            [[ "$ip" == 10.30.110.* ]] && (( last >= 100 && last <= 149 )) || { echo "::error::$ip is outside the range"; exit 1; }
+            # Leases persist in the state folder, not in the container.
+            sudo grep -q "^$ip,$mac," /tmp/site/.dciab/state/services/kea-leases/kea-leases4.csv
+            echo "$mac $ip" >> "$RUNNER_TEMP/range-leases"   # the simulated reboot below expects them again
+          done
+          test "$(awk '{print $2}' "$RUNNER_TEMP/range-leases" | sort -u | wc -l)" = 2
           if sudo podman volume ls -q | grep .; then echo "::error::the pod made a podman volume"; exit 1; fi
       - name: Units and permanent ports, so a reboot brings everything back
         run: |
@@ -1064,9 +1071,17 @@ jobs:
           sudo systemctl start dciab-services.service
           answers 10.30.110.53 pve01.dc3.example.com 10.30.110.6
           answers 10.30.110.54 registry.dc3.example.com 10.30.110.5
-          # DHCP is back too, with the lease it handed out before (from the state folder).
-          sudo ip netns exec client busybox udhcpc -i dhcpc -n -q -f -t 10 -T 2 -s /bin/true 2>&1 | tee "$RUNNER_TEMP/renew.txt"
-          grep -q "lease of $(cat "$RUNNER_TEMP/range-ip") obtained" "$RUNNER_TEMP/renew.txt"
+          # DHCP is back too, with the leases it handed out before (from the state folder): Kea
+          # loaded them, and the second client, asking first now, still gets its own address.
+          sudo podman logs dciab-services-kea 2>&1 | grep DHCPSRV_MEMFILE_LEASE_FILE_LOAD
+          sudo grep -q "^$(awk 'NR == 2 {print $2 "," $1 ","}' "$RUNNER_TEMP/range-leases")" \
+            /tmp/site/.dciab/state/services/kea-leases/kea-leases4.csv
+          tac "$RUNNER_TEMP/range-leases" | while read -r mac ip; do
+            sudo ip -n client link set dhcpc down
+            sudo ip -n client link set dhcpc address "$mac" up
+            sudo ip netns exec client busybox udhcpc -i dhcpc -n -q -f -t 10 -T 2 -s /bin/true 2>&1 | tee "$RUNNER_TEMP/renew.txt"
+            grep -q "lease of $ip obtained" "$RUNNER_TEMP/renew.txt" || { echo "::error::$mac didn't get $ip back"; exit 1; }
+          done
           zone="$(sudo firewall-cmd --get-default-zone)"
           sudo firewall-cmd --zone="$zone" --query-port=53/udp >/dev/null
           out="$(sudo DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_CHRONY_IMAGE="$DCIAB_CHRONY_IMAGE" ./dciab services /tmp/site/dciab.yaml)"
@@ -1158,6 +1173,22 @@ jobs:
             fi
           done
           sudo ./dciab services /tmp/site/dciab.yaml --down | grep -q "lists nothing"
+      - name: Another process on UDP 67 (a second DHCP server) - the preflight warns, Kea exits, ready fails
+        run: |
+          set -euo pipefail
+          sudo python3 -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("10.30.110.5", 67)); time.sleep(300)' &
+          for _ in $(seq 1 10); do sudo ss -H -ulnp 'sport = :67' | grep -q python3 && break; sleep 1; done
+          sudo ss -H -ulnp 'sport = :67'
+          rc=0
+          out="$(sudo DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_CHRONY_IMAGE="$DCIAB_CHRONY_IMAGE" ./dciab services /tmp/site/dciab.yaml 2>&1)" || rc=$?
+          echo "$out"
+          sudo pkill -f 'time.sleep\(300\)' || true
+          test "$rc" -ne 0 || { echo "::error::dciab services passed while another process held UDP 67"; exit 1; }
+          grep -q "something other than Kea holds UDP 67 (10.30.110.5 (python3))" <<<"$out"
+          grep -q "not ready: DHCP: Kea " <<<"$out" || { echo "::error::the run failed, but not in the ready step's DHCP check"; exit 1; }
+          sudo podman logs dciab-services-kea 2>&1 | grep -E 'DHCPSRV_NO_SOCKETS_OPEN|DHCP4_OPEN_SOCKETS_FAILED'
+          sudo ./dciab services /tmp/site/dciab.yaml --down
+          if sudo podman pod exists dciab-services; then echo "::error::the pod is still there"; exit 1; fi
       - name: Pod logs
         if: failure()
         run: |

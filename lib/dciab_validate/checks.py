@@ -723,8 +723,8 @@ class Checker:
 
     def check_dhcp(self) -> None:
         """spec.dhcp (ADR 0001, amendment 3): Day 0 DHCP from dciab services. Scopes don't
-        overlap each other or other networks; a range holds no address the config uses and no
-        reservation; a reservation sits in a scope's subnet, outside every range, and has its
+        overlap each other or other networks; a range holds no address the config uses, no BMC
+        given by IP, no scope's DNS server and no reservation; a reservation sits in a scope's subnet, outside every range, and has its
         own MAC, name and address."""
         dhcp = self.spec.get("dhcp")
         if dhcp is None:
@@ -788,7 +788,38 @@ class Checker:
                 self.error(sp, f"no router for {sc['subnet']}",
                            "set router: only the node network's gateway (network.nodes.gateway) is the default")
             scopes.append((sp, n, rng, router))
+        self._check_dhcp_ranges(dhcp["scopes"], scopes)
         self._check_dhcp_reservations(base, dhcp.get("reservations", []), scopes)
+
+    def _check_dhcp_ranges(self, raw_scopes: List[dict], scopes: list) -> None:
+        """Addresses no range may hold, whatever its subnet: BMCs given by IP (a relayed BMC
+        network may have a scope) and the DNS servers a scope hands out."""
+        claims = []   # (path, text, span)
+        hosts = [(("spec", "hypervisors", "hosts", i), h)
+                 for i, h in enumerate(self.spec.get("hypervisors", {}).get("hosts", []))]
+        if self.spec["baremetal"]["enabled"]:
+            hosts += [(("spec", "baremetal", "hosts", i), h) for i, h in enumerate(self.spec["baremetal"]["hosts"])]
+        for hp, h in hosts:
+            addr = self._bmc_host(h)
+            if addr.count(":") == 1:
+                addr = addr.split(":", 1)[0]   # host:port
+            try:
+                claims.append((hp + ("bmc", "address"), addr, nu.span_of_ip(addr)))
+            except nu.NetError:
+                continue   # a BMC name, not an address
+        for i, sc in enumerate(raw_scopes):
+            for j, d in enumerate(sc.get("dnsServers") or []):
+                try:
+                    claims.append((("spec", "dhcp", "scopes", i, "dnsServers", j), d, nu.span_of_ip(d)))
+                except nu.NetError:
+                    continue   # the schema reports it
+        for sp, _, rng, _ in scopes:
+            if rng is None:
+                continue
+            for path, text, span in claims:
+                if nu.overlaps(span, rng):
+                    self.error(sp + ("range",), f"{raw_scopes[sp[-1]]['range']}, which holds {format_path(path)} ({text})",
+                               "choose a range that no other field uses: DHCP would hand those addresses out")
 
     def _other_networks(self):
         """The networks no DHCP scope may overlap: pods, services, storage and Metal3's networks

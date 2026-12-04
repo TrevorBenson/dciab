@@ -1,6 +1,10 @@
 """dciab services helper, called by lib/steps/services.sh.
 
-    python3 -m dciab_services --root ROOT CONFIG --state DIR [--isos DIR] [--payload DIR] ACTION
+    python3 -m dciab_services --root ROOT CONFIG --state DIR [--isos DIR] [--payload DIR]
+        [--dhcp-nic NIC] ACTION
+
+--dhcp-nic: the interface that holds spec.bootstrap.address, which Kea's file names (services.sh
+finds it and passes it to every action, so env's FINGERPRINT matches what write and apply write).
 
 Actions:
   env     shell assignments the step reads (eval): interface, addresses, images, paths
@@ -130,9 +134,10 @@ def layout_names(payload: Path, refs: List[str]) -> List[str]:
     return [find_image(found, ref)["name"] for ref in refs]
 
 
-def _files(doc: dict, root: Path, paths: Paths) -> Dict[str, str]:
+def _files(doc: dict, root: Path, paths: Paths, dhcp_nic: Optional[str] = None) -> Dict[str, str]:
     images, chrony = _inputs(root, doc)
-    return render.render(doc, images, chrony, str(paths.conf), str(paths.isos), str(paths.host_isos))
+    return render.render(doc, images, chrony, str(paths.conf), str(paths.isos), str(paths.host_isos),
+                         dhcp_nic=dhcp_nic)
 
 
 STAGE = ".staged"
@@ -284,6 +289,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--isos", help="installer ISOs to serve (default: workDisk.path/isos, else <state>/isos)")
     ap.add_argument("--payload", help="the archive's payload: images come from its OCI layout")
     ap.add_argument("--nic", help="prune: the bootstrap interface's name")
+    ap.add_argument("--dhcp-nic", help="the interface that holds spec.bootstrap.address, where Kea listens "
+                    "(services.sh finds it; with a tagged management VLAN, the VLAN interface)")
     ap.add_argument("--zone", default="", help="prune: its firewalld zone (empty: firewalld isn't running)")
     ap.add_argument("--units", action="store_true", help="apply: write the systemd and Quadlet units")
     ap.add_argument("--graphroot", help="apply: container storage, a mount the pod's unit waits for")
@@ -304,7 +311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     doc = _load(Path(args.config), root, Path(args.state), held_is_pending=True, notes=args.action == "env")
     paths = Paths(doc, Path(args.state), args.isos)
     try:
-        files = _files(doc, root, paths)
+        files = _files(doc, root, paths, args.dhcp_nic)
     except render.ServicesError as exc:
         print(f"dciab services: {exc}", file=sys.stderr)
         return 1

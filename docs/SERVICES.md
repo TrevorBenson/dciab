@@ -18,7 +18,7 @@ $ sudo ./dciab services dciab.yaml --state <state> --isos <work>/isos
 $ sudo ./dciab services dciab.yaml --down --state <state>                       # take it all away
 ```
 
-It runs as root. Steps: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. Each is safe to rerun, and a run with an unchanged config changes nothing. The last step checks, from the network's side, DNS both ways and `registry.<domain>`, NTP and HTTP. With `spec.dhcp` it also checks that Kea started and keeps running.
+It runs as root. Steps: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. Each is safe to rerun, and a run with an unchanged config changes nothing. The last step checks, from the network's side, DNS both ways and `registry.<domain>`, NTP and HTTP. With `spec.dhcp` it also checks that Kea holds UDP 67 on `spec.bootstrap.address` and still does a few seconds later.
 
 Its options and their defaults: [CLI.md](CLI.md#dciab-services). Use the same `--state` for every step ([STATE.md](STATE.md)). After `dciab media`, pass `--isos <work>/isos`. With the archive's payload, the pinned images are loaded from it and nothing is pulled from the internet. `--down` removes what the services added to the host ([below](#what-it-adds-to-the-host-and-taking-it-away)).
 
@@ -39,7 +39,7 @@ Queries for other names from anywhere else are refused (CoreDNS `acl`). Forwarde
 
 ## DHCP
 
-`spec.dhcp` turns on Day 0 DHCP, for a site that needs it and has none: PXE installs, or BMCs that get their addresses over DHCP. Redfish virtual media installs need none. Leave `spec.dhcp` out when the site runs its own DHCP. It needs `spec.hypervisors`, like the rest of the full services. [ADR 0001, amendment 3](adr/0001-day0-hypervisors-and-services.md#amendment-3-2026-12-03-day-0-dhcp-with-kea) records the design.
+`spec.dhcp` turns on Day 0 DHCP, for a site that needs it and has none: BMCs that get their addresses over DHCP, or other clients on the node network. It gives no boot options, so it doesn't serve PXE installs (#402); Redfish virtual media installs need no DHCP. Leave `spec.dhcp` out when the site runs its own DHCP. It needs `spec.hypervisors`, like the rest of the full services. [ADR 0001, amendment 3](adr/0001-day0-hypervisors-and-services.md#amendment-3-2026-12-03-day-0-dhcp-with-kea) records the design.
 
 ```yaml
 dhcp:
@@ -51,7 +51,7 @@ dhcp:
     - {mac: "b8:ca:3a:02:00:01", name: console01, address: 10.30.110.60}
 ```
 
-- **The server.** Kea (ISC's `kea-dhcp4` image, `bundle.lock` `day0.images.kea`) runs in the pod. It listens on `spec.bootstrap.interface` and answers from `spec.bootstrap.address`. The image ships in the archive, and `dciab media` preloads it with the other Day 0 images.
+- **The server.** Kea (ISC's `kea-dhcp4` image, `bundle.lock` `day0.images.kea`) runs in the pod. It listens on the interface that holds `spec.bootstrap.address` (`spec.bootstrap.interface`, or its VLAN interface with a tagged management VLAN) and answers from that address. The preflight stops when no interface holds it, and warns when another process holds UDP 67: Kea doesn't start next to another DHCP server on the host, and the `ready` step fails until it does start. The image ships in the archive, and `dciab media` preloads it with the other Day 0 images.
 - **Scopes.** Each scope is a subnet and the range Kea hands out in it. The node network (`network.nodes.cidr`) is served directly. Any other subnet needs a DHCP relay on the site's router that forwards to `spec.bootstrap.address`, and its own `router`. Clients get the scope's `router` (default: `network.nodes.gateway`), `dnsServers` (default: the DNS service IPs) and `domain` (default: `network.domain`). A lease lasts `leaseTime` seconds (default: 3600).
 - **Reservations.** A reservation gives one MAC a fixed address and a name. Kea hands the client its name, and the Day 0 DNS answers `<name>.<network.domain>` (and the reverse name, inside the node network).
 - **Leases** are kept in `<state>/services/kea-leases`, so a restart or a reboot hands each client the address it had. `--down` leaves them there.

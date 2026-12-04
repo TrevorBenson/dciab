@@ -22,10 +22,13 @@
 #
 # CoreDNS, chrony (only with spec.time.servedBy: dciab), Caddy and Kea (only with spec.dhcp) run as
 # one podman pod with host networking. CoreDNS and chrony answer only on network.dnsServiceIPs,
-# Caddy only on spec.bootstrap.address, Kea on spec.bootstrap.interface from spec.bootstrap.address. A config without spec.hypervisors (its servers exist already) gets
-# CoreDNS alone, so registry.<network.domain> resolves to the seed registry during bootstrap;
-# dciab seed runs this mode in its dns step. Steps, in order; each is safe to re-run:
-#   preflight   root, tools, the config is valid
+# Caddy only on spec.bootstrap.address, Kea on the interface that holds spec.bootstrap.address
+# (with a tagged management VLAN, the VLAN interface), from that address. A config without
+# spec.hypervisors (its servers exist already) gets CoreDNS alone, so registry.<network.domain>
+# resolves to the seed registry during bootstrap; dciab seed runs this mode in its dns step.
+# Steps, in order; each is safe to re-run:
+#   preflight   root, tools, the config is valid; with spec.dhcp, one interface holds
+#               spec.bootstrap.address (a warning when another process holds UDP 67)
 #   render      Corefile, zones, chrony.conf, Caddyfile, kea-dhcp4.conf and pod.yaml, staged under
 #               <state>/services/.staged (mode 600); the live files don't change yet
 #   address     network.dnsServiceIPs added to spec.bootstrap.interface
@@ -42,7 +45,8 @@
 #               stopped before this step (--until, a failure) leaves the previous config's
 #               files, units and addresses, which still match each other after a reboot
 #   ready       DNS (forward, reverse, registry.<domain>) and NTP on each service IP, HTTP on
-#               the bootstrap address; with spec.dhcp, Kea started and still running
+#               the bootstrap address; with spec.dhcp, Kea holds UDP 67 on the bootstrap address
+#               (ss) and still does a few seconds later
 #
 # The default state folder comes from lib/dciab_state.
 # DCIAB_CHRONY_IMAGE names a chrony image already in local storage instead of the pinned one
@@ -115,10 +119,12 @@ if [[ -n "$payload" ]]; then
   payload="$(cd "$payload" && pwd)"
 fi
 
+dhcp_nic=""   # with spec.dhcp: the interface that holds spec.bootstrap.address; Kea's file names it
 helper() {
   local args=(--root "$ROOT" --state "$state")
   [[ -n "$isos" ]] && args+=(--isos "$isos")
   [[ -n "$payload" ]] && args+=(--payload "$payload")
+  [[ -n "$dhcp_nic" ]] && args+=(--dhcp-nic "$dhcp_nic")
   python3 -m dciab_services "${args[@]}" "$config" "$@"
 }
 current="" started=0
@@ -134,6 +140,22 @@ MODE="" INTERFACE="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="
 IMAGE_LAYOUTS="" CHRONY_IMAGE="" CONF_DIR="" ISOS_DIR="" HOST_ISOS_DIR="" POD="" PORTS="" FINGERPRINT=""
 plan="$(helper env)" || exit $?
 eval "$plan"
+# The interfaces that hold an IPv4 address, one per line (any NIC: a tagged VLAN's address is on
+# the VLAN interface, not on spec.bootstrap.interface).
+addr_nics() {
+  ip -o -4 addr show 2>/dev/null \
+    | awk -v a="$1" '{split($4, c, "/"); if (c[1] == a) {sub(/@.*/, "", $2); print $2}}' | sort -u
+}
+dhcp_nics=""
+if [[ "$DHCP" == 1 ]]; then
+  dhcp_nics="$(addr_nics "$BOOTSTRAP_ADDRESS")"
+  if [[ -n "$dhcp_nics" && "$dhcp_nics" != *$'\n'* ]]; then
+    dhcp_nic="$dhcp_nics"
+    # Kea's file names it, so the fingerprint again (the config's notes were shown already).
+    plan="$(helper env 2>/dev/null)" || plan="$(helper env)" || exit $?
+    eval "$plan"
+  fi
+fi
 dns_only() { [[ "$MODE" == dns ]]; }
 chrony_local=""
 if [[ "$NTP" == 1 && -n "${DCIAB_CHRONY_IMAGE:-}" ]]; then
@@ -185,6 +207,35 @@ pod_running() {   # every container of the pod is running
   states="$(podman pod inspect "$POD" --format '{{range .Containers}}{{.State}} {{end}}' 2>/dev/null)" || return 1
   [[ -n "$states" ]] && ! grep -qv '^running$' < <(tr ' ' '\n' <<<"$states" | sed '/^$/d')
 }
+# Kea isn't probed with a DHCP request from this host (its raw socket answers the link, not the
+# host itself). Ready when it holds UDP 67 on the bootstrap address (with raw sockets, the UDP
+# socket that keeps the port; ss names its process) and still does a few seconds later. Its log
+# isn't proof: DHCP4_STARTED comes even when it opened no socket. Sets kea_why when not ready.
+KEA_TRIES=30 KEA_SETTLE=3   # seconds
+kea_bound() { ss -H -ulnp 'sport = :67' 2>/dev/null | python3 -m dciab_services.probe kea-bound "$BOOTSTRAP_ADDRESS"; }
+kea_ready() {
+  local i logs fail
+  kea_why=""
+  for (( i = 0; i < KEA_TRIES; i++ )); do
+    kea_bound && break
+    # Read whole first: grep -q closing a pipe early would fail it under pipefail.
+    logs="$(podman logs "$POD-kea" 2>&1 || true)"
+    fail="$(grep -E 'DHCPSRV_NO_SOCKETS_OPEN|DHCP4_OPEN_SOCKETS_FAILED|DHCPSRV_OPEN_SOCKET_FAIL' <<<"$logs" | tail -n1 || true)"
+    if [[ -n "$fail" ]]; then
+      kea_why="Kea opened no socket on $BOOTSTRAP_ADDRESS:67: ${fail#* * }"
+      return 1
+    fi
+    sleep 1
+  done
+  if ! kea_bound; then
+    kea_why="Kea holds no socket on $BOOTSTRAP_ADDRESS:67 after ${KEA_TRIES}s"
+    local others; others="$(ss -H -ulnp 'sport = :67' 2>/dev/null | python3 -m dciab_services.probe dhcp-others || true)"
+    [[ -n "$others" ]] && kea_why+="; UDP 67 is held by $(tr '\n' ' ' <<<"$others" | sed 's/ $//')"
+    return 1
+  fi
+  sleep "$KEA_SETTLE"
+  kea_bound || { kea_why="Kea held UDP 67 on $BOOTSTRAP_ADDRESS, then let it go (restarting?)"; return 1; }
+}
 applied() { [[ -f "$CONF_DIR/applied" && "$(cat "$CONF_DIR/applied")" == "$FINGERPRINT" ]]; }
 # systemd with Podman's Quadlet generator: the pod and the addresses come back after a reboot.
 persistent() {
@@ -204,7 +255,7 @@ if (( print )); then
   echo "  interface:   $INTERFACE ($(nic_name "$INTERFACE" || echo 'not found on this host'))"
   for ip in $SERVICE_IPS; do echo "  address:     $ip/$PREFIX (DNS$([[ "$NTP" == 1 ]] && echo ', NTP'))"; done
   dns_only || echo "  HTTP:        http://$BOOTSTRAP_ADDRESS:80 (ISOs from $ISOS_DIR, per-host ISOs from $HOST_ISOS_DIR)"
-  [[ "$DHCP" == 1 ]] && echo "  DHCP:        Kea on $INTERFACE from $BOOTSTRAP_ADDRESS (leases in $CONF_DIR/kea-leases)"
+  [[ "$DHCP" == 1 ]] && echo "  DHCP:        Kea from $BOOTSTRAP_ADDRESS on ${dhcp_nic:-the interface that holds it (not exactly one here)} (leases in $CONF_DIR/kea-leases)"
   echo "  images:      $IMAGES${payload:+ (from $payload)}"
   [[ "$NTP" == 1 ]] && echo "  chrony:      $CHRONY_IMAGE$chrony_local"
   if [[ $EUID -eq 0 ]] && command -v podman >/dev/null; then
@@ -222,8 +273,22 @@ for tool in podman ip flock python3; do
   command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
 nic="$(nic_name "$INTERFACE")" || die "no network interface matches spec.bootstrap.interface ($INTERFACE)"
-has_addr "$nic" "$BOOTSTRAP_ADDRESS" \
-  || die "$nic doesn't have spec.bootstrap.address $BOOTSTRAP_ADDRESS; configure the bootstrap host's network first"
+if [[ "$DHCP" == 1 ]]; then
+  command -v ss >/dev/null || die "ss is not on PATH (iproute2): the ready step checks Kea's socket with it"
+  # Kea listens where the address is, and refuses to start on an interface without it.
+  [[ -n "$dhcp_nics" ]] || die "no interface on this host holds spec.bootstrap.address $BOOTSTRAP_ADDRESS; configure the bootstrap host's network first"
+  [[ -n "$dhcp_nic" ]] || die "spec.bootstrap.address $BOOTSTRAP_ADDRESS is on more than one interface ($(tr '\n' ' ' <<<"$dhcp_nics")); Kea needs exactly one"
+  if [[ "$dhcp_nic" != "$nic" ]]; then
+    echo "dciab services: warning: spec.bootstrap.address is on $dhcp_nic, not $nic; Kea listens on $dhcp_nic, the DNS service IPs still go on $nic (#412)" >&2
+  fi
+  others="$(ss -H -ulnp 'sport = :67' 2>/dev/null | python3 -m dciab_services.probe dhcp-others || true)"
+  if [[ -n "$others" ]]; then
+    echo "dciab services: warning: something other than Kea holds UDP 67 ($(tr '\n' ' ' <<<"$others" | sed 's/ $//')); Kea won't start while it does (another DHCP server on this host?)" >&2
+  fi
+else
+  has_addr "$nic" "$BOOTSTRAP_ADDRESS" \
+    || die "$nic doesn't have spec.bootstrap.address $BOOTSTRAP_ADDRESS; configure the bootstrap host's network first"
+fi
 mkdir -p "$state" && chmod 700 "$state"
 # Root writes here: refuse a state folder someone else could have prepared.
 [[ "$(stat -c %u "$state")" == 0 ]] || die "$state must be owned by root"
@@ -349,17 +414,7 @@ finish_if pod
 step ready
 helper check
 if [[ "$DHCP" == 1 ]]; then
-  # Kea isn't probed from this host (its raw socket answers the link, not the host itself):
-  # it must have started and still be running a few seconds later.
-  kea_up() {
-    # The log read whole first: grep -q closing a pipe early would fail it under pipefail.
-    [[ "$(podman container inspect "$POD-kea" --format '{{.State.Running}}' 2>/dev/null)" == true ]] \
-      && grep -q DHCP4_STARTED <<<"$(podman logs "$POD-kea" 2>&1)"
-  }
-  for _ in $(seq 1 30); do kea_up && break; sleep 1; done
-  if ! { kea_up && sleep 3 && kea_up; }; then
-    die "not ready: DHCP: Kea didn't start or keeps stopping (podman logs $POD-kea)"
-  fi
-  echo "ready: DHCP (Kea started on $nic)"
+  kea_ready || die "not ready: DHCP: $kea_why (podman logs $POD-kea)"
+  echo "ready: DHCP (Kea holds UDP 67 on $BOOTSTRAP_ADDRESS, $dhcp_nic)"
 fi
 step_done

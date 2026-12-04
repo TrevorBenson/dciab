@@ -1434,6 +1434,38 @@ def test_dhcp_other_scopes_need_a_router_and_their_own_subnet(site):
     assert "spec.clusters.mgmt.podCIDR" in errors(report, "spec.dhcp.scopes[2].subnet")[0]["found"]
 
 
+def test_dhcp_ranges_hold_no_bmc_address_and_no_scope_dns_server(site):
+    """A BMC given by IP and a DNS server a scope hands out are claims on every scope's range,
+    whatever its subnet (the BMC network may have a relayed scope); reservations aren't
+    checked against BMCs (#410 review)."""
+    doc = load_example("proxmox-bare")
+    scopes = doc["spec"]["dhcp"]["scopes"]
+    scopes.append({"subnet": "10.30.0.0/24", "range": "10.30.0.20-10.30.0.29", "router": "10.30.0.1"})
+    _, report = site.validate(doc)
+    found = [f["found"] for f in errors(report, "spec.dhcp.scopes[1].range")]
+    assert sorted(found) == [f"10.30.0.20-10.30.0.29, which holds spec.hypervisors.hosts[{i}].bmc.address (10.30.0.2{i + 1})"
+                             for i in range(3)]
+    assert not errors(report, "spec.dhcp.scopes[0].range")
+    # A BMC name (not an address) and one with a port.
+    hosts = doc["spec"]["hypervisors"]["hosts"]
+    hosts[0]["bmc"]["address"] = "redfish-virtualmedia+https://bmc-pve01.example.com/redfish/v1/Systems/1"
+    hosts[1]["bmc"]["address"] = "redfish-virtualmedia+https://10.30.0.22:8443/redfish/v1/Systems/1"
+    hosts[2]["bmc"]["address"] = "redfish-virtualmedia+https://10.30.0.99/redfish/v1/Systems/1"
+    _, report = site.validate(doc)
+    found = [f["found"] for f in errors(report, "spec.dhcp.scopes[1].range")]
+    assert found == ["10.30.0.20-10.30.0.29, which holds spec.hypervisors.hosts[1].bmc.address (10.30.0.22)"]
+    # A reservation may take a BMC's address (that's how a BMC gets it over DHCP).
+    scopes[1]["range"] = "10.30.0.100-10.30.0.199"
+    reservation(doc, mac="B8:CA:3A:04:00:02", name="bmc-pve02", address="10.30.0.22")
+    _, report = site.validate(doc)
+    assert errors(report) == []
+    # A scope's own DNS servers outside its range.
+    scopes[0]["dnsServers"] = ["10.30.110.120"]
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp.scopes[0].range")
+    assert "holds spec.dhcp.scopes[0].dnsServers[0] (10.30.110.120)" in f["found"]
+
+
 def reservation(doc, **r):
     doc["spec"]["dhcp"]["reservations"].append(r)
     return doc

@@ -26,8 +26,6 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
-import re
-from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import yaml
@@ -47,7 +45,6 @@ KEA_LEASES = "/var/lib/kea"
 # Under conf_dir: the leases Kea keeps between restarts (state, never rendered or removed).
 LEASES_DIR = "kea-leases"
 LEASE_TIME = 3600
-MAC = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
 
 
 class ServicesError(Exception):
@@ -213,31 +210,15 @@ def dhcp(doc: dict) -> Optional[dict]:
     return d
 
 
-def interface_name(doc: dict, sysfs: str = "/sys/class/net") -> str:
-    """spec.bootstrap.interface as a NIC name: a MAC is looked up as services.sh's nic_name does
-    (the first NIC with it, by name). An unknown MAC stays as it is: preflight stops on it."""
-    want = doc["spec"]["bootstrap"]["interface"]
-    if not MAC.match(want):
-        return want
-    try:
-        for dev in sorted(Path(sysfs).iterdir()):
-            try:
-                if (dev / "address").read_text().strip().lower() == want.lower():
-                    return dev.name
-            except OSError:
-                continue
-    except OSError:
-        pass
-    return want
-
-
 def subnet_id(cidr: str) -> int:
     """A Kea subnet ID that stays with the subnet when scopes are reordered (leases name it)."""
     return int(ipaddress.ip_network(cidr, strict=False).network_address) or 1
 
 
 def kea_conf(doc: dict, nic: str) -> str:
-    """kea-dhcp4's configuration: one subnet per scope, the reservations in their subnets."""
+    """kea-dhcp4's configuration: one subnet per scope, the reservations in their subnets.
+    nic: the interface that holds spec.bootstrap.address (services.sh finds it: with a tagged
+    management VLAN that is the VLAN interface, not spec.bootstrap.interface)."""
     d = dhcp(doc)
     if d is None:
         raise ServicesError("spec.dhcp isn't set")
@@ -256,6 +237,8 @@ def kea_conf(doc: dict, nic: str) -> str:
             {"name": "domain-name-servers", "data": ", ".join(sc.get("dnsServers") or net["dnsServiceIPs"])},
             {"name": "domain-name", "data": (sc.get("domain") or net["domain"]).rstrip(".")},
         ]
+        # Kea 3.0 sends a reservation's hostname (option 12) even to a client that didn't ask
+        # for it, so it needs no always-send option here.
         reservations = [{"hw-address": r["mac"].lower(), "ip-address": r["address"], "hostname": r["name"]}
                         for r in d.get("reservations", [])
                         if ipaddress.ip_address(r["address"]) in n]
@@ -269,14 +252,14 @@ def kea_conf(doc: dict, nic: str) -> str:
         })
     conf = {"Dhcp4": {
         # Raw sockets: clients without an address yet are answered on the link. The address is
-        # the server identifier and where the site's relays forward. Kea retries while the
-        # interface or the address isn't there yet (a NIC that comes up late after a reboot).
+        # the server identifier and where the site's relays forward. Kea doesn't retry: a socket
+        # it can't open (another DHCP server holds UDP 67, the address isn't there) makes it
+        # exit, and the ready step fails. The pod's restart policy, not Kea, covers a NIC that
+        # comes up late after a reboot.
         "interfaces-config": {
             "interfaces": [f"{nic}/{spec['bootstrap']['address']}"],
             "dhcp-socket-type": "raw",
             "service-sockets-require-all": True,
-            "service-sockets-max-retries": 1000000,
-            "service-sockets-retry-wait-time": 5000,
         },
         "lease-database": {"type": "memfile", "persist": True, "name": f"{KEA_LEASES}/kea-leases4.csv",
                            "lfc-interval": 3600},
@@ -422,7 +405,7 @@ def _add_kea(containers: list, volumes: list, images: Dict[str, str], conf_dir: 
     containers.append({
         "name": "kea",
         "image": images["kea"],
-        "command": ["/bin/sh", "-c", f"rm -f /run/kea/*.pid && exec /usr/sbin/kea-dhcp4 -c {KEA_CONF}"],
+        "command": ["/bin/sh", "-c", f"rm -f /run/kea/*.pid {KEA_LEASES}/*.pid && exec /usr/sbin/kea-dhcp4 -c {KEA_CONF}"],
         "securityContext": {"runAsUser": 0, "runAsGroup": 0, "capabilities": {"add": ["NET_RAW"]}},
         "volumeMounts": [
             {"name": "kea", "mountPath": KEA_DIR, "readOnly": True},
@@ -434,9 +417,11 @@ def _add_kea(containers: list, volumes: list, images: Dict[str, str], conf_dir: 
 
 
 def render(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: str,
-           isos_dir: str, host_isos_dir: str, nic: Optional[str] = None) -> Dict[str, str]:
-    """{path relative to conf_dir: content}: everything dciab services writes. nic: the
-    bootstrap NIC's name (default: spec.bootstrap.interface, a MAC looked up on this host)."""
+           isos_dir: str, host_isos_dir: str, dhcp_nic: Optional[str] = None) -> Dict[str, str]:
+    """{path relative to conf_dir: content}: everything dciab services writes. dhcp_nic: the
+    interface that holds spec.bootstrap.address, where Kea listens (services.sh finds it; it
+    always passes one before writing). Without one (--print on a host that doesn't have the
+    address), Kea's file names spec.bootstrap.interface as written."""
     files = {"coredns/Corefile": corefile(doc)}
     for zname, text in zones(doc).items():
         files[f"coredns/zones/db.{zname}"] = text
@@ -445,7 +430,7 @@ def render(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: s
     if not dns_only(doc):
         files["Caddyfile"] = caddyfile(doc)
     if dhcp(doc):
-        files["kea/kea-dhcp4.conf"] = kea_conf(doc, nic or interface_name(doc))
+        files["kea/kea-dhcp4.conf"] = kea_conf(doc, dhcp_nic or doc["spec"]["bootstrap"]["interface"])
     files["pod.yaml"] = pod(doc, images, chrony, conf_dir, isos_dir, host_isos_dir)
     return files
 
