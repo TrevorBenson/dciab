@@ -67,3 +67,30 @@ def test_the_lab_job_runs_dhcp_under_selinux_enforcing_and_cleans_up():
     assert steps[-1]["if"] == "always()" and "--down" in steps[-1]["run"] and "ip link del dciab0" in steps[-1]["run"]
     paths = wf[True]["push"]["paths"] if True in wf else wf["on"]["push"]["paths"]
     assert {"lib/steps/services.sh", "lib/dciab_services/**", "hack/e2e/dhcp_lease.py"} <= set(paths)
+
+
+def test_the_request_reuses_the_offers_xid(monkeypatch, tmp_path):
+    """RFC 2131 4.4.1: the selecting REQUEST carries the OFFER's xid (CodeRabbit on #420)."""
+    calls = []
+
+    def fake_exchange(sock, mac, kind, extra, want, timeout, tries=3, xid=None):
+        calls.append((kind, xid))
+        if kind == dl.DISCOVER:
+            return (dl.OFFER, "10.30.110.100", {54: bytes([10, 30, 110, 5])}, 0xABCD)
+        return (dl.ACK, "10.30.110.100", {}, xid)
+
+    class FakeSock:
+        def __init__(self, *a): pass
+        def bind(self, *a): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    sysfs = tmp_path / "address"
+    sysfs.write_text("b8:ca:3a:00:00:99\n")
+    real_open = open
+    monkeypatch.setattr(lease, "exchange", fake_exchange)
+    monkeypatch.setattr(dl.socket, "socket", FakeSock)
+    monkeypatch.setattr("builtins.open", lambda p, *a, **k: real_open(sysfs, *a, **k)
+                        if str(p).startswith("/sys/class/net/") else real_open(p, *a, **k))
+    assert dl.main(["dhcpc"]) == 0
+    assert calls == [(dl.DISCOVER, None), (dl.REQUEST, 0xABCD)]

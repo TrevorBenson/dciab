@@ -57,7 +57,11 @@ jobs:
           # doesn't remove them). --down first: the pod, its units, the DNS service IPs and the
           # firewalld ports, runtime and permanent, that its list in the old state folder holds.
           # Then the client namespace, the veth and the bridge.
-          if [ -f "$SITE/dciab.yaml" ]; then sudo ./dciab services "$SITE/dciab.yaml" --down || true; fi
+          # A --down that can't undo everything keeps its list: stop here rather than lose it.
+          if [ -f "$SITE/dciab.yaml" ]; then
+            sudo ./dciab services "$SITE/dciab.yaml" --down \
+              || { echo "::error::a leftover site in $SITE couldn't be undone; its list is kept there"; exit 1; }
+          fi
           sudo ip netns del dciab-client 2>/dev/null || true
           sudo ip link del dhcph 2>/dev/null || true
           sudo ip link del dciab0 2>/dev/null || true
@@ -158,8 +162,12 @@ jobs:
         if: always()
         run: |
           # --down first (what the services added, ports included), then what this job made.
-          [ -n "${SITE:-}" ] && [ -f "$SITE/dciab.yaml" ] && sudo ./dciab services "$SITE/dciab.yaml" --down || true
+          # The site folder goes only when --down undid everything: otherwise its list stays for
+          # the next run's --down (setup above), and this step fails.
+          down=0
+          if [ -n "${SITE:-}" ] && [ -f "$SITE/dciab.yaml" ]; then sudo ./dciab services "$SITE/dciab.yaml" --down || down=$?; fi
           sudo ip netns del dciab-client 2>/dev/null || true
           sudo ip link del dhcph 2>/dev/null || true
           sudo ip link del dciab0 2>/dev/null || true
+          if [ "$down" -ne 0 ]; then echo "::error::--down couldn't undo everything; its list is kept in $SITE"; exit 1; fi
           [ -n "${SITE:-}" ] && sudo rm -rf "$SITE" || true

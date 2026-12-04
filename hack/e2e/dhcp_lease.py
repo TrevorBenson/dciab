@@ -109,10 +109,11 @@ def summary(yiaddr: str, opts: Dict[int, bytes]) -> str:
 
 
 def exchange(sock: socket.socket, mac: bytes, kind: int, extra: bytes, want: Tuple[int, ...],
-             timeout: float, tries: int = 3):
-    """Send, then wait for a reply of a wanted type; resend up to tries times."""
+             timeout: float, tries: int = 3, xid: Optional[int] = None):
+    """Send, then wait for a reply of a wanted type; resend up to tries times. Returns
+    (message type, yiaddr, options, xid). A REQUEST passes the OFFER's xid (RFC 2131 4.4.1)."""
     for _ in range(tries):
-        xid = random.getrandbits(32)
+        xid = random.getrandbits(32) if xid is None else xid
         sock.send(frame(mac, bootp(mac, xid, kind, extra)))
         deadline = time.monotonic() + timeout
         while (left := deadline - time.monotonic()) > 0:
@@ -125,7 +126,7 @@ def exchange(sock: socket.socket, mac: bytes, kind: int, extra: bytes, want: Tup
                 continue
             got = parse(pkt, xid)
             if got and got[0] in want:
-                return got
+                return (*got, xid)
     return None
 
 
@@ -147,12 +148,12 @@ def main(argv=None) -> int:
         if offer is None:
             print(f"dhcp_lease.py: no offer on {args.iface}", file=sys.stderr)
             return 1
-        _, yiaddr, opts = offer
+        _, yiaddr, opts, offer_xid = offer
         server = opts.get(54, b"")
         extra = bytes([50, 4]) + ipaddress.IPv4Address(yiaddr).packed
         if len(server) == 4:
             extra += bytes([54, 4]) + server
-        ack = exchange(sock, mac, REQUEST, extra, (ACK, NAK), args.timeout)
+        ack = exchange(sock, mac, REQUEST, extra, (ACK, NAK), args.timeout, xid=offer_xid)
     if ack is None:
         print(f"dhcp_lease.py: no answer to the request for {yiaddr}", file=sys.stderr)
         return 1
