@@ -1627,6 +1627,47 @@ def test_token_exact_cli_reads_the_tree_and_the_site_config(tmp_path):
     assert r.returncode == 1 and "can't read" in r.stderr and "Traceback" not in r.stderr
 
 
+@pytest.mark.parametrize("path,priv,flag", [
+    ("/sdn/zones/localnetwork/vmbr0", "SDN.Use", 1),     # #408's example: SDN.Use on every VLAN
+    ("/storage/pool0", "Datastore.Audit", 1),
+    ("/vms", "VM.Clone", 0),                              # a propagating grant set without it
+])
+def test_token_exact_compares_each_grants_propagate_flag_at_its_own_path(path, priv, flag):
+    te = _token_exact()
+    assert te.propagate_findings(te.grants(PX), _exact_tree()) == []
+    tree = _exact_tree()
+    assert tree[path][priv] != flag                       # the fixture holds the documented flag
+    tree[path][priv] = flag
+    found = te.propagate_findings(te.grants(PX), tree)
+    assert len(found) == 1 and found[0].startswith(f"propagate on {path}: {priv} held with propagate {flag}"), found
+    assert te.findings(te.grants(PX), tree) == []         # the privileges themselves are exact
+    # Only a grant's own path: a path below a propagating grant inherits its flag, unchecked.
+    tree = _exact_tree()
+    tree["/vms/9101"]["VM.Clone"] = 0
+    assert te.propagate_findings(te.grants(PX), tree) == []
+
+
+def test_token_exact_cli_warns_on_a_propagate_mismatch_until_strict(tmp_path, monkeypatch):
+    import json
+    perms, cfg = tmp_path / "perms.json", tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump({"spec": {"platform": {"proxmox": PX}}}))
+    tree = _exact_tree()
+    tree["/sdn/zones/localnetwork/vmbr0"]["SDN.Use"] = 1
+    perms.write_text(json.dumps(tree))
+    script = [sys.executable, str(ROOT / "hack/lab/token_exact.py"), str(perms), str(cfg), "capmox@pve!dciab"]
+    r = subprocess.run(script, capture_output=True, text=True)
+    # A warning for now (#408): the lab's tokens may predate the check; the next lab run shows them.
+    assert r.returncode == 0, r.stderr
+    assert "::warning::lab: token capmox@pve!dciab: propagate on /sdn/zones/localnetwork/vmbr0: SDN.Use" in r.stdout
+    te = _token_exact()
+    assert te.STRICT_PROPAGATE is False
+    monkeypatch.setattr(te, "STRICT_PROPAGATE", True)
+    assert te.main(["token_exact.py", str(perms), str(cfg), "capmox@pve!dciab"]) == 1
+    perms.write_text(json.dumps(_exact_tree()))
+    r = subprocess.run(script, capture_output=True, text=True)
+    assert r.returncode == 0 and "::warning::" not in r.stdout and "propagate flags" in r.stdout, r.stdout
+
+
 def _token_permissions() -> str:
     """mgmt.sh's token_permissions, a function whose body is a subshell."""
     text = (ROOT / "hack/lab/mgmt.sh").read_text()
