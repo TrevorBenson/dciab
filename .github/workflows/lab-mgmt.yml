@@ -10,6 +10,9 @@ name: lab mgmt
 # docs/PROXMOX.md's privileges and none too broad, the lab's own check that it holds nothing
 # more (hack/lab/token_exact.py), CAPMOX's logs show no permission failure, and no bootstrap ISO
 # is left once MGMT is gone.
+# From the payload on it is also the offline proof (#418): root's processes and the containers
+# on the runner reach only the lab, and any refused destination fails the run by name
+# (hack/lab/offline.sh; what it covers and what it doesn't: hack/lab/README.md).
 # The caller sets the concurrency group.
 on:
   workflow_call:
@@ -55,8 +58,15 @@ jobs:
           JANITOR_TOKEN_ID: ${{ secrets.JANITOR_TOKEN_ID }}
           JANITOR_TOKEN_SECRET: ${{ secrets.JANITOR_TOKEN_SECRET }}
         run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID CAPMOX_TOKEN_SECRET JANITOR_TOKEN_ID JANITOR_TOKEN_SECRET
+      # A cut an earlier run left (hack/lab/offline.sh) would also cut the payload's downloads.
+      - name: "Offline: no egress cut left over"
+        run: hack/lab/offline.sh restore
       - name: Payload (cached by bundle.lock)
         run: hack/lab/mgmt.sh payload
+      # #418: from here on, root's processes and the containers reach only the lab (LAB_NETWORK);
+      # the runner user (GitHub) is untouched. hack/lab/README.md, "The offline proof".
+      - name: "Offline: cut egress to everything but the lab"
+        run: hack/lab/offline.sh cut
       - name: Site config
         env:
           TEMPLATE_NAME: ${{ inputs.template-name }}
@@ -71,6 +81,16 @@ jobs:
         run: hack/lab/mgmt.sh checks
       - name: dciab mgmt again changes nothing
         run: hack/lab/mgmt.sh rerun
+      # Also after a failed step: a hidden internet dependency usually fails seed or mgmt first,
+      # and this names it.
+      - name: "Offline: seed, mgmt and their containers reached nothing outside the lab"
+        if: ${{ !cancelled() }}
+        env:
+          EARLIER_FAILED: ${{ job.status == 'failure' && '1' || '' }}
+        run: hack/lab/offline.sh check
+      - name: "Offline: restore egress"
+        if: always()
+        run: hack/lab/offline.sh restore
       # Also after a failed step: a missing privilege usually makes mgmt or checks fail, and
       # Clean up deletes the clusters whose logs hold the evidence.
       - name: No Proxmox permission failure in CAPMOX's logs

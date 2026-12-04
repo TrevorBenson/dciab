@@ -237,7 +237,8 @@ elif "patch" in args:
 FAKE_CLUSTERCTL = r'''
 import json, os, sys
 args = sys.argv[1:]
-open(os.environ["FAKE_LOG"], "a").write("clusterctl " + " ".join(args) + "\n")
+open(os.environ["FAKE_LOG"], "a").write("clusterctl " + " ".join(args)
+                                       + " versioncheck-disabled=" + os.environ.get("CLUSTERCTL_DISABLE_VERSIONCHECK", "") + "\n")
 d = args[args.index("--to-directory") + 1]
 open(os.path.join(d, "Cluster_cluster-mgmt_mgmt.yaml"), "w").write("kind: Cluster\n")
 if os.environ.get("FAKE_LEAVE_PAUSED"):
@@ -276,6 +277,8 @@ def test_capi_export_waits_for_quiet_clusters(tmp_path, capi):
         assert "capi/cluster-mgmt/Cluster_cluster-mgmt_mgmt.yaml" in tf.getnames()
     log = (tmp_path / "capi.log").read_text()
     assert "--namespace cluster-mgmt --to-directory" in log
+    # No release check on GitHub: a site may have no internet (#418).
+    assert "versioncheck-disabled=true" in log
 
 
 def test_capi_export_gives_up_when_never_quiet(tmp_path, capi):
