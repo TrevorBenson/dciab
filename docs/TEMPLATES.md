@@ -9,7 +9,7 @@ $ sudo ./dciab templates dciab.yaml --state <state> --print                  # t
 $ sudo ./dciab templates dciab.yaml --state <state> --age-identity ~/alice.agekey
 ```
 
-Options: `--state DIR` (the same folder the other steps use, [STATE.md](STATE.md)), `--payload DIR` (the archive's payload; default `DCIAB_PAYLOAD`, else the archive's own `payload/`), `--age-identity FILE` (opens `templateNode`'s generated root password, below), `--replace` (below), `--timeout SECONDS` (for the upload and each Proxmox VE task; default 3600), `--print`.
+Its options and their defaults: [CLI.md](CLI.md#dciab-templates). Use the same `--state` as the other steps ([STATE.md](STATE.md)); `--age-identity` and `--replace` are explained below.
 
 ## What it does
 

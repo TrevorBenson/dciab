@@ -8,10 +8,12 @@
 - **The bootstrap cluster.** kind (`dciab-bootstrap`, on rootful podman). Its containerd pulls from every upstream registry through the seed registry, and trusts the platform CA. It runs cert-manager, Cluster API, the providers and the ClusterClasses, installed from the payload's manifests.
 
 ```console
-$ sudo ./dciab seed dciab.yaml [--payload DIR] [--state DIR] [--age-identity FILE] [--force-new-ca] [--until STEP]
+$ sudo ./dciab seed dciab.yaml --state <state>
 ```
 
-It runs as root. Steps: `preflight`, `pki`, `dns`, `registry`, `kind`, `providers`. Each one is safe to rerun, and a finished run changes nothing: the `classes` Helm release, for example, is upgraded only when the chart renders something other than what is deployed. Each step starts with `== seed: <step>` and ends with `== seed: <step> done in <N>s`. `dciab services`, run on its own, prints the same lines for its steps. Then run `dciab mgmt` with the same `--state`: it picks up `<state>/bootstrap.kubeconfig` and `<state>/pki/trust-bundle.pem` by itself, and takes Cilium's chart and the provider manifests from the payload. `--payload` defaults to the archive's own `payload/`.
+Its options and their defaults: [CLI.md](CLI.md#dciab-seed).
+
+It runs as root. Steps: `preflight`, `pki`, `dns`, `registry`, `kind`, `providers`. Each one is safe to rerun, and a finished run changes nothing: the `classes` Helm release, for example, is upgraded only when the chart renders something other than what is deployed. Each step starts with `== seed: <step>` and ends with `== seed: <step> done in <N>s`. `dciab services`, run on its own, prints the same lines for its steps. Then run `dciab mgmt` with the same `--state`: it picks up `<state>/bootstrap.kubeconfig` and `<state>/pki/trust-bundle.pem` by itself, and takes Cilium's chart and the provider manifests from the payload.
 
 ## The platform CA
 
@@ -29,7 +31,7 @@ With `generate-root`, seed won't create a new root CA when the state shows one w
 ## Undoing a seed
 
 ```console
-$ sudo ./dciab seed dciab.yaml --remove [--state DIR] [--force] [--purge-state]
+$ sudo ./dciab seed dciab.yaml --remove --state <state>
 ```
 
 `--remove` undoes what seed changed on the host, so a test host or CI runner can be reused:

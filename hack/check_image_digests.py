@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check the image references bundle.lock pins: images, day0.images, the build bases in
-BUILD_BASES, and imageDigests (the digests recorded for images other manifests name by tag).
+BUILD_BASES, the node image's build inputs in NODE_IMAGE_INPUTS (the bootc base and
+bootc-image-builder), and imageDigests (the digests recorded for images other manifests name
+by tag).
 
     python3 hack/check_image_digests.py                         # the PR gate
     python3 hack/check_image_digests.py --drift [--report FILE] # the weekly drift report
@@ -15,8 +17,15 @@ reference to use.
 always exits 0 once it has checked them; .github/workflows/image-drift.yml turns the report
 into one issue, found by the hidden marker on the report's first line, which also counts what
 drifted and what couldn't be checked. DCiaB's own images (OWN)
-are left out: their tags don't move upstream, and the pins job tracks them. --report writes
-the report as Markdown, only when something drifted or couldn't be checked.
+are left out: their tags don't move upstream, and the pins job tracks them. A reference pinned
+by digest alone has no tag to compare, and is left out too unless DRIFT_TAGS names the tag to
+follow. nodeImages.bootc.baseImage is left out that way: DCiaB's own build (lab-runner-image.yml), from the
+RESF recipe at the commit nodeImages.bootc.sigRecipe pins, with no upstream tag; a new recipe
+commit is a reviewed change to bundle.lock, not drift. nodeImages.bootc.bootcImageBuilder stays
+image@sha256:<digest> (the node image build scripts require that form, and the images record
+the reference as one of their inputs), and its drift is read from quay.io's latest, the only
+tag that repository publishes. --report writes the report as Markdown, only when something
+drifted or couldn't be checked.
 
 Both need skopeo and registry access, so they run in CI. Every lookup goes through
 registry_digest(), which retries a rate limit (429, toomanyrequests), a 5xx, a network error or a
@@ -25,7 +34,8 @@ once after the run's deadline (DEADLINE), so CI's job timeout holds (#264): host
 addresses, and Docker Hub limits anonymous pulls per address. Tag lookups stay on Docker Hub, never a
 mirror, whose cached tag can be stale. When REGISTRY_AUTH_FILE names an auth file (CI writes
 one when the repository has a read-only Docker Hub token), skopeo reads it; otherwise it pulls
-anonymously.
+anonymously; the quay.io (bootc-image-builder) and ghcr.io repositories it reads are public,
+and their lookups get the same retries.
 """
 
 from __future__ import annotations
@@ -51,8 +61,17 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD_BASES = ("pveAssistant.baseImage", "day0.images.chronyBase", "backupImage.base",
                "nodeImages.bootc.baseImage", "nodeImages.bootc.bootcImageBuilder")
 
+# The node image's build inputs (images/node-bootc/build.sh), checked when bundle.lock has
+# them. An empty baseImage means build.sh builds the base from nodeImages.bootc.sigRecipe.
+NODE_IMAGE_INPUTS = ("nodeImages.bootc.baseImage", "nodeImages.bootc.bootcImageBuilder")
+UNSET_OK = {"nodeImages.bootc.baseImage": "empty: images/node-bootc/build.sh builds the base from "
+                                          "nodeImages.bootc.sigRecipe"}
+
 # Images DCiaB builds and CI publishes (build/inventory.py's BUILT): left out of --drift.
 OWN = ("images.pveAssistant", "images.backup", "day0.images.chrony")
+
+# References pinned by digest alone (image@sha256:...) whose drift --drift reads from this tag.
+DRIFT_TAGS = {"nodeImages.bootc.bootcImageBuilder": "latest"}
 
 
 def lookup(lock: dict, dotted: str):
@@ -67,6 +86,7 @@ def pinned_images(lock: dict) -> dict:
     images = {f"images.{k}": v for k, v in lock["images"].items()}
     images.update({f"day0.images.{k}": v for k, v in lock.get("day0", {}).get("images", {}).items()})
     images.update({path: lookup(lock, path) for path in BUILD_BASES})
+    images.update({path: lookup(lock, path) for path in NODE_IMAGE_INPUTS if lookup(lock, path) is not None})
     return images
 
 
@@ -157,8 +177,14 @@ def gate(lock: dict) -> int:
     failed = False
     for name, ref in entries(lock):
         if not ref:
-            # Published by DCiaB's own CI, then pinned (e.g. images.pveAssistant).
-            print(f"{name}: not published yet; pin it once CI has published it")
+            if name in UNSET_OK:
+                print(f"{name}: {UNSET_OK[name]}")
+            elif name in NODE_IMAGE_INPUTS:
+                print(f"{name}: not pinned; pin it as image@sha256:<digest>")
+                failed = True
+            else:
+                # Published by DCiaB's own CI, then pinned (e.g. images.pveAssistant).
+                print(f"{name}: not published yet; pin it once CI has published it")
             continue
         repo, tag, pinned = split(ref)
         if not pinned:
@@ -198,6 +224,7 @@ def drift(lock: dict) -> Tuple[List[Tuple[str, str, str, str]], List[Tuple[str, 
         if not ref or name in OWN:
             continue
         repo, tag, pinned = split(ref)
+        tag = tag or DRIFT_TAGS.get(name, "")
         if not tag or not pinned:
             continue   # nothing to compare: pinned by digest alone, or unpinned (the gate's job)
         by_ref.setdefault((f"{repo}:{tag}", pinned), []).append(name)

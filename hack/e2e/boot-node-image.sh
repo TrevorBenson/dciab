@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Boots a node image disk (qcow2) under QEMU/KVM and checks what a Proxmox clone depends on:
 # cloud-init finishes, SELinux is Enforcing with the dciab-qemu-ga module loaded, the guest
-# agent, CRI-O, kubelet and iSCSI are present and enabled, and the root grows to the disk.
+# agent, CRI-O, kubelet and iSCSI are present and enabled, bwrap is there for staged bootc
+# updates, and the root grows to the disk.
 # It needs no hypervisor and no credentials, so it runs for pull requests on a hosted runner.
 #
 #   hack/e2e/boot-node-image.sh DISK.qcow2 [SIZE_GIB]     (default 25)
@@ -98,6 +99,14 @@ guest 'kubelet --version && kubeadm version -o short && iscsiadm --version' || f
 guest 'grep -rhE "allow-rpcs|FILTER_RPC_ARGS" /etc/sysconfig/qemu-ga /usr/lib/systemd/system/qemu-guest-agent.service /etc/qemu-ga 2>/dev/null | grep -q guest-exec' \
   || fail "qemu-ga allow-list does not include guest-exec"
 echo "ok: qemu-ga allows guest-exec"
+# In-place updates (bootc upgrade or switch): at shutdown ostree-finalize-staged.service runs
+# `ostree admin finalize-staged`, which rebuilds the SELinux policy under /usr/bin/bwrap. Without
+# bwrap it fails and the node reboots into its old image (#266). This boot has no second image to
+# upgrade to, so check the prerequisites: the unit, and bwrap present and able to run a command.
+guest 'systemctl cat ostree-finalize-staged.service >/dev/null' || fail "ostree-finalize-staged.service is missing"
+guest 'command -v bwrap && test -x /usr/bin/bwrap' || fail "bwrap (bubblewrap) is missing: ostree admin finalize-staged needs it"
+guest 'sudo bwrap --ro-bind / / --dev /dev --proc /proc true' || fail "bwrap can't run a command"
+echo "ok: bwrap present and runs as root (ostree admin finalize-staged can finish a staged update)"
 avail="$(guest "df -BG --output=size /var | tail -1 | tr -dc 0-9")"
 (( avail >= size - 3 )) || fail "/var is ${avail}G after growroot, expected about ${size}G"
 echo "ok: /var grew to ${avail}G"

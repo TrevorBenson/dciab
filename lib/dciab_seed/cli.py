@@ -34,7 +34,8 @@ the NIC and the firewalld ports. It refuses to delete a bootstrap cluster that s
 even then, it stays while a kind cluster dciab-bootstrap, a dciab-registry container or the
 dciab-services pod is still on the host, recorded or not.
 
-Exit codes: 0 done, 1 a step failed, 2 could not run.
+Exit codes: 0 done, 1 a step failed (including a config that doesn't parse or isn't valid), 2 could
+not run (including when dciab validate can't run).
 """
 
 from __future__ import annotations
@@ -172,6 +173,12 @@ def step_preflight(root: Path, config: Path, payload: Path, state: Optional[Path
     result = subprocess.run(cmd, text=True, capture_output=True)
     if result.returncode != 0:
         sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+    # As dciab validate's own codes (docs/CLI.md, Exit codes): 2 is "could not run", an
+    # unreadable config; 1 is a config that doesn't parse or isn't valid.
+    if result.returncode == 2:
+        raise SeedError(f"dciab validate could not run on {config} (exit 2; its message is above)", code=2)
+    if result.returncode != 0:
         raise SeedError("the config is not valid; fix it first (dciab validate)")
     say("preflight: ok")
 
@@ -717,12 +724,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return remove(state, args.purge_state, args.force)
 
     try:
-        s = load_settings(config)
+        s = None
         for step in STEPS:
             say(f"\n== seed: {step}")
             started = time.monotonic()
             if step == "preflight":
                 step_preflight(root, config, payload, state)
+                # Only once validate has passed: an unreadable or invalid config is its to report.
+                s = load_settings(config)
             elif step == "pki":
                 for line in pki.ensure(state / "pki", s, args.age_identity,
                                        force_new_ca=args.force_new_ca) or ["unchanged"]:
@@ -741,7 +750,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 0
     except SeedError as exc:
         print(f"dciab seed: {exc}", file=sys.stderr)
-        return 1
+        return exc.code
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "").strip() if isinstance(exc.stderr, str) else ""
         print(f"dciab seed: {' '.join(map(str, exc.cmd))} failed ({exc.returncode})"
