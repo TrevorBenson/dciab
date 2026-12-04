@@ -171,12 +171,16 @@ def corefile(doc: dict) -> str:
 def client_networks(doc: dict) -> List[str]:
     """The networks whose names the seed DNS forwards upstream: the node network (nodes,
     hypervisors, the bootstrap host), the storage networks, each cluster's pod network (pods
-    resolving through their node) and loopback (checks on the bootstrap host itself)."""
+    resolving through their node), each DHCP scope's subnet (relayed clients get the DNS service
+    IPs by default) and loopback (checks on the bootstrap host itself)."""
     spec = doc["spec"]
     nets = [spec["network"]["nodes"]["cidr"]]
     nets += [n["cidr"] for n in spec["network"].get("storage", []) if n.get("cidr")]
     nets += [c["podCIDR"] for c in (spec.get("clusters") or {}).values()
              if isinstance(c, dict) and c.get("podCIDR")]
+    d = spec.get("dhcp")
+    if d and not dns_only(doc):
+        nets += [sc["subnet"] for sc in d.get("scopes", []) if sc.get("subnet")]
     nets.append("127.0.0.0/8")
     out: List[str] = []
     for n in nets:

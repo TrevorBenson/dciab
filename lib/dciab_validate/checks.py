@@ -724,8 +724,9 @@ class Checker:
     def check_dhcp(self) -> None:
         """spec.dhcp (ADR 0001, amendment 3): Day 0 DHCP from dciab services. Scopes don't
         overlap each other or other networks; a range holds no address the config uses, no BMC
-        given by IP, no scope's DNS server and no reservation; a reservation sits in a scope's subnet, outside every range, and has its
-        own MAC, name and address."""
+        given by IP, no scope's DNS server and no reservation; a scope's router on the node network is
+        no other field's address; a reservation sits in a scope's subnet, outside every range, is no
+        scope's DNS server, and has its own MAC, name and address."""
         dhcp = self.spec.get("dhcp")
         if dhcp is None:
             return
@@ -784,6 +785,12 @@ class Checker:
                 elif router is not None and rng is not None and nu.overlaps(router, rng):
                     self.error(sp + ("router",), f"{sc['router']}, inside range {sc['range']}",
                                "take the gateway out of the range")
+                elif router is not None and is_nodes:
+                    for cl in self._node_claims:
+                        if cl.path != ("spec", "network", "nodes", "gateway") and nu.overlaps(router, cl.span):
+                            self.error(sp + ("router",), f"{sc['router']}, which {format_path(cl.path)} uses ({cl.text})",
+                                       "use the node network's gateway (network.nodes.gateway) or an address no "
+                                       "other field uses: DHCP clients would route through it")
             elif not is_nodes:
                 self.error(sp, f"no router for {sc['subnet']}",
                            "set router: only the node network's gateway (network.nodes.gateway) is the default")
@@ -842,6 +849,13 @@ class Checker:
         macs: Dict[str, Path] = {}
         addrs: Dict[str, Path] = {}
         names: Dict[str, Path] = {}
+        dns_servers = []   # (path, text, span): the DNS servers the scopes hand out
+        for i, sc in enumerate(self.spec["dhcp"]["scopes"]):
+            for j, d in enumerate(sc.get("dnsServers") or []):
+                try:
+                    dns_servers.append((base + ("scopes", i, "dnsServers", j), d, nu.span_of_ip(d)))
+                except nu.NetError:
+                    continue   # the schema reports it
         for i, r in enumerate(reservations):
             rp = base + ("reservations", i)
             mac = r["mac"].lower()
@@ -865,6 +879,10 @@ class Checker:
             span = self._parse_span(rp + ("address",), r["address"], "ip")
             if span is None:
                 continue
+            for path, text, dns in dns_servers:
+                if span == dns:
+                    self.error(rp + ("address",), f"{r['address']}, which {format_path(path)} hands out ({text})",
+                               "use another address: clients use that one for DNS")
             inside = [s for s in scopes if nu.within(span, nu.usable_hosts(s[1]))]
             if not inside:
                 self.error(rp + ("address",), f"{r['address']}, outside every scope's subnet",

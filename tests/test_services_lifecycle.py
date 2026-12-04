@@ -537,6 +537,22 @@ def test_forwarding_only_for_the_site_networks():
     assert "acl" not in render.corefile(bare())
 
 
+def test_forwarding_allows_relayed_dhcp_scopes():
+    """A relayed scope's clients get the DNS service IPs by default, so CoreDNS forwards for them too."""
+    doc = bare()
+    doc["spec"]["network"]["upstreamResolvers"] = ["10.0.0.1"]
+    doc["spec"]["dhcp"]["scopes"].append(
+        {"subnet": "10.40.0.0/24", "range": "10.40.0.100-10.40.0.199", "router": "10.40.0.1"})
+    nets = render.client_networks(doc)
+    assert "10.40.0.0/24" in nets and nets.count("10.30.110.0/24") == 1
+    assert nets[0] == "10.30.110.0/24" and nets[-1] == "127.0.0.0/8"
+    assert f"allow net {' '.join(nets)}\n        block\n" in render.corefile(doc)
+    # no DHCP served (DNS only): no scope is added
+    dns = copy.deepcopy(load_example("proxmox"))
+    dns["spec"]["dhcp"] = doc["spec"]["dhcp"]
+    assert "10.40.0.0/24" not in render.client_networks(dns)
+
+
 def test_lifecycle_cli(tmp_path, host, capsys):
     conf = conf_with(tmp_path, FULL)
     assert lifecycle.main(["down", str(conf)]) == 0

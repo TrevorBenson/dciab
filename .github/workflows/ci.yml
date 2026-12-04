@@ -1076,7 +1076,13 @@ jobs:
           answers 10.30.110.54 registry.dc3.example.com 10.30.110.5
           # DHCP is back too, with the leases it handed out before (from the state folder): Kea
           # loaded them, and the second client, asking first now, still gets its own address.
-          sudo podman logs dciab-services-kea 2>&1 | grep DHCPSRV_MEMFILE_LEASE_FILE_LOAD
+          # The unit is up once its containers start, which can be before Kea has loaded them.
+          for _ in $(seq 1 30); do
+            sudo podman logs dciab-services-kea 2>&1 | grep -q DHCPSRV_MEMFILE_LEASE_FILE_LOAD && break
+            sleep 1
+          done
+          sudo podman logs dciab-services-kea 2>&1 | grep DHCPSRV_MEMFILE_LEASE_FILE_LOAD \
+            || { echo "::error::Kea didn't load its leases within 30 s"; exit 1; }
           sudo grep -q "^$(awk 'NR == 2 {print $2 "," $1 ","}' "$RUNNER_TEMP/range-leases")" \
             /tmp/site/.dciab/state/services/kea-leases/kea-leases4.csv
           tac "$RUNNER_TEMP/range-leases" | while read -r mac ip; do

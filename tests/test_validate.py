@@ -1417,6 +1417,26 @@ def test_dhcp_range_router_and_subnet_checks(site):
     assert "overlaps network.nodes.cidr" in errors(report, "spec.dhcp.scopes[0].subnet")[0]["found"]
 
 
+@pytest.mark.parametrize("router,uses", [
+    ("10.30.110.25", "spec.clusters.mgmt.nodeIPRange"),
+    ("10.30.110.53", "spec.network.dnsServiceIPs[0]"),
+    ("10.30.110.5", "spec.bootstrap.address"),
+    ("10.30.110.7", "spec.hypervisors.hosts[1].address"),
+    ("10.30.110.10", "spec.clusters.mgmt.apiVIP"),
+])
+def test_dhcp_node_network_router_is_no_other_fields_address(site, router, uses):
+    """An explicit router on the node network is the gateway or an address nothing else uses (#410 review)."""
+    _, report = site.validate(dhcp_site(router=router))
+    [f] = errors(report, "spec.dhcp.scopes[0].router")
+    assert f"which {uses} uses" in f["found"], f
+
+
+def test_dhcp_node_network_router_may_be_the_gateway_or_unused(site):
+    for router in ("10.30.110.1", "10.30.110.254"):
+        _, report = site.validate(dhcp_site(router=router))
+        assert errors(report) == [], (router, errors(report))
+
+
 def test_dhcp_other_scopes_need_a_router_and_their_own_subnet(site):
     doc = load_example("proxmox-bare")
     scopes = doc["spec"]["dhcp"]["scopes"]
@@ -1492,6 +1512,27 @@ def test_dhcp_reservations_are_unique_and_outside_the_ranges(site):
         doc = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:02:00:02", name=name, address="10.30.110.61")
         _, report = site.validate(doc)
         assert errors(report, "spec.dhcp.reservations[1].name"), name
+
+
+def test_dhcp_reservation_is_no_scopes_dns_server(site):
+    """A reservation can't take an address any scope hands out as a DNS server (#410 review)."""
+    doc = load_example("proxmox-bare")
+    doc["spec"]["dhcp"]["scopes"].append({"subnet": "10.30.0.0/24", "range": "10.30.0.100-10.30.0.199",
+                                          "router": "10.30.0.1", "dnsServers": ["10.30.0.53"]})
+    reservation(doc, mac="b8:ca:3a:02:00:02", name="other", address="10.30.0.53")
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp.reservations[1].address")
+    assert "spec.dhcp.scopes[1].dnsServers[0] hands out (10.30.0.53)" in f["found"]
+    # Any scope's DNS server: one the node scope hands out, reserved in the relayed scope.
+    doc["spec"]["dhcp"]["scopes"][1]["dnsServers"] = ["10.30.110.53"]
+    doc["spec"]["dhcp"]["scopes"][0]["dnsServers"] = ["10.30.0.54"]
+    doc["spec"]["dhcp"]["reservations"][1]["address"] = "10.30.0.54"
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp.reservations[1].address")
+    assert "spec.dhcp.scopes[0].dnsServers[0] hands out" in f["found"]
+    doc["spec"]["dhcp"]["reservations"][1]["address"] = "10.30.0.60"
+    _, report = site.validate(doc)
+    assert errors(report) == []
 
 
 def test_dhcp_reservation_for_a_hypervisor_host_uses_its_mac_and_address(site):
