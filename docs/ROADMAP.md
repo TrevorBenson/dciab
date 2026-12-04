@@ -24,13 +24,13 @@ Moving clusters between platforms (vSphere to Proxmox VE or back) joins `r1` onl
 
 - [x] `schema/dciab.schema.json`
 - [x] `dciab validate`: schema and offline semantic checks
-- [x] `dciab validate --live`: live checks (hypervisor, BMC Redfish, NTP, upstream DNS, ARP probes for unused addresses); not yet run against real infrastructure
+- [x] `dciab validate --live`: live checks (hypervisor, BMC Redfish, NTP, upstream DNS, ARP probes for unused addresses); the Proxmox VE token check runs on real Proxmox VE in CI, the rest not yet run against real infrastructure
 - [x] `bundle.lock` with pinned versions (digests come with the build pipeline)
 - [x] `capi-clusterclasses` chart: `r1` classes (draft until `r1` GA; see [VERSIONING.md](VERSIONING.md)) for vSphere, Proxmox and Metal3
 - [x] `capi-cluster` chart
 - [x] `dciab cluster-values`: capi-cluster values for MGMT, INFRA and workload clusters, generated from the site config
 - [x] ClusterClass end-to-end test: CAPI and all providers on kind, one Cluster per class, generated objects verified (no infrastructure)
-- [x] Archive build pipeline (`build/README.md` in the source repository; not shipped in the archive): image inventory, image pull, charts, providers, binaries, checksums, SBOMs, packaging and signing (`dciab verify-archive`), and the node disks (`archive.py nodes`) from their published pins
+- [x] Archive build pipeline (`build/README.md` in the source repository; not shipped in the archive): image inventory, image pull, charts, providers, binaries, checksums, SBOMs, packaging and signing (`dciab verify-archive`), and the node disks (`archive.py nodes`) from their published pins (Proxmox VE now; the others with their lanes)
 - [x] A release workflow that tags `v`+`VERSION` (`vN.0.0-alpha.M`, `vN.0.0-beta.M`, `vN.0.0`) and creates the GitHub release named `rNalphaM`, `rNbetaM` or `rN` ([VERSIONING.md](VERSIONING.md), [RELEASING.md](RELEASING.md)). Dispatch only, dry run by default. Built, and its dry run on `main` builds, signs and verifies the full archive; no release cut yet
 
 ### Node images and the first cluster
@@ -39,7 +39,7 @@ Moving clusters between platforms (vSphere to Proxmox VE or back) joins `r1` onl
 - [x] First Proxmox template built and verified
 - [x] Cilium install for any cluster (`addons/cilium`), with kube-proxy replaced
 - [x] Real-cluster spike on Proxmox from the template (a 3+1 cluster on the bootc template with Cilium, node replacement without `/readyz` failures)
-- [ ] Node images in the archive: the Proxmox VE disk is built, published, pinned and pulled into the payload (`archive.py nodes`); vSphere and Metal3 disks with their lanes
+- [x] Node images in the archive: the Proxmox VE disk is built, published, pinned and pulled into the payload (`archive.py nodes`). The vSphere disk comes with the vSphere lane (vSphere node template, below), the Metal3 disk with Metal3 in `r1beta`
 - [x] `dciab templates`: the Proxmox VE node template published from the archive's node disk through the API only (sha256 checked against `nodes.yaml`; kept when it is there, never overwritten without `--replace`), as root on a host `dciab hypervisors` installed or with a token of its own (`platform.proxmox.templateImport`) ([TEMPLATES.md](TEMPLATES.md)). Unit tests in CI, and the emulated hypervisors workflow publishes with it as root on a real Proxmox VE install (published, then kept); the lab's `lab-template.yml` publishes with its own token from a built payload
 - [x] Remove the image-builder recipe and the classes' containerd mirror files, now that a cluster passes on the bootc template (see Decisions)
 
@@ -60,7 +60,7 @@ Decided in [ADR 0001](adr/0001-day0-hypervisors-and-services.md).
 
 - [x] Config: `spec.hypervisors` and `spec.time` (which replaced `spec.bootstrap.ntp` and `network.ntpServers`, ADR 0010), with `validate` checks
 - [x] `bundle.lock`: Proxmox VE installer pinned; ESXi entry (not shipped); Day 0 service images
-- [x] Day 0 image digests pinned (CoreDNS, Caddy, chrony base)
+- [x] Day 0 image digests pinned (CoreDNS, Caddy, Kea, chrony base)
 - [x] DCiaB's chrony image published by CI and pinned (`day0.images.chrony`), so the archive ships it
 - [x] `dciab services`: CoreDNS, chrony and Caddy as one pod on the DNS service IPs
 - [x] `dciab services` lifecycle: config changes, teardown (`--down`), forwarding only for the site's networks
@@ -79,7 +79,7 @@ Decided in [ADR 0001](adr/0001-day0-hypervisors-and-services.md).
 - [x] `dciab status`: read-only report of the Day 0 pod (full, or DNS-only from seed, with its DNS answer checked), the platform CA and registry certificate, the seed registry, the bootstrap cluster and where MGMT's Cluster lives
 - [x] `dciab seed`: platform CA (generated with its key age-encrypted, or imported), read-only Zot loaded from the payload, kind pulling through it, providers and ClusterClasses from the payload, DNS for `registry.<domain>`; `--remove` undoes it on the host ([SEED.md](SEED.md))
 - [x] Minimal INFRA for Day 0: none. Neither Day 0 nor the pivot needs an INFRA service: MGMT may depend only on the site and the bootstrap host (ADR 0008, decision 2), which keeps serving its images and DNS (and time, unless the site serves it) until `r1beta` ([MGMT.md](MGMT.md#what-mgmt-needs-from-infra-nothing))
-- [x] `dciab mgmt`: builds MGMT, installs Cilium and the providers, and moves Cluster API into MGMT; picks up `dciab seed`'s kubeconfig and trust bundle and runs offline from the payload (CI runs seed then mgmt up to the Cluster, and the lab CI runs it end to end on Proxmox VE). On vSphere, the cloud provider (CPI) is installed before Cilium (`addons/vsphere-cpi`, the `cpi` step)
+- [x] `dciab mgmt`: builds MGMT, installs Cilium and the providers, and moves Cluster API into MGMT; picks up `dciab seed`'s kubeconfig and trust bundle and runs offline from the payload (CI runs seed then mgmt up to the Cluster, and on Proxmox VE end to end: MGMT built, Cluster API moved, a node replaced, a re-run changing nothing). On vSphere, the cloud provider (CPI) is installed before Cilium (`addons/vsphere-cpi`, the `cpi` step)
 
 ### vSphere lane (best-effort in `r1alpha`, required in `r1beta`)
 
