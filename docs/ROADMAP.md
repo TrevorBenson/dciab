@@ -50,7 +50,7 @@ Decided in [ADR 0002](adr/0002-bootstrap-appliance-on-ventoy.md).
 - [x] Config: `bootstrap.interface` by name or MAC; `bootstrap.managementVLAN`; `bootstrap.workDisk`
 - [x] Recipes under evaluation: `images/bootstrap-bootc/` (appliance installer ISO), `images/usb/` (Ventoy stick)
 - [ ] Spike: unattended install of server zero from the stick with Secure Boot on, first boot from `dciab.yaml`, a short end-to-end check, installers from the same stick
-- [x] Day 0 images loaded once from the payload, verified by digest: `dciab media`'s preload step loads CoreDNS, Caddy, chrony, Zot and the pve-assistant from the copy's payload into root's storage, so `dciab services`, `dciab seed` (Zot) and `dciab hypervisors` (the pve-assistant) use them and fall back to the payload only when root's storage lacks one; the appliance image carries none (#233)
+- [x] Day 0 images loaded once from the payload, verified by digest: `dciab media`'s preload step loads CoreDNS, Caddy, chrony, Kea, Zot and the pve-assistant from the copy's payload into root's storage, so `dciab services`, `dciab seed` (Zot) and `dciab hypervisors` (the pve-assistant) use them and fall back to the payload only when root's storage lacks one; the appliance image carries none (#233)
 - [x] `dciab media`: copy the USB payload to the work disk, and run the bootstrap's heavy state from it ([MEDIA.md](MEDIA.md))
 - [ ] The bootstrap host survives a reboot: service addresses, firewall rules, the services pod and the seed registry come back (systemd and Quadlet units, proven in CI by a simulated reboot; built, real reboot on the appliance pending)
 
@@ -64,7 +64,7 @@ Decided in [ADR 0001](adr/0001-day0-hypervisors-and-services.md).
 - [x] DCiaB's chrony image published by CI and pinned (`day0.images.chrony`), so the archive ships it
 - [x] `dciab services`: CoreDNS, chrony and Caddy as one pod on the DNS service IPs
 - [x] `dciab services` lifecycle: config changes, teardown (`--down`), forwarding only for the site's networks
-- [ ] Day 0 DHCP on the bootstrap host, for sites that need it and have none (for example PXE installs or BMC addressing); Redfish virtual media installs need none
+- [x] Day 0 DHCP on the bootstrap host, for sites that need it and have none (`spec.dhcp`, ADR 0001 amendment 3): Kea in the `dciab services` pod, with scopes, reservations by MAC (each with a DNS name) and `validate` checks; CI's services job gets live leases. Redfish virtual media installs need none. Proxy mode (PXE options beside the site's DHCP) is refused until PXE exists (#402)
 - [x] `dciab hypervisors` for Proxmox VE, first part: answer files inside per-host installer ISOs (served only to each host's BMC), root password from the config or generated and sealed with age, Redfish virtual media boot, wait for the install ([docs/HYPERVISORS.md](HYPERVISORS.md); ADR 0001 amendment 1)
 - [x] The CAPMOX API token's exact Proxmox VE privileges, one role per path, checked by `dciab validate --live` ([docs/PROXMOX.md](PROXMOX.md))
 - [x] `dciab hypervisors` reinstall guard: the Proxmox VE API's answer, not an open port; OS boot entries and `--first-install` for hosts without an install record ([docs/HYPERVISORS.md](HYPERVISORS.md#the-reinstall-guard))
@@ -101,6 +101,7 @@ Runs in parallel once an ESXi lab is available; otherwise it moves to `r1beta`.
 ### Pivot from the bootstrap host
 
 - [ ] MGMT services: Metal3 (BMO + Ironic), PowerDNS, Kea, NetBox, and the DNS handoff; the engine, lease and image-cache questions of ADR 0008 decision 4a
+- [ ] Day 0 DHCP pivots to Kea on MGMT, or to the site's DHCP: `spec.dhcp`'s scopes and reservations move with their leases, and `dciab services` stops serving them
 - [ ] Production NTP on MGMT (`spec.time`, ADR 0010 decision 9)
 - [ ] Hypervisors joined to their manager: Proxmox VE nodes to Proxmox Datacenter Manager, ESXi hosts to vCenter. Until then DCiaB talks to each hypervisor's API directly (`r1` for vCenter if the vSphere lane starts in `r1beta`)
 - [ ] Proxmox VE clustering and shared storage across hosts installed by `dciab hypervisors` ([ADR 0010](adr/0010-failure-domains.md)); ends the `r1alpha` single-host limitation

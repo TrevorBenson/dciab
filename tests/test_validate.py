@@ -1356,3 +1356,198 @@ def test_a_proxmox_ve_that_already_ran_is_not_pending(site):
     by_path = {e["path"]: e for e in errors(report)}
     assert "wasn't installed by DCiaB" in by_path["spec.platform.proxmox.tlsFingerprint"]["found"]
     assert "docs/PROXMOX.md" in by_path["spec.platform.proxmox.credentials.tokenSecret.file"]["fix"]
+
+
+# --- Day 0 DHCP (spec.dhcp, ADR 0001 amendment 3) ---------------------------------
+
+def dhcp_site(**scope):
+    doc = load_example("proxmox-bare")
+    doc["spec"]["dhcp"]["scopes"][0].update(scope)
+    return doc
+
+
+def test_dhcp_is_optional_and_needs_spec_hypervisors(site):
+    doc = load_example("proxmox-bare")
+    del doc["spec"]["dhcp"]
+    _, report = site.validate(doc)
+    assert not [f for f in report["findings"] if f["path"].startswith("spec.dhcp")]
+    doc = load_example("proxmox")
+    doc["spec"]["dhcp"] = load_example("proxmox-bare")["spec"]["dhcp"]
+    doc["spec"]["dhcp"]["scopes"][0] = {"subnet": "10.20.110.0/24", "range": "10.20.110.150-10.20.110.159"}
+    doc["spec"]["dhcp"]["reservations"] = []
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp")
+    assert "spec.hypervisors" in f["fix"]
+
+
+def test_dhcp_proxy_mode_is_refused_until_it_is_built(site):
+    doc = load_example("proxmox-bare")
+    doc["spec"]["dhcp"] = {"mode": "proxy", "proxy": {"subnets": ["10.30.110.0/24"]}}
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp.mode")
+    assert "not built yet (#402)" in f["fix"]
+    # The schema keeps the two modes apart.
+    doc["spec"]["dhcp"]["scopes"] = [{"subnet": "10.30.110.0/24", "range": "10.30.110.100-10.30.110.149"}]
+    _, report = site.validate(doc)
+    assert errors(report) and report["valid"] is False
+
+
+@pytest.mark.parametrize("rng,holds", [
+    ("10.30.110.50-10.30.110.53", "spec.network.dnsServiceIPs[0]"),
+    ("10.30.110.2-10.30.110.5", "spec.bootstrap.address"),
+    ("10.30.110.1-10.30.110.4", "spec.network.nodes.gateway"),
+    ("10.30.110.8-10.30.110.9", "spec.hypervisors.hosts[2].address"),
+    ("10.30.110.195-10.30.110.205", "spec.clusters.mgmt.lbPool"),
+    ("10.30.110.25-10.30.110.26", "spec.clusters.mgmt.nodeIPRange"),
+])
+def test_dhcp_range_holds_no_address_the_config_uses(site, rng, holds):
+    _, report = site.validate(dhcp_site(range=rng))
+    found = errors(report, "spec.dhcp.scopes[0].range")
+    assert any(holds in f["found"] for f in found), found
+
+
+def test_dhcp_range_router_and_subnet_checks(site):
+    _, report = site.validate(dhcp_site(range="10.30.110.250-10.30.111.5"))
+    assert "outside 10.30.110.0/24" in errors(report, "spec.dhcp.scopes[0].range")[0]["found"]
+    _, report = site.validate(dhcp_site(router="10.30.110.120"))
+    assert "inside range" in errors(report, "spec.dhcp.scopes[0].router")[0]["found"]
+    _, report = site.validate(dhcp_site(router="10.30.111.1"))
+    assert "outside" in errors(report, "spec.dhcp.scopes[0].router")[0]["found"]
+    _, report = site.validate(dhcp_site(subnet="10.30.110.0/25", range="10.30.110.100-10.30.110.120"))
+    assert "overlaps network.nodes.cidr" in errors(report, "spec.dhcp.scopes[0].subnet")[0]["found"]
+
+
+@pytest.mark.parametrize("router,uses", [
+    ("10.30.110.25", "spec.clusters.mgmt.nodeIPRange"),
+    ("10.30.110.53", "spec.network.dnsServiceIPs[0]"),
+    ("10.30.110.5", "spec.bootstrap.address"),
+    ("10.30.110.7", "spec.hypervisors.hosts[1].address"),
+    ("10.30.110.10", "spec.clusters.mgmt.apiVIP"),
+])
+def test_dhcp_node_network_router_is_no_other_fields_address(site, router, uses):
+    """An explicit router on the node network is the gateway or an address nothing else uses (#410 review)."""
+    _, report = site.validate(dhcp_site(router=router))
+    [f] = errors(report, "spec.dhcp.scopes[0].router")
+    assert f"which {uses} uses" in f["found"], f
+
+
+def test_dhcp_node_network_router_may_be_the_gateway_or_unused(site):
+    for router in ("10.30.110.1", "10.30.110.254"):
+        _, report = site.validate(dhcp_site(router=router))
+        assert errors(report) == [], (router, errors(report))
+
+
+def test_dhcp_other_scopes_need_a_router_and_their_own_subnet(site):
+    doc = load_example("proxmox-bare")
+    scopes = doc["spec"]["dhcp"]["scopes"]
+    scopes.append({"subnet": "10.30.0.0/24", "range": "10.30.0.100-10.30.0.199"})
+    _, report = site.validate(doc)
+    assert "set router" in errors(report, "spec.dhcp.scopes[1]")[0]["fix"]
+    scopes[1]["router"] = "10.30.0.1"
+    _, report = site.validate(doc)
+    assert errors(report) == []
+    scopes.append({"subnet": "10.30.0.128/25", "range": "10.30.0.200-10.30.0.210", "router": "10.30.0.129"})
+    _, report = site.validate(doc)
+    assert "overlaps spec.dhcp.scopes[1]" in errors(report, "spec.dhcp.scopes[2].subnet")[0]["found"]
+    scopes[2] = {"subnet": "10.240.0.0/24", "range": "10.240.0.10-10.240.0.20", "router": "10.240.0.1"}
+    _, report = site.validate(doc)
+    assert "spec.clusters.mgmt.podCIDR" in errors(report, "spec.dhcp.scopes[2].subnet")[0]["found"]
+
+
+def test_dhcp_ranges_hold_no_bmc_address_and_no_scope_dns_server(site):
+    """A BMC given by IP and a DNS server a scope hands out are claims on every scope's range,
+    whatever its subnet (the BMC network may have a relayed scope); reservations aren't
+    checked against BMCs (#410 review)."""
+    doc = load_example("proxmox-bare")
+    scopes = doc["spec"]["dhcp"]["scopes"]
+    scopes.append({"subnet": "10.30.0.0/24", "range": "10.30.0.20-10.30.0.29", "router": "10.30.0.1"})
+    _, report = site.validate(doc)
+    found = [f["found"] for f in errors(report, "spec.dhcp.scopes[1].range")]
+    assert sorted(found) == [f"10.30.0.20-10.30.0.29, which holds spec.hypervisors.hosts[{i}].bmc.address (10.30.0.2{i + 1})"
+                             for i in range(3)]
+    assert not errors(report, "spec.dhcp.scopes[0].range")
+    # A BMC name (not an address) and one with a port.
+    hosts = doc["spec"]["hypervisors"]["hosts"]
+    hosts[0]["bmc"]["address"] = "redfish-virtualmedia+https://bmc-pve01.example.com/redfish/v1/Systems/1"
+    hosts[1]["bmc"]["address"] = "redfish-virtualmedia+https://10.30.0.22:8443/redfish/v1/Systems/1"
+    hosts[2]["bmc"]["address"] = "redfish-virtualmedia+https://10.30.0.99/redfish/v1/Systems/1"
+    _, report = site.validate(doc)
+    found = [f["found"] for f in errors(report, "spec.dhcp.scopes[1].range")]
+    assert found == ["10.30.0.20-10.30.0.29, which holds spec.hypervisors.hosts[1].bmc.address (10.30.0.22)"]
+    # A reservation may take a BMC's address (that's how a BMC gets it over DHCP).
+    scopes[1]["range"] = "10.30.0.100-10.30.0.199"
+    reservation(doc, mac="B8:CA:3A:04:00:02", name="bmc-pve02", address="10.30.0.22")
+    _, report = site.validate(doc)
+    assert errors(report) == []
+    # A scope's own DNS servers outside its range.
+    scopes[0]["dnsServers"] = ["10.30.110.120"]
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp.scopes[0].range")
+    assert "holds spec.dhcp.scopes[0].dnsServers[0] (10.30.110.120)" in f["found"]
+
+
+def reservation(doc, **r):
+    doc["spec"]["dhcp"]["reservations"].append(r)
+    return doc
+
+
+def test_dhcp_reservations_are_unique_and_outside_the_ranges(site):
+    doc = reservation(load_example("proxmox-bare"), mac="B8:CA:3A:02:00:01", name="console02", address="10.30.110.61")
+    _, report = site.validate(doc)
+    assert "already has it" in errors(report, "spec.dhcp.reservations[1].mac")[0]["fix"]
+    doc = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:02:00:02", name="console01", address="10.30.110.61")
+    _, report = site.validate(doc)
+    assert "own name" in errors(report, "spec.dhcp.reservations[1].name")[0]["fix"]
+    doc = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:02:00:02", name="console02", address="10.30.110.60")
+    _, report = site.validate(doc)
+    assert "own address" in errors(report, "spec.dhcp.reservations[1].address")[0]["fix"]
+    for address, found in (("10.30.110.120", "inside spec.dhcp.scopes[0].range"),
+                           ("10.30.111.9", "outside every scope's subnet"),
+                           ("10.30.110.53", "spec.network.dnsServiceIPs[0]"),
+                           ("10.30.110.10", "spec.clusters.mgmt.apiVIP")):
+        doc = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:02:00:02", name="console02", address=address)
+        _, report = site.validate(doc)
+        assert any(found in f["found"] for f in errors(report, "spec.dhcp.reservations[1].address")), (address, report)
+    for name in ("registry", "pve02"):
+        doc = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:02:00:02", name=name, address="10.30.110.61")
+        _, report = site.validate(doc)
+        assert errors(report, "spec.dhcp.reservations[1].name"), name
+
+
+def test_dhcp_reservation_is_no_scopes_dns_server(site):
+    """A reservation can't take an address any scope hands out as a DNS server (#410 review)."""
+    doc = load_example("proxmox-bare")
+    doc["spec"]["dhcp"]["scopes"].append({"subnet": "10.30.0.0/24", "range": "10.30.0.100-10.30.0.199",
+                                          "router": "10.30.0.1", "dnsServers": ["10.30.0.53"]})
+    reservation(doc, mac="b8:ca:3a:02:00:02", name="other", address="10.30.0.53")
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp.reservations[1].address")
+    assert "spec.dhcp.scopes[1].dnsServers[0] hands out (10.30.0.53)" in f["found"]
+    # Any scope's DNS server: one the node scope hands out, reserved in the relayed scope.
+    doc["spec"]["dhcp"]["scopes"][1]["dnsServers"] = ["10.30.110.53"]
+    doc["spec"]["dhcp"]["scopes"][0]["dnsServers"] = ["10.30.0.54"]
+    doc["spec"]["dhcp"]["reservations"][1]["address"] = "10.30.0.54"
+    _, report = site.validate(doc)
+    [f] = errors(report, "spec.dhcp.reservations[1].address")
+    assert "spec.dhcp.scopes[0].dnsServers[0] hands out" in f["found"]
+    doc["spec"]["dhcp"]["reservations"][1]["address"] = "10.30.0.60"
+    _, report = site.validate(doc)
+    assert errors(report) == []
+
+
+def test_dhcp_reservation_for_a_hypervisor_host_uses_its_mac_and_address(site):
+    ok = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:01:03:01", name="pve01", address="10.30.110.6")
+    _, report = site.validate(ok)
+    assert errors(report) == []
+    doc = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:01:03:01", name="pve01", address="10.30.110.61")
+    _, report = site.validate(doc)
+    assert "use pve01's address, 10.30.110.6" in errors(report, "spec.dhcp.reservations[1].address")[0]["fix"]
+    doc = reservation(load_example("proxmox-bare"), mac="b8:ca:3a:02:00:09", name="other", address="10.30.110.6")
+    _, report = site.validate(doc)
+    assert any("spec.hypervisors.hosts[0].address" in f["found"]
+               for f in errors(report, "spec.dhcp.reservations[1].address"))
+
+
+def test_dhcp_lease_time_is_bounded_by_the_schema(site):
+    _, report = site.validate(dhcp_site(leaseTime=30))
+    assert errors(report) and report["valid"] is False

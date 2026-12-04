@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 import struct
 import urllib.request
@@ -126,3 +127,56 @@ def http(url: str, timeout: float = 2.0) -> bool:
             return r.status == 200
     except OSError:
         return False
+
+
+# Kea's log lines that say it holds no DHCP socket (DHCP4_STARTED comes even then).
+KEA_NO_SOCKETS = ("DHCPSRV_NO_SOCKETS_OPEN", "DHCP4_OPEN_SOCKETS_FAILED", "DHCPSRV_OPEN_SOCKET_FAIL")
+_SS_LOCAL = re.compile(r"^\S+\s+\d+\s+\d+\s+(\S+):(\d+)\s+\S+(?:\s+(.*))?$")
+
+
+def udp_holders(ss_out: str, port: int = 67) -> List[Tuple[str, List[str]]]:
+    """(local address, process names) for each UDP socket on port in `ss -H -ulnp` output.
+    The address loses any %interface (SO_BINDTODEVICE) and IPv6 brackets; a socket ss can't
+    name a process for (not root) has no names."""
+    out = []
+    for line in ss_out.splitlines():
+        m = _SS_LOCAL.match(line.strip())
+        if not m or int(m.group(2)) != port:
+            continue
+        addr = m.group(1).split("%", 1)[0].strip("[]")
+        out.append((addr, re.findall(r'\("([^"]+)",pid=', m.group(3) or "")))
+    return out
+
+
+def kea_bound(ss_out: str, address: str) -> bool:
+    """kea-dhcp4 holds UDP 67 on address (with raw sockets, its socket that keeps the port), or
+    on every address."""
+    return any("kea-dhcp4" in names and addr in (address, "0.0.0.0", "*")
+               for addr, names in udp_holders(ss_out))
+
+
+def others_on_dhcp(ss_out: str) -> List[str]:
+    """'<address> (<processes>)' for each UDP 67 socket that isn't Kea's."""
+    return [f"{addr} ({', '.join(names) or 'unknown process'})"
+            for addr, names in udp_holders(ss_out) if "kea-dhcp4" not in names]
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """python3 -m dciab_services.probe kea-bound ADDRESS | dhcp-others, `ss -H -ulnp` on stdin.
+    kea-bound exits 0 when Kea holds UDP 67 on ADDRESS; dhcp-others prints the other holders."""
+    import sys
+    args = sys.argv[1:] if argv is None else argv
+    ss_out = sys.stdin.read()
+    if args[:1] == ["kea-bound"] and len(args) == 2:
+        return 0 if kea_bound(ss_out, args[1]) else 1
+    if args == ["dhcp-others"]:
+        for line in others_on_dhcp(ss_out):
+            print(line)
+        return 0
+    print("usage: python3 -m dciab_services.probe kea-bound ADDRESS | dhcp-others  (ss -H -ulnp on stdin)",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

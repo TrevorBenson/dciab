@@ -510,8 +510,11 @@ def test_record_file_is_private(tmp_path, host):
 
 
 def test_wanted_ports_follow_the_config():
-    assert render.ports(bare()) == ["53/udp", "53/tcp", "80/tcp", "123/udp"]
-    no_ntp = bare()
+    assert render.ports(bare()) == ["53/udp", "53/tcp", "80/tcp", "123/udp", "67/udp"]   # the example has spec.dhcp
+    no_dhcp = bare()
+    del no_dhcp["spec"]["dhcp"]
+    assert render.ports(no_dhcp) == ["53/udp", "53/tcp", "80/tcp", "123/udp"]
+    no_ntp = no_dhcp
     no_ntp["spec"]["time"] = {"servedBy": "site", "servers": ["10.30.0.123"]}
     assert render.ports(no_ntp) == ["53/udp", "53/tcp", "80/tcp"]
     assert render.ports(load_example("proxmox")) == ["53/udp", "53/tcp"]
@@ -532,6 +535,22 @@ def test_forwarding_only_for_the_site_networks():
     assert "cache" not in core
     # an isolated site forwards nothing, so there is no forwarding block to guard
     assert "acl" not in render.corefile(bare())
+
+
+def test_forwarding_allows_relayed_dhcp_scopes():
+    """A relayed scope's clients get the DNS service IPs by default, so CoreDNS forwards for them too."""
+    doc = bare()
+    doc["spec"]["network"]["upstreamResolvers"] = ["10.0.0.1"]
+    doc["spec"]["dhcp"]["scopes"].append(
+        {"subnet": "10.40.0.0/24", "range": "10.40.0.100-10.40.0.199", "router": "10.40.0.1"})
+    nets = render.client_networks(doc)
+    assert "10.40.0.0/24" in nets and nets.count("10.30.110.0/24") == 1
+    assert nets[0] == "10.30.110.0/24" and nets[-1] == "127.0.0.0/8"
+    assert f"allow net {' '.join(nets)}\n        block\n" in render.corefile(doc)
+    # no DHCP served (DNS only): no scope is added
+    dns = copy.deepcopy(load_example("proxmox"))
+    dns["spec"]["dhcp"] = doc["spec"]["dhcp"]
+    assert "10.40.0.0/24" not in render.client_networks(dns)
 
 
 def test_lifecycle_cli(tmp_path, host, capsys):

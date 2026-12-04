@@ -1,6 +1,10 @@
 """dciab services helper, called by lib/steps/services.sh.
 
-    python3 -m dciab_services --root ROOT CONFIG --state DIR [--isos DIR] [--payload DIR] ACTION
+    python3 -m dciab_services --root ROOT CONFIG --state DIR [--isos DIR] [--payload DIR]
+        [--dhcp-nic NIC] ACTION
+
+--dhcp-nic: the interface that holds spec.bootstrap.address, which Kea's file names (services.sh
+finds it and passes it to every action, so env's FINGERPRINT matches what write and apply write).
 
 Actions:
   env     shell assignments the step reads (eval): interface, addresses, images, paths
@@ -17,8 +21,9 @@ Actions:
           when served
   prune   only the last part of apply
 
-Sites without spec.hypervisors get DNS only (render.dns_only). With --payload, env also
-gives each image's name in the payload's OCI layout (IMAGE_LAYOUTS, same order as IMAGES).
+Sites without spec.hypervisors get DNS only (render.dns_only). With spec.dhcp the pod also runs
+Kea (render.dhcp); env's DHCP says so. With --payload, env also gives each image's name in the
+payload's OCI layout (IMAGE_LAYOUTS, same order as IMAGES).
 
 Exit codes: 0 done, 1 the config can't produce the services or a check failed, 2 could not run.
 """
@@ -114,11 +119,12 @@ def _inputs(root: Path, doc: dict):
 
 def pod_images(doc: dict, images: Dict[str, str]) -> List[str]:
     """The pinned images the step needs, chrony's among them when the site needs NTP (unless
-    DCIAB_CHRONY_IMAGE names a local one)."""
+    DCIAB_CHRONY_IMAGE names a local one), and Kea's with spec.dhcp."""
     if render.dns_only(doc):
         return [images["coredns"]]
     chrony = render.chrony_confs(doc) and not os.environ.get("DCIAB_CHRONY_IMAGE")
-    return [images["coredns"], images["caddy"]] + ([images["chrony"]] if chrony else [])
+    return [images["coredns"], images["caddy"]] + ([images["chrony"]] if chrony else []) \
+        + ([images["kea"]] if render.dhcp(doc) else [])
 
 
 def layout_names(payload: Path, refs: List[str]) -> List[str]:
@@ -128,12 +134,16 @@ def layout_names(payload: Path, refs: List[str]) -> List[str]:
     return [find_image(found, ref)["name"] for ref in refs]
 
 
-def _files(doc: dict, root: Path, paths: Paths) -> Dict[str, str]:
+def _files(doc: dict, root: Path, paths: Paths, dhcp_nic: Optional[str] = None) -> Dict[str, str]:
     images, chrony = _inputs(root, doc)
-    return render.render(doc, images, chrony, str(paths.conf), str(paths.isos), str(paths.host_isos))
+    return render.render(doc, images, chrony, str(paths.conf), str(paths.isos), str(paths.host_isos),
+                         dhcp_nic=dhcp_nic)
 
 
 STAGE = ".staged"
+# Rendered files that come and go with the config (zones, chrony's and Kea's configs): one no
+# longer rendered is removed. Kea's leases (render.LEASES_DIR) are state and never match.
+RENDERED_PREFIXES = ("coredns/zones/", "chrony-", "kea/")
 
 
 def _write_file(p: Path, text: str) -> None:
@@ -163,7 +173,7 @@ def write(files: Dict[str, str], conf: Path) -> List[str]:
         changed.append(rel)
     for p in sorted(conf.rglob("*")):
         rel = p.relative_to(conf).as_posix()
-        if p.is_file() and rel not in files and (rel.startswith("coredns/zones/") or rel.startswith("chrony-")):
+        if p.is_file() and rel not in files and rel.startswith(RENDERED_PREFIXES):
             p.unlink()
             changed.append(f"{rel} (removed)")
     return changed
@@ -205,7 +215,7 @@ def apply_files(files: Dict[str, str], conf: Path) -> List[str]:
         rel = p.relative_to(conf).as_posix()
         if rel.startswith(STAGE + "/") or rel == STAGE:
             continue
-        if p.is_file() and rel not in files and (rel.startswith("coredns/zones/") or rel.startswith("chrony-")):
+        if p.is_file() and rel not in files and rel.startswith(RENDERED_PREFIXES):
             p.unlink()
             changed.append(f"{rel} (removed)")
     if staged_dir.exists():
@@ -279,6 +289,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--isos", help="installer ISOs to serve (default: workDisk.path/isos, else <state>/isos)")
     ap.add_argument("--payload", help="the archive's payload: images come from its OCI layout")
     ap.add_argument("--nic", help="prune: the bootstrap interface's name")
+    ap.add_argument("--dhcp-nic", help="the interface that holds spec.bootstrap.address, where Kea listens "
+                    "(services.sh finds it; with a tagged management VLAN, the VLAN interface)")
     ap.add_argument("--zone", default="", help="prune: its firewalld zone (empty: firewalld isn't running)")
     ap.add_argument("--units", action="store_true", help="apply: write the systemd and Quadlet units")
     ap.add_argument("--graphroot", help="apply: container storage, a mount the pod's unit waits for")
@@ -299,7 +311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     doc = _load(Path(args.config), root, Path(args.state), held_is_pending=True, notes=args.action == "env")
     paths = Paths(doc, Path(args.state), args.isos)
     try:
-        files = _files(doc, root, paths)
+        files = _files(doc, root, paths, args.dhcp_nic)
     except render.ServicesError as exc:
         print(f"dciab services: {exc}", file=sys.stderr)
         return 1
@@ -323,6 +335,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "SERVICE_IPS": " ".join(net["serviceIPs"]),
             "BOOTSTRAP_ADDRESS": net["bootstrapAddress"],
             "NTP": "1" if net["ntp"] else "0",
+            "DHCP": "1" if net["dhcp"] else "0",
             "IMAGES": " ".join(refs),
             "IMAGE_LAYOUTS": " ".join(layouts),
             "CHRONY_IMAGE": chrony or "",

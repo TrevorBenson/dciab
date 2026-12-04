@@ -932,13 +932,14 @@ jobs:
       - run: python hack/check_image_digests.py
 
   services:
-    # dciab services for real: rootful podman, the pod on a dummy interface that carries
-    # examples/proxmox-bare.yaml's bootstrap NIC (by MAC) and address.
-    name: dciab services (rootful podman pod, DNS/NTP/HTTP)
+    # dciab services for real: rootful podman, the pod on a bridge that carries
+    # examples/proxmox-bare.yaml's bootstrap NIC (by MAC) and address. A veth from the bridge into
+    # a network namespace is a client on the node network, which gets DHCP leases from the pod.
+    name: dciab services (rootful podman pod, DNS/NTP/HTTP/DHCP)
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/dockerhub-mirror
@@ -946,7 +947,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y -q python3-yaml python3-jsonschema dnsutils firewalld
+          sudo apt-get install -y -q python3-yaml python3-jsonschema dnsutils firewalld busybox-static
           sudo systemctl disable --now firewalld
       - name: This branch's chrony image (job day0-chrony publishes it on main)
         run: |
@@ -958,7 +959,7 @@ jobs:
           echo "DCIAB_CHRONY_IMAGE=$img" >> "$GITHUB_ENV"
       - name: firewalld runs, as on the bootstrap host
         run: sudo systemctl enable --now firewalld && sudo firewall-cmd --state
-      - name: Site and dummy interface
+      - name: Site, and the node network as a bridge with a client namespace on it
         run: |
           set -euo pipefail
           mkdir -p /tmp/site
@@ -970,9 +971,18 @@ jobs:
           done
           # validate reads the imported intermediate, so it must be a real CA certificate.
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout /dev/null -subj /CN=dciab-ci -days 3650 -addext basicConstraints=critical,CA:TRUE -out /tmp/site/secrets/pki/intermediate.crt 2>/dev/null
-          sudo ip link add dciab0 type dummy
+          sudo ip link add dciab0 type bridge
           sudo ip link set dciab0 address b8:ca:3a:00:00:05 up
           sudo ip addr add 10.30.110.5/24 dev dciab0
+          # The DHCP client: dhcpc in namespace client, its peer a port of the bridge.
+          sudo ip netns add client
+          sudo ip link add dhcph type veth peer name dhcpc
+          sudo ip link set dhcph master dciab0 up
+          sudo ip link set dhcpc netns client
+          # Up now: a bridge whose only port is down has no carrier, and Kea won't open a socket
+          # on an interface that isn't running (a real bootstrap NIC has its link).
+          sudo ip -n client link set dhcpc up
+          sudo ip -n client link set lo up
           DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder ./dciab services /tmp/site/dciab.yaml --print
       - name: dciab services
         run: sudo DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_CHRONY_IMAGE="$DCIAB_CHRONY_IMAGE" ./dciab services /tmp/site/dciab.yaml
@@ -999,6 +1009,38 @@ jobs:
           for ip in 10.30.110.53 10.30.110.54; do
             PYTHONPATH=lib python3 -c "import sys; from dciab_services import probe; s = probe.ntp(sys.argv[1]); print(sys.argv[1], 'stratum', s); sys.exit(0 if s and s < 16 else 1)" "$ip"
           done
+      - name: DHCP leases from the pod, by reservation and from the range
+        run: |
+          set -euo pipefail
+          printf '#!/bin/sh\n[ "$1" = bound ] && echo "ip=$ip router=$router dns=$dns domain=$domain hostname=$hostname"\nexit 0\n' > "$RUNNER_TEMP/udhcpc.sh"
+          chmod +x "$RUNNER_TEMP/udhcpc.sh"
+          lease() {   # lease <MAC>: one full exchange (discover, offer, request, ack) from the client namespace
+            sudo ip -n client link set dhcpc down
+            sudo ip -n client link set dhcpc address "$1" up
+            sudo ip netns exec client busybox udhcpc -i dhcpc -n -q -f -t 10 -T 2 -s "$RUNNER_TEMP/udhcpc.sh" | grep '^ip='
+          }
+          # What the ready step reads: Kea's UDP socket on the bootstrap address (beside its raw one).
+          sudo ss -H -ulnp 'sport = :67' | tee "$RUNNER_TEMP/ss.txt"
+          grep -E '10\.30\.110\.5(%[^ ]+)?:67 .*"kea-dhcp4"' "$RUNNER_TEMP/ss.txt"
+          # The example's reservation: its address and name, the Day 0 DNS and the node gateway.
+          got="$(lease b8:ca:3a:02:00:01)"
+          echo "$got"
+          test "$got" = "ip=10.30.110.60 router=10.30.110.1 dns=10.30.110.53 10.30.110.54 domain=dc3.example.com hostname=console01"
+          test "$(dig +short @10.30.110.53 console01.dc3.example.com)" = 10.30.110.60
+          # Any other client: an address from the range. Two of them, so the simulated reboot
+          # below can ask with the second first: without the leases, Kea would hand it the first's.
+          for mac in 02:00:00:00:00:42 02:00:00:00:00:43; do
+            got="$(lease "$mac")"
+            echo "$got"
+            ip="$(sed -E 's/^ip=([0-9.]+) .*/\1/' <<<"$got")"
+            last="${ip##*.}"
+            [[ "$ip" == 10.30.110.* ]] && (( last >= 100 && last <= 149 )) || { echo "::error::$ip is outside the range"; exit 1; }
+            # Leases persist in the state folder, not in the container.
+            sudo grep -q "^$ip,$mac," /tmp/site/.dciab/state/services/kea-leases/kea-leases4.csv
+            echo "$mac $ip" >> "$RUNNER_TEMP/range-leases"   # the simulated reboot below expects them again
+          done
+          test "$(awk '{print $2}' "$RUNNER_TEMP/range-leases" | sort -u | wc -l)" = 2
+          if sudo podman volume ls -q | grep .; then echo "::error::the pod made a podman volume"; exit 1; fi
       - name: Units and permanent ports, so a reboot brings everything back
         run: |
           set -euo pipefail
@@ -1008,13 +1050,14 @@ jobs:
             systemctl show -p WantedBy "$unit" | grep -q multi-user.target || { echo "::error::$unit isn't started at boot"; exit 1; }
           done
           zone="$(sudo firewall-cmd --get-default-zone)"
-          for p in 53/udp 53/tcp 80/tcp 123/udp; do
+          for p in 53/udp 53/tcp 80/tcp 123/udp 67/udp; do
             sudo firewall-cmd --zone="$zone" --query-port="$p" >/dev/null
             sudo firewall-cmd --permanent --zone="$zone" --query-port="$p" >/dev/null || { echo "::error::$p isn't permanent"; exit 1; }
           done
           # Each scope DCiaB opened is recorded on its own line.
           sudo grep -qx "port $zone 53/udp runtime" /tmp/site/.dciab/state/services/created
           sudo grep -qx "port $zone 53/udp permanent" /tmp/site/.dciab/state/services/created
+          sudo grep -qx "port $zone 67/udp permanent" /tmp/site/.dciab/state/services/created
           # The pod's unit waits for the ISO folders and container storage, and re-adds the IPs on each start.
           grep -q "^RequiresMountsFor=.*/isos .*/host-isos .*storage" /etc/containers/systemd/dciab-services.kube \
             || { cat /etc/containers/systemd/dciab-services.kube; exit 1; }
@@ -1046,6 +1089,23 @@ jobs:
           sudo systemctl start dciab-services.service
           answers 10.30.110.53 pve01.dc3.example.com 10.30.110.6
           answers 10.30.110.54 registry.dc3.example.com 10.30.110.5
+          # DHCP is back too, with the leases it handed out before (from the state folder): Kea
+          # loaded them, and the second client, asking first now, still gets its own address.
+          # The unit is up once its containers start, which can be before Kea has loaded them.
+          for _ in $(seq 1 30); do
+            sudo podman logs dciab-services-kea 2>&1 | grep -q DHCPSRV_MEMFILE_LEASE_FILE_LOAD && break
+            sleep 1
+          done
+          sudo podman logs dciab-services-kea 2>&1 | grep DHCPSRV_MEMFILE_LEASE_FILE_LOAD \
+            || { echo "::error::Kea didn't load its leases within 30 s"; exit 1; }
+          sudo grep -q "^$(awk 'NR == 2 {print $2 "," $1 ","}' "$RUNNER_TEMP/range-leases")" \
+            /tmp/site/.dciab/state/services/kea-leases/kea-leases4.csv
+          tac "$RUNNER_TEMP/range-leases" | while read -r mac ip; do
+            sudo ip -n client link set dhcpc down
+            sudo ip -n client link set dhcpc address "$mac" up
+            sudo ip netns exec client busybox udhcpc -i dhcpc -n -q -f -t 10 -T 2 -s /bin/true 2>&1 | tee "$RUNNER_TEMP/renew.txt"
+            grep -q "lease of $ip obtained" "$RUNNER_TEMP/renew.txt" || { echo "::error::$mac didn't get $ip back"; exit 1; }
+          done
           zone="$(sudo firewall-cmd --get-default-zone)"
           sudo firewall-cmd --zone="$zone" --query-port=53/udp >/dev/null
           out="$(sudo DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_CHRONY_IMAGE="$DCIAB_CHRONY_IMAGE" ./dciab services /tmp/site/dciab.yaml)"
@@ -1066,7 +1126,7 @@ jobs:
           if grep -q "started pod" <<<"$out"; then echo "::error::the pod was restarted for an unchanged config"; exit 1; fi
           sudo grep -qx "port $zone 53/udp permanent" /tmp/site/.dciab/state/services/created
           sudo systemctl start firewalld
-          for p in 53/udp 53/tcp 80/tcp 123/udp; do
+          for p in 53/udp 53/tcp 80/tcp 123/udp 67/udp; do
             sudo firewall-cmd --zone="$zone" --query-port="$p" >/dev/null || { echo "::error::$p closed at runtime"; exit 1; }
             sudo firewall-cmd --permanent --zone="$zone" --query-port="$p" >/dev/null || { echo "::error::$p no longer permanent"; exit 1; }
           done
@@ -1130,19 +1190,38 @@ jobs:
           done
           if systemctl is-enabled dciab-services-addresses.service 2>/dev/null; then echo "::error::still enabled"; exit 1; fi
           zone="$(sudo firewall-cmd --get-default-zone)"
-          for p in 53/udp 53/tcp 80/tcp 123/udp; do
+          for p in 53/udp 53/tcp 80/tcp 123/udp 67/udp; do
             if sudo firewall-cmd --zone="$zone" --query-port="$p" >/dev/null \
                || sudo firewall-cmd --permanent --zone="$zone" --query-port="$p" >/dev/null; then
               echo "::error::$p is still open"; exit 1
             fi
           done
           sudo ./dciab services /tmp/site/dciab.yaml --down | grep -q "lists nothing"
+      - name: Another process on UDP 67 (a second DHCP server) - the preflight warns, Kea exits, ready fails
+        run: |
+          set -euo pipefail
+          sudo python3 -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("10.30.110.5", 67)); time.sleep(300)' &
+          for _ in $(seq 1 10); do sudo ss -H -ulnp 'sport = :67' | grep -q python3 && break; sleep 1; done
+          sudo ss -H -ulnp 'sport = :67'
+          rc=0
+          out="$(sudo DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_CHRONY_IMAGE="$DCIAB_CHRONY_IMAGE" ./dciab services /tmp/site/dciab.yaml 2>&1)" || rc=$?
+          echo "$out"
+          sudo pkill -f 'time.sleep\(300\)' || true
+          test "$rc" -ne 0 || { echo "::error::dciab services passed while another process held UDP 67"; exit 1; }
+          grep -q "something other than Kea holds UDP 67 (10.30.110.5 (python3))" <<<"$out"
+          grep -q "not ready: DHCP: Kea " <<<"$out" || { echo "::error::the run failed, but not in the ready step's DHCP check"; exit 1; }
+          sudo podman logs dciab-services-kea 2>&1 | grep -E 'DHCPSRV_OPEN_SOCKET_FAIL|DHCPSRV_NO_SOCKETS_OPEN|DHCP4_OPEN_SOCKETS_FAILED'
+          # Kea retries the socket itself: the pod doesn't restart it in a loop.
+          restarts="$(sudo podman inspect dciab-services-kea --format '{{.RestartCount}}')"
+          test "$restarts" -le 1 || { echo "::error::Kea restarted $restarts times while UDP 67 was taken"; exit 1; }
+          sudo ./dciab services /tmp/site/dciab.yaml --down
+          if sudo podman pod exists dciab-services; then echo "::error::the pod is still there"; exit 1; fi
       - name: Pod logs
         if: failure()
         run: |
           sudo podman pod ps || true
           sudo podman ps -a || true
-          for c in coredns chrony-1 chrony-2 caddy; do echo "== $c"; sudo podman logs "dciab-services-$c" 2>&1 | tail -40 || true; done
+          for c in coredns chrony-1 chrony-2 caddy kea; do echo "== $c"; sudo podman logs "dciab-services-$c" 2>&1 | tail -40 || true; done
 
   redfish-mockups:
     # dciab hypervisors' Redfish code (reinstall guard, preparation, media) against DMTF's Redfish

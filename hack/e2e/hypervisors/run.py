@@ -135,6 +135,9 @@ class Lab:
     def write_site(self, site: Path, serial: str) -> Path:
         doc = yaml.safe_load((ROOT / "examples" / "proxmox-bare.yaml").read_text())
         spec = doc["spec"]
+        # The example's Day 0 DHCP would hand out addresses on the emulator's network; Redfish
+        # virtual media needs none, and the services job proves DHCP.
+        spec.pop("dhcp", None)
         keygen = self.work / "bin" / "age-keygen"
         recipients = []
         for i in (1, 2):

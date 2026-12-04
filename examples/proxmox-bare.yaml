@@ -162,3 +162,20 @@ spec:
           credentials: {username: dciab, password: {file: ./secrets/bmc/pve03}}
         bootMACAddress: "b8:ca:3a:01:03:03"
         rootDeviceHints: {model: "Dell BOSS-N1"}
+
+  # [opt] Day 0 DHCP from dciab services (Kea in its pod), for a site that needs DHCP and has
+  # none. Redfish virtual media installs need none: leave it out when the site runs its own
+  # DHCP, or nothing on the node network needs it. Here DCiaB serves the node network.
+  dhcp:
+    mode: server                         # proxy (PXE options beside the site's DHCP) is planned
+    scopes:
+      - subnet: 10.30.110.0/24           # network.nodes.cidr: served directly on bootstrap.interface
+        range: 10.30.110.100-10.30.110.149   # used by no other field
+        # router: 10.30.110.1            # [opt] default: network.nodes.gateway (required for other subnets)
+        # dnsServers: [10.30.110.53, 10.30.110.54]   # [opt] default: network.dnsServiceIPs
+        # domain: dc3.example.com        # [opt] default: network.domain
+        leaseTime: 3600                  # [opt] seconds (default: 3600)
+    reservations:                        # [opt] fixed addresses by MAC, outside the range
+      - mac: "b8:ca:3a:02:00:01"
+        name: console01                  # DNS answers console01.dc3.example.com
+        address: 10.30.110.60

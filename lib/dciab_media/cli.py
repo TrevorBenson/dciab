@@ -30,7 +30,7 @@ re-run, and a finished run changes nothing:
            carries them, else from spec.hypervisors.installerFile (ESXi) or --isos-from
            (default: the stick's isos/, USB_MOUNT/isos); each is checked against its
            bundle.lock sha256 before it's placed
-  preload  the Day 0 images (CoreDNS, Caddy, chrony, Zot, the pve-assistant) loaded once into
+  preload  the Day 0 images (CoreDNS, Caddy, chrony, Kea, Zot, the pve-assistant) loaded once into
            root's storage from the copy's payload, each checked against its bundle.lock digest
            before it gets the pinned name, so dciab services finds them there
 

@@ -19,7 +19,7 @@ What a DCiaB site runs, grouped by capability, and where each piece runs. Versio
 | Capability | Components | Runs on | Status |
 | --- | --- | --- | --- |
 | Install media | Ventoy USB, DCiaB bootstrap appliance (Rocky Linux 10, bootc) | Bootstrap | Under evaluation: recipes in the repo, not tested in CI; the install spike is open ([ADR 0002](adr/0002-bootstrap-appliance-on-ventoy.md)) |
-| Day 0 network services | CoreDNS, chrony, Caddy; dnsmasq for PXE only | Bootstrap | Built (`dciab services`); PXE only if a site needs it (backlog, ADR 0001) |
+| Day 0 network services | CoreDNS, chrony, Caddy; Kea for DHCP where a site needs it; dnsmasq for proxy DHCP and PXE only | Bootstrap | Built (`dciab services`, DHCP included); proxy DHCP and PXE only if a site needs them (backlog, ADR 0001) |
 | Bootstrap cluster and seed registry | kind, Zot (read-only, loaded from the archive payload) | Bootstrap | Built (`dciab seed`, [SEED.md](SEED.md)) |
 | Cluster lifecycle | Cluster API with kubeadm; CAPV (vSphere), CAPMOX (Proxmox VE), CAPM3 (Metal3); in-cluster IPAM and Metal3 IPAM; DCiaB ClusterClasses | MGMT | Built |
 | Cloud provider (vSphere) | vSphere CPI (cloud controller manager): the vSphere class runs kubelet with `cloud-provider: external`, so the CPI sets each node's provider ID | Every vSphere cluster | Installed on MGMT (`dciab mgmt`'s `cpi` step, [addons/vsphere-cpi](../addons/vsphere-cpi/README.md)); INFRA and workload clusters planned |

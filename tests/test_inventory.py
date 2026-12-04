@@ -137,6 +137,15 @@ def test_pinned_chrony_image_is_in_the_archive():
     assert "day0.images.chrony" not in unpublished(lock)
 
 
+def test_kea_image_is_in_the_archive_and_isnt_built_by_dciab():
+    """Day 0 DHCP's image is ISC's own, pinned by digest and shipped like CoreDNS (#210)."""
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    kea = lock["day0"]["images"]["kea"]
+    assert kea.startswith("docker.cloudsmith.io/isc/docker/kea-dhcp4:") and "@sha256:" in kea
+    assert inventory(lock, [], [], None)[kea] == {"bundle.lock day0.images.kea"}
+    assert "day0.images.kea" not in BUILT
+
+
 def test_unpublished_built_images_block_the_full_archive(capsys):
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     lock["day0"]["images"]["chrony"] = ""

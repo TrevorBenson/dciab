@@ -72,6 +72,8 @@ class Checker:
         self._api: Optional[pending.ApiState] = None
         self.findings: List[Finding] = []
         self.notes: List[str] = []
+        self._node_net = None
+        self._node_claims: List[Claim] = []
 
     def api_state(self) -> pending.ApiState:
         """Where the Proxmox VE API stands (Proxmox platforms only)."""
@@ -132,6 +134,7 @@ class Checker:
         self.check_resolvers()
         self.check_time()
         self.check_hypervisors()
+        self.check_dhcp()
         self.check_failure_domains()
         self.check_storage_networks()
         self.check_storage()
@@ -407,6 +410,8 @@ class Checker:
         for i, h in enumerate(self.spec.get("hypervisors", {}).get("hosts", [])):
             self._claim(claims["nodes"], ("spec", "hypervisors", "hosts", i, "address"), h["address"], "ip")
 
+        # check_dhcp compares its ranges and reservations with these.
+        self._node_net, self._node_claims = node_net, list(claims["nodes"])
         for name, items in claims.items():
             n, npath = nets[name]
             if n is None:
@@ -712,6 +717,188 @@ class Checker:
             self.notes.append("spec.hypervisors installs ESXi only; vCenter (spec.platform.vsphere.server) "
                               "must already exist or be deployed separately for now")
             self._check_esxi_installer(base + ("installerFile",), hv["installerFile"])
+
+    # The issue that builds spec.dhcp mode proxy (validate refuses it until then).
+    DHCP_PROXY_ISSUE = "#402"
+
+    def check_dhcp(self) -> None:
+        """spec.dhcp (ADR 0001, amendment 3): Day 0 DHCP from dciab services. Scopes don't
+        overlap each other or other networks; a range holds no address the config uses, no BMC
+        given by IP, no scope's DNS server and no reservation; a scope's router on the node network is
+        no other field's address; a reservation sits in a scope's subnet, outside every range, is no
+        scope's DNS server, and has its own MAC, name and address."""
+        dhcp = self.spec.get("dhcp")
+        if dhcp is None:
+            return
+        base = ("spec", "dhcp")
+        if "hypervisors" not in self.spec:
+            self.error(base, "spec.dhcp without spec.hypervisors",
+                       "leave spec.dhcp out, or add spec.hypervisors: Day 0 DHCP runs in the dciab services "
+                       "pod, which runs for sites that start from bare servers")
+        if dhcp["mode"] == "proxy":
+            self.error(base + ("mode",), "proxy",
+                       f"not built yet ({self.DHCP_PROXY_ISSUE}): proxy DHCP answers PXE clients, and DCiaB has no "
+                       "PXE install yet. Use mode: server where DCiaB may hand out addresses, or leave spec.dhcp "
+                       "out and use the site's DHCP")
+            return
+        nodes_text = self.spec["network"]["nodes"]["cidr"]
+        node_net = self._node_net
+        scopes = []   # (path, network, range span or None, router span or None)
+        for i, sc in enumerate(dhcp["scopes"]):
+            sp = base + ("scopes", i)
+            n = self._parse_net(sp + ("subnet",), sc["subnet"])
+            if n is None:
+                continue
+            is_nodes = node_net is not None and n == node_net
+            if node_net is not None and not is_nodes and n.overlaps(node_net):
+                self.error(sp + ("subnet",), f"{sc['subnet']}, which overlaps network.nodes.cidr ({nodes_text})",
+                           f"use exactly {nodes_text} for the node network, or a subnet outside it")
+            for other_path, other, _, _ in scopes:
+                if n.overlaps(other):
+                    self.error(sp + ("subnet",), f"{sc['subnet']}, which overlaps {format_path(other_path)} ({other})",
+                               "give each scope its own subnet")
+            for other_path, text in self._other_networks():
+                try:
+                    other = nu.net(text)
+                except nu.NetError:
+                    continue
+                if n.overlaps(other):
+                    self.error(sp + ("subnet",), f"{sc['subnet']}, which overlaps {format_path(other_path)} ({text})",
+                               "serve DHCP only on networks the config doesn't use for pods, services, storage "
+                               "or Metal3")
+            usable = nu.usable_hosts(n)
+            rng = self._parse_span(sp + ("range",), sc["range"], "range")
+            if rng is not None and not nu.within(rng, usable):
+                self.error(sp + ("range",), f"{sc['range']}, outside {sc['subnet']}",
+                           f"choose usable addresses inside {sc['subnet']}")
+            if rng is not None:
+                for cl in self._node_claims:
+                    if is_nodes and nu.overlaps(rng, cl.span):
+                        self.error(sp + ("range",), f"{sc['range']}, which holds {format_path(cl.path)} ({cl.text})",
+                                   "choose a range that no other field uses: DHCP would hand those addresses out")
+            router = None
+            if "router" in sc:
+                router = self._parse_span(sp + ("router",), sc["router"], "ip")
+                if router is not None and not nu.within(router, usable):
+                    self.error(sp + ("router",), f"{sc['router']}, outside {sc['subnet']}",
+                               f"use the gateway of {sc['subnet']}")
+                elif router is not None and rng is not None and nu.overlaps(router, rng):
+                    self.error(sp + ("router",), f"{sc['router']}, inside range {sc['range']}",
+                               "take the gateway out of the range")
+                elif router is not None and is_nodes:
+                    for cl in self._node_claims:
+                        if cl.path != ("spec", "network", "nodes", "gateway") and nu.overlaps(router, cl.span):
+                            self.error(sp + ("router",), f"{sc['router']}, which {format_path(cl.path)} uses ({cl.text})",
+                                       "use the node network's gateway (network.nodes.gateway) or an address no "
+                                       "other field uses: DHCP clients would route through it")
+            elif not is_nodes:
+                self.error(sp, f"no router for {sc['subnet']}",
+                           "set router: only the node network's gateway (network.nodes.gateway) is the default")
+            scopes.append((sp, n, rng, router))
+        self._check_dhcp_ranges(dhcp["scopes"], scopes)
+        self._check_dhcp_reservations(base, dhcp.get("reservations", []), scopes)
+
+    def _check_dhcp_ranges(self, raw_scopes: List[dict], scopes: list) -> None:
+        """Addresses no range may hold, whatever its subnet: BMCs given by IP (a relayed BMC
+        network may have a scope) and the DNS servers a scope hands out."""
+        claims = []   # (path, text, span)
+        hosts = [(("spec", "hypervisors", "hosts", i), h)
+                 for i, h in enumerate(self.spec.get("hypervisors", {}).get("hosts", []))]
+        if self.spec["baremetal"]["enabled"]:
+            hosts += [(("spec", "baremetal", "hosts", i), h) for i, h in enumerate(self.spec["baremetal"]["hosts"])]
+        for hp, h in hosts:
+            addr = self._bmc_host(h)
+            if addr.count(":") == 1:
+                addr = addr.split(":", 1)[0]   # host:port
+            try:
+                claims.append((hp + ("bmc", "address"), addr, nu.span_of_ip(addr)))
+            except nu.NetError:
+                continue   # a BMC name, not an address
+        for i, sc in enumerate(raw_scopes):
+            for j, d in enumerate(sc.get("dnsServers") or []):
+                try:
+                    claims.append((("spec", "dhcp", "scopes", i, "dnsServers", j), d, nu.span_of_ip(d)))
+                except nu.NetError:
+                    continue   # the schema reports it
+        for sp, _, rng, _ in scopes:
+            if rng is None:
+                continue
+            for path, text, span in claims:
+                if nu.overlaps(span, rng):
+                    self.error(sp + ("range",), f"{raw_scopes[sp[-1]]['range']}, which holds {format_path(path)} ({text})",
+                               "choose a range that no other field uses: DHCP would hand those addresses out")
+
+    def _other_networks(self):
+        """The networks no DHCP scope may overlap: pods, services, storage and Metal3's networks
+        (Ironic serves DHCP there). A BMC network may have a scope: handing BMCs addresses is one
+        reason to run DHCP."""
+        for cpath, c in self._clusters():
+            yield cpath + ("podCIDR",), c["podCIDR"]
+            yield cpath + ("serviceCIDR",), c["serviceCIDR"]
+        for i, n in enumerate(self.spec["network"].get("storage", [])):
+            yield ("spec", "network", "storage", i, "cidr"), n["cidr"]
+        if self.spec["baremetal"]["enabled"]:
+            for i, n in enumerate(self.spec["baremetal"]["networks"]):
+                yield ("spec", "baremetal", "networks", i, "cidr"), n["cidr"]
+
+    def _check_dhcp_reservations(self, base: Path, reservations: List[dict], scopes: list) -> None:
+        hosts = self.spec.get("hypervisors", {}).get("hosts", [])
+        by_mac = {h["bootMACAddress"].lower(): h for h in hosts}
+        taken_names = {n: "a name DCiaB puts in the DNS zone" for n in ("dns1", "dns2", "bootstrap", "registry")}
+        taken_names.update({h["name"]: f"hypervisor host {h['name']}" for h in hosts})
+        macs: Dict[str, Path] = {}
+        addrs: Dict[str, Path] = {}
+        names: Dict[str, Path] = {}
+        dns_servers = []   # (path, text, span): the DNS servers the scopes hand out
+        for i, sc in enumerate(self.spec["dhcp"]["scopes"]):
+            for j, d in enumerate(sc.get("dnsServers") or []):
+                try:
+                    dns_servers.append((base + ("scopes", i, "dnsServers", j), d, nu.span_of_ip(d)))
+                except nu.NetError:
+                    continue   # the schema reports it
+        for i, r in enumerate(reservations):
+            rp = base + ("reservations", i)
+            mac = r["mac"].lower()
+            host = by_mac.get(mac)
+            same_host = host is not None and host["address"] == r["address"]
+            if mac in macs:
+                self.error(rp + ("mac",), r["mac"], f"give each client one reservation; {format_path(macs[mac])} already has it")
+            macs.setdefault(mac, rp)
+            if r["address"] in addrs:
+                self.error(rp + ("address",), r["address"],
+                           f"give each reservation its own address; {format_path(addrs[r['address']])} already uses it")
+            addrs.setdefault(r["address"], rp)
+            if r["name"] in names:
+                self.error(rp + ("name",), r["name"], f"give each reservation its own name; {format_path(names[r['name']])} already uses it")
+            names.setdefault(r["name"], rp)
+            if r["name"] in taken_names and not (same_host and r["name"] == host["name"]):
+                self.error(rp + ("name",), f"{r['name']} ({taken_names[r['name']]})", "choose another name")
+            if host is not None and not same_host:
+                self.error(rp + ("address",), f"{r['address']}, for {r['mac']} (hypervisor host {host['name']}'s MAC)",
+                           f"use {host['name']}'s address, {host['address']}, or leave this reservation out")
+            span = self._parse_span(rp + ("address",), r["address"], "ip")
+            if span is None:
+                continue
+            for path, text, dns in dns_servers:
+                if span == dns:
+                    self.error(rp + ("address",), f"{r['address']}, which {format_path(path)} hands out ({text})",
+                               "use another address: clients use that one for DNS")
+            inside = [s for s in scopes if nu.within(span, nu.usable_hosts(s[1]))]
+            if not inside:
+                self.error(rp + ("address",), f"{r['address']}, outside every scope's subnet",
+                           "use an address inside a scope's subnet, or add a scope for it")
+                continue
+            sp, n, rng, router = inside[0]
+            if rng is not None and nu.overlaps(span, rng):
+                self.error(rp + ("address",), f"{r['address']}, inside {format_path(sp + ('range',))}",
+                           "use an address outside the range, or shrink the range")
+            if router is not None and span == router:
+                self.error(rp + ("address",), f"{r['address']}, the scope's router", "use another address")
+            if self._node_net is not None and n == self._node_net and not same_host:
+                for cl in self._node_claims:
+                    if nu.overlaps(span, cl.span):
+                        self.error(rp + ("address",), f"{r['address']}, which {format_path(cl.path)} uses ({cl.text})",
+                                   "use an address no other field uses")
 
     @staticmethod
     def _bmc_host(host: dict) -> str:
