@@ -138,7 +138,7 @@ jobs:
               r = json.load(open(sys.argv[1]))
           except OSError:
               print("no report.json"); sys.exit(0)
-          cell = lambda v: str(v).replace("|", "\\|").replace("\n", " ")
+          cell = lambda v: str(v).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
           # Workflow-command escaping (not markdown): data, and properties such as title.
           esc = lambda v: str(v).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           prop = lambda v: esc(v).replace(":", "%3A").replace(",", "%2C")

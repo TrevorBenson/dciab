@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "hack"))
 sys.path.insert(0, str(ROOT / "lib"))
 
 from dciab_archive.refs import normalize  # noqa: E402,F401  (the rule preload, seed and services use)
+from check_image_digests import BUILD_BASES  # noqa: E402
 from render_components import substitute, values_from  # noqa: E402
 
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
@@ -69,12 +70,11 @@ def unpublished(lock: dict) -> List[str]:
 
 
 # bundle.lock sections whose pinned references the site never pulls: test tooling, the
-# build-time inputs DCiaB's own images are made from (the bases of the pve-assistant, chrony
-# and backup images, and the node image's bootc base and bootc-image-builder: node images are
-# built by CI, never at the site), and node disks (OCI artifacts that archive.py nodes copies
-# into payload/nodes/, not container images).
-NOT_SHIPPED = ("labRunner", "pveAssistant.baseImage", "day0.images.chronyBase", "backupImage.base",
-               "nodeImages.bootc.baseImage", "nodeImages.bootc.bootcImageBuilder", "nodeImages.published.disks")
+# build-time inputs DCiaB's own images are made from (BUILD_BASES, the one list, kept in
+# hack/check_image_digests.py, which checks them: node images are built by CI, never at the
+# site), and node disks (OCI artifacts that archive.py nodes copies into payload/nodes/, not
+# container images).
+NOT_SHIPPED = ("labRunner", *BUILD_BASES, "nodeImages.published.disks")
 
 
 def shipped(path: str) -> bool:

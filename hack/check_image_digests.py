@@ -44,8 +44,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Base images DCiaB builds its own images from (dotted paths into bundle.lock).
-BUILD_BASES = ("pveAssistant.baseImage", "backupImage.base")
+# Build-time inputs DCiaB's own images are made from (dotted paths into bundle.lock): the bases
+# of the pve-assistant, chrony and backup images, and the node image's bootc base and
+# bootc-image-builder. The one list: build/inventory.py's NOT_SHIPPED leaves these out of the
+# archive, and this check covers them like any other pin.
+BUILD_BASES = ("pveAssistant.baseImage", "day0.images.chronyBase", "backupImage.base",
+               "nodeImages.bootc.baseImage", "nodeImages.bootc.bootcImageBuilder")
 
 # Images DCiaB builds and CI publishes (build/inventory.py's BUILT): left out of --drift.
 OWN = ("images.pveAssistant", "images.backup", "day0.images.chrony")

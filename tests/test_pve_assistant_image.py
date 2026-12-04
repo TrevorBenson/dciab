@@ -147,3 +147,23 @@ def test_the_archive_names_a_release_tagged_assistant():
     import archive
     assert archive.split_ref(RELEASE_REF) == ("ghcr.io/trevorbenson/dciab-pve-assistant", "9.2.9-2", D)
     assert archive.layout_name(RELEASE_REF).startswith("ghcr.io_trevorbenson_dciab-pve-assistant_9.2.9-2_")
+
+
+def test_print_pins_names_the_pinned_base_the_build_used(tmp_path):
+    """#249: with a pinned base, --print-pins printed the digest its tag serves now next to the
+    version and keyring of an image built from the old pin. It prints the pin it built from."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    (bin_dir / "podman").write_text('#!/bin/bash\necho "podman $*" >>"$CALLS"\n'
+                                    'case "$*" in *dpkg-query*) printf 9.9.9;; *sha256sum*) echo "abc  /k";; esac\n')
+    (bin_dir / "skopeo").write_text('#!/bin/bash\necho "skopeo $*" >>"$CALLS"\necho moved\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "CALLS": str(calls)}
+    r = subprocess.run([str(BUILD), "--print-pins"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    base = LOCK["pveAssistant"]["baseImage"]
+    assert "@sha256:" in base
+    assert f'baseImage: "{base}"' in r.stderr and 'version: "9.9.9"' in r.stderr
+    assert "skopeo" not in calls.read_text()
