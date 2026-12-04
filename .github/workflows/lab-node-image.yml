@@ -50,7 +50,7 @@ jobs:
   image:
     name: node image and Proxmox VE disk
     runs-on: [self-hosted, dciab-lab]
-    # The build and publish took up to 75 minutes; the boot test adds up to 20 (its own limit).
+    # The build and publish had 75 minutes; the boot test adds up to 20 (its own limit).
     timeout-minutes: 95
     permissions:
       contents: read

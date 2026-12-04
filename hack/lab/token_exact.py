@@ -12,9 +12,10 @@ grant gives there (a grant reaches the paths below it only when it propagates), 
 grant needs. `dciab validate --live` only refuses the too-broad privileges at a site; the lab
 refuses every extra one (lab CI only, not in the product).
 
-Each grant's propagate flag is compared too (#408): at a grant's own path the tree's value is
-that ACL's propagate flag, so a grant set with --propagate 1 where docs/PROXMOX.md says 0 (SDN.Use
-on every VLAN of a bridge, say) shows there. Until a lab run confirms the lab's tokens were set
+Each grant's propagate flag is compared too (#408): at a grant's own path the tree's value is the
+effective propagate flag for that privilege (ORed across the roles granted at the path, ANDed
+between the user's and the token's), so a grant set with --propagate 1 where docs/PROXMOX.md says
+0 (SDN.Use on every VLAN of a bridge, say) shows there. Until a lab run confirms the lab's tokens were set
 with docs/PROXMOX.md's flags, a mismatch is a warning, not a failure (STRICT_PROPAGATE).
 """
 import json
@@ -57,8 +58,11 @@ def findings(want, tree: dict) -> list:
 
 
 def propagate_findings(want, tree: dict) -> list:
-    """Every privilege a grant gives whose propagate flag at the grant's own path isn't the
-    grant's (tree[g.path][p] == int(g.propagate)); a missing one is findings()' to report."""
+    """Every privilege a grant gives whose effective propagate flag at the grant's own path isn't
+    the grant's (tree[g.path][p] == int(g.propagate)); a missing one is findings()' to report.
+
+    The tree's value is the effective flag, not one ACL's: ORed across the roles that grant the
+    privilege at the path, ANDed between the user's and the token's ACLs."""
     out = []
     for g in want:
         held = tree.get(g.path) or {}
