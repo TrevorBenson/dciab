@@ -245,9 +245,10 @@ def test_lab_pve_writes_and_checks_lab_network_first():
         # No step before it runs a lab script (they all read LAB_NETWORK).
         assert not any("hack/lab/" in str(s.get("run", "")) for s in steps[:i]), w
     # Workflows that run hack/lab scripts without lab-pve read no lab address.
-    for w in ("lab-node-image.yml", "lab-runner-image.yml"):
+    # The build-only workflows (their own concurrency groups, tests/test_lab_runner.py) included.
+    for w in ("lab-node-image.yml", "lab-runner-image.yml", "node-image-boot.yml", "lab-appliance.yml"):
         text = (ROOT / ".github/workflows" / w).read_text()
-        for script in set(re.findall(r"hack/lab/[\w.-]+", text)):
+        for script in set(re.findall(r"hack/(?:lab|e2e)/[\w.-]+\.sh", text)):
             body = (ROOT / script).read_text()
             assert "lab_get" not in body and "LAB_NETWORK" not in body and "pve.sh" not in body, (w, script)
 
@@ -1321,3 +1322,40 @@ def test_cilium_waits_show_what_they_waited_for():
     start = script.index("\ncilium_state() {") + 1
     func = script[start:script.index("\n}\n", start) + 3]
     assert "get nodes -o wide" in func and "-l k8s-app=cilium" in func and func.rstrip().endswith("exit 1\n}")
+
+
+# #176: the published disk's end-to-end test (lab.yml node-disk: pinned).
+@pytest.mark.parametrize("arg, want", [
+    ("--pinned", "nodes --out {work}/payload --require-built DOCKER_CONFIG={work}/docker {{}}"),
+    ("{disk}", "nodes --out {work}/payload --local-disk proxmox={disk} DOCKER_CONFIG= "),
+])
+def test_lab_template_publishes_a_built_disk_or_the_pinned_one(tmp_path, arg, want):
+    disk = tmp_path / "disk.qcow2"
+    disk.write_text("x")
+    # The archive build is stubbed: it reports what it was asked, then stops the run.
+    script = FAKE_PVE + f'HERE="{ROOT}/hack/lab"\nlab_die() {{ echo "DIE $*" >&2; exit 1; }}\nsudo() {{ "$@"; }}\n' + r'''
+python3() { shift; echo "ARGS $* DOCKER_CONFIG=${DOCKER_CONFIG:-} $(cat "${DOCKER_CONFIG:-/nonexistent}/config.json" 2>/dev/null)" > "$OUT"; return 1; }
+''' + _functions("dciab_publish_cleanup", "dciab_publish") + f'PUB_WORK=""\ndciab_publish {arg.format(disk=disk)}\n'
+    out = tmp_path / "out"
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                       env={**{k: v for k, v in os.environ.items() if k != "DOCKER_CONFIG"}, "OUT": str(out)})
+    assert r.returncode == 1 and "DIE" not in r.stderr, r.stderr
+    line = out.read_text().strip()
+    work = re.search(r"--out (\S+)/payload", line)[1]
+    assert line == "ARGS " + want.format(work=work, disk=disk).strip()
+    assert not Path(work).exists()                     # the cleanup trap removed the work folder
+
+
+def test_lab_template_takes_the_pinned_disk_only_when_asked():
+    wf = load("lab-template.yml")
+    assert wf[True]["workflow_call"]["inputs"]["node-disk"]["default"] == "build"
+    steps = wf["jobs"]["template"]["steps"]
+    build = next(s for s in steps if "node-bootc/build.sh" in s.get("run", ""))
+    assert build["if"] == "inputs.node-disk != 'pinned'"
+    publish = next(s for s in steps if s.get("id") == "publish")
+    assert publish["env"]["NODE_DISK"] == "${{ inputs.node-disk }}"
+    assert "pinned) disk=--pinned" in publish["run"] and 'template.sh dciab "$disk"' in publish["run"]
+    lab = load("lab.yml")
+    node_disk = lab[True]["workflow_dispatch"]["inputs"]["node-disk"]
+    assert node_disk["options"] == ["build", "pinned"] and node_disk["default"] == "build"
+    assert lab["jobs"]["template"]["with"]["node-disk"] == "${{ inputs.node-disk }}"

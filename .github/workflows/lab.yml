@@ -2,7 +2,8 @@ name: lab
 
 # The entry point for the lab's infrastructure tests, run by hand from the Actions tab (main
 # only: the runner refuses every other ref). It chains the reusable workflows:
-#   template  build the node template, publish it with dciab templates, test a clone (task 0006)
+#   template  build the node template (or take the pinned disk: node-disk pinned), publish it
+#             with dciab templates, test a clone                     (task 0006)
 #   cluster   a real cluster on that template                        (task 0003)
 #   mgmt      dciab seed and dciab mgmt                              (task 0007)
 # "all" runs them in that order; each later job needs the one before, and skipped earlier
@@ -16,6 +17,11 @@ on:
         type: choice
         options: [template, cluster, mgmt, all]
         default: template
+      node-disk:
+        description: template - build the recipe, or publish the disk bundle.lock pins (pinned)
+        type: choice
+        options: [build, pinned]
+        default: build
       template-name:
         description: An existing template, for cluster or mgmt without building one
         type: string
@@ -41,6 +47,8 @@ jobs:
     if: ${{ contains(fromJSON('["template","all"]'), inputs.run) }}
     uses: ./.github/workflows/lab-template.yml
     secrets: inherit
+    with:
+      node-disk: ${{ inputs.node-disk }}
 
   cluster:
     needs: [template]

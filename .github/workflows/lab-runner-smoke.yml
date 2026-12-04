@@ -7,7 +7,8 @@ name: lab runner smoke test
 # check that the runner's cleanup removed it.
 #
 # Every lab workflow: runs-on [self-hosted, dciab-lab], the dciab-lab concurrency group
-# (one lab, one set of fixed addresses, shared with hand runs), and actions pinned by commit
+# (one lab, one set of fixed addresses, shared with hand runs; build-only workflows that
+# start on a push have one of their own, hack/lab/README.md), and actions pinned by commit
 # SHA (jobs have root on a VM that holds credentials). tests/test_lab_runner.py checks this.
 on:
   workflow_dispatch:
