@@ -5,11 +5,19 @@ name: lab template
 # (build/archive.py nodes --local-disk), through the API only, twice (the second run must keep
 # it), and test a clone (growth, SELinux, guest-exec, iSCSI, reboot). Task 0006's steps.
 # The template is named after its disk: dciab-node-<sha256[:12]>.
+# node-disk: pinned skips the build and publishes the disk bundle.lock pins
+# (nodeImages.published.disks.proxmox), pulled and checked as the full archive build does
+# (build/archive.py nodes --require-built): the end-to-end test of the published disk.
 # The caller sets the concurrency group (a reusable workflow that repeats its caller's group
 # is cancelled), and the lab-write Environment holds the credentials: the publisher token is
 # the lab site's templateImport token.
 on:
   workflow_call:
+    inputs:
+      node-disk:
+        description: "build: build the recipe on the runner; pinned: the disk bundle.lock pins"
+        type: string
+        default: build
     outputs:
       template-name:
         description: The published template's name (look it up by name; VMIDs change)
@@ -41,15 +49,27 @@ jobs:
           fingerprint: ${{ vars.PVE_TLS_FINGERPRINT }}
           token-id: ${{ secrets.PVE_TOKEN_ID }}
           token-secret: ${{ secrets.PVE_TOKEN_SECRET }}
+      # Every credential the job uses, before it touches the lab: lab-pve checked only the
+      # publisher's pair (#257). dciab templates never uses the CAPMOX token's secret.
+      - name: Every credential this job uses is set
+        run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID
       - name: Build the node image (root, rootful podman)
+        if: inputs.node-disk != 'pinned'
         run: sudo images/node-bootc/build.sh --type qcow2
-      - name: Publish the template with dciab templates from a built payload (API only; a second run keeps it)
+      - name: Publish the template with dciab templates from a payload (API only; a second run keeps it)
         id: publish
         # template.sh reuses the VMID of a template already made from this disk, and on any failure
         # deletes what it made itself (its EXIT trap), so a failed publish leaves nothing behind.
+        env:
+          NODE_DISK: ${{ inputs.node-disk }}
         run: |
           set -euo pipefail
-          name="$(hack/lab/template.sh dciab images/node-bootc/output/qcow2/disk.qcow2 | tail -1)"
+          case "$NODE_DISK" in
+            build) disk=images/node-bootc/output/qcow2/disk.qcow2 ;;
+            pinned) disk=--pinned ;;
+            *) echo "::error::node-disk must be build or pinned, got '$NODE_DISK'"; exit 1 ;;
+          esac
+          name="$(hack/lab/template.sh dciab "$disk" | tail -1)"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Test a clone
         env:

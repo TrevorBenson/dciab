@@ -4,6 +4,7 @@ Proxmox VE API (uploads, tasks, VMs). Nothing here touches a real Proxmox VE."""
 import copy
 import hashlib
 import json
+import os
 import re
 import shutil
 import ssl
@@ -810,3 +811,92 @@ def test_cli_doesnt_blame_nodes_yaml_for_an_unreadable_install_record(tmp_path, 
     assert cli.main(["--root", str(ROOT), "--payload", str(payload), str(cfg)]) == 2
     err = capsys.readouterr().err
     assert f"cannot read {record}: Permission denied" in err and "nodes.yaml" not in err
+
+
+# --- exit codes and --print without root (#399, #400) -------------------------------------------
+
+def test_cli_unreadable_config_exits_2_and_unparseable_exits_1(tmp_path, monkeypatch, capsys):
+    """#399: as dciab validate (docs/CLI.md, Exit codes): an unreadable config could not run (2),
+    one that doesn't parse failed a check (1)."""
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    missing = tmp_path / "nowhere.yaml"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(missing)])
+    assert exc.value.code == 2
+    assert f"dciab templates: cannot read {missing}" in capsys.readouterr().err
+    folder = tmp_path / "a-folder.yaml"
+    folder.mkdir()                                  # read_text raises IsADirectoryError, an OSError
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(folder)])
+    assert exc.value.code == 2
+    assert f"cannot read {folder}" in capsys.readouterr().err
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("spec: [unclosed\n")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(ROOT), "--print", str(bad)])
+    assert exc.value.code == 1
+    assert "cannot read" not in capsys.readouterr().err
+
+
+def _deny(monkeypatch, state):
+    real_access = os.access
+    monkeypatch.setattr(cli.os, "access",
+                        lambda p, m, *a, **k: False if Path(p) == state else real_access(p, m, *a, **k))
+
+
+@pytest.mark.parametrize("state_arg", [True, False])
+def test_cli_print_without_root_on_a_root_only_state_folder_says_so(tmp_path, monkeypatch, capsys, state_arg):
+    """#400: on a site with spec.hypervisors, validation reads the install records in the state
+    folder and fails closed. Without root on a root-only one, --print says so up front (exit 2),
+    as dciab hypervisors --print does (#387), not "is not valid"."""
+    cfg = site_with(tmp_path, monkeypatch, capsys, doc_for())
+    state = tmp_path / "s" if state_arg else tmp_path / ".dciab" / "state"
+    installed(state)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    _deny(monkeypatch, state)
+    extra = ["--state", str(state)] if state_arg else []
+    code = cli.main(["--root", str(ROOT), "--print", "--payload", str(make_payload(tmp_path)), *extra, str(cfg)])
+    out, err = capsys.readouterr()
+    assert code == 2 and out == ""
+    assert f"dciab templates: can't read {state}: permission denied" in err
+    assert "sudo dciab templates --print" in err and "not valid" not in err
+
+
+def test_cli_print_without_root_whose_state_parent_cant_be_searched_says_so(tmp_path, monkeypatch, capsys):
+    cfg = site_with(tmp_path, monkeypatch, capsys, doc_for())
+    state = tmp_path / "locked" / "state"
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    real_stat = os.stat
+
+    def fake_stat(p, *a, **k):
+        if Path(p) == state:
+            raise PermissionError(13, "Permission denied", str(p))
+        return real_stat(p, *a, **k)
+    monkeypatch.setattr(cli.os, "stat", fake_stat)
+    code = cli.main(["--root", str(ROOT), "--print", "--state", str(state), str(cfg)])
+    assert code == 2
+    assert f"can't read {state}: permission denied" in capsys.readouterr().err
+
+
+def test_cli_print_without_root_and_without_hypervisors_ignores_a_root_only_state_folder(tmp_path, monkeypatch,
+                                                                                         capsys):
+    """A site without spec.hypervisors reads no install records: no refusal."""
+    doc = load_example("proxmox")
+    doc["spec"]["platform"]["proxmox"]["templateImport"] = {
+        "credentials": {"tokenID": "template@pve!dciab", "tokenSecret": {"env": "DCIAB_TEMPLATE_TOKEN"}}}
+    monkeypatch.setenv("DCIAB_TEMPLATE_TOKEN", "TPL-SECRET")
+    cfg = site_with(tmp_path, monkeypatch, capsys, doc)
+    state = tmp_path / ".dciab" / "state"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    _deny(monkeypatch, state)
+    code = cli.main(["--root", str(ROOT), "--print", "--payload", str(make_payload(tmp_path)), str(cfg)])
+    out, err = capsys.readouterr()
+    assert "can't read" not in err
+    assert code == 0 and "template@pve!dciab" in out
+
+
+def test_templates_and_hypervisors_share_the_root_only_check():
+    """One check, not a copy: templates asks dciab_hypervisors.cli.root_only_state."""
+    text = (ROOT / "lib" / "dciab_templates" / "cli.py").read_text()
+    assert "from dciab_hypervisors.cli import root_only_state" in text and "os.stat(" not in text

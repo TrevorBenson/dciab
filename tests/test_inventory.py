@@ -66,6 +66,16 @@ BUILD_TIME = ("day0.images.chronyBase", "backupImage.base", "nodeImages.bootc.ba
               "nodeImages.bootc.bootcImageBuilder", "pveAssistant.baseImage")
 
 
+def test_one_list_of_build_bases_for_the_archive_and_the_digest_check():
+    """#249: NOT_SHIPPED leaves out exactly the bases hack/check_image_digests.py checks."""
+    import inventory as inv
+    import check_image_digests as cid      # hack/ is on sys.path through build/inventory.py
+    assert inv.BUILD_INPUTS is cid.BUILD_INPUTS and set(cid.BUILD_INPUTS) == set(BUILD_TIME)
+    assert set(inv.NOT_SHIPPED) == {"labRunner", "nodeImages.published.disks", *BUILD_TIME}
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    assert set(BUILD_TIME) <= set(cid.pinned_images(lock))
+
+
 def test_build_time_bases_are_not_in_the_archive():
     """#250: build inputs of DCiaB's own images never reach a site; the real lock pins each by digest."""
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())

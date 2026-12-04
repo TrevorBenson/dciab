@@ -1,6 +1,7 @@
 """The emulated bare server workflow (hack/e2e/hypervisors): hosted, pinned, and its scripts
 checked. The scenarios themselves run in .github/workflows/hypervisors-emulated.yml."""
 
+import json
 import os
 import re
 import subprocess
@@ -214,3 +215,37 @@ def test_curl_diagnostics_never_show_the_root_password_and_always_end(monkeypatc
             assert "HTTP/1.1 400" in out
             ticket = next(kw for a, kw in calls if "/access/ticket" in a[-1])
             assert ticket["input"] == secret
+
+
+def _report_script() -> str:
+    """The Report step's Python, as the workflow runs it (a heredoc in its run:)."""
+    wf = yaml.safe_load(WF.read_text())
+    step = next(s for job in wf["jobs"].values() for s in job["steps"] if s.get("name") == "Report")
+    body = step["run"].split("<<'PY'", 1)[1].split("\n", 1)[1]
+    return body[:body.index("\nPY\n")]
+
+
+def test_report_escapes_workflow_commands(tmp_path):
+    """#249: the workflow-command escape helpers (esc for data, prop for properties such as title)."""
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({
+        "mode": "uefi", "leg": "a:b,c", "passed": False,
+        "scenarios": [{"name": "boot, then: reinstall", "result": "fail", "seconds": 3,
+                       "error": "100% done\r\n::warning::injected\nnext"},
+                      {"name": "ok", "result": "pass", "seconds": 1}],
+        "error": "setup: 50%\nline two",
+    }))
+    r = subprocess.run([sys.executable, "-c", _report_script(), str(report)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    lines = r.stderr.splitlines()
+    # One annotation per failure, each on one line: no newline in the data starts a new command.
+    assert lines == [
+        "::error title=emulated a%3Ab%2Cc%3A boot%2C then%3A reinstall::100%25 done%0D%0A::warning::injected%0Anext",
+        "::error title=emulated a%3Ab%2Cc%3A setup::setup: 50%25%0Aline two",
+    ]
+    # The summary table is markdown, not a workflow command: one row per scenario, no raw line break.
+    assert "| boot, then: reinstall | **FAIL** | 3 | 100% done  ::warning::injected next |" in r.stdout
+    assert "| ok | pass | 1 |" in r.stdout
+    missing = subprocess.run([sys.executable, "-c", _report_script(), str(tmp_path / "none.json")],
+                             capture_output=True, text=True)
+    assert missing.returncode == 0 and "no report.json" in missing.stdout

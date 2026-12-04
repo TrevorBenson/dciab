@@ -39,6 +39,9 @@ REPO
 # Guest agents for both hypervisors: each one's unit only starts on its own platform
 # (qemu-guest-agent on its virtio port, vmtoolsd on VMware). CAPV needs VMware Tools to
 # learn a node's address, and cloud-init's VMware datasource reads guestinfo through it.
+# bubblewrap: an in-place update (bootc upgrade or switch) stages the new image, and at
+# shutdown `ostree admin finalize-staged` runs the SELinux policy rebuild under /usr/bin/bwrap.
+# Without it finalizing fails and the node quietly reboots into its old image (#266).
 RUN dnf -y install \
       container-selinux cri-o \
       "kubelet-${KUBERNETES_VERSION}" "kubeadm-${KUBERNETES_VERSION}" "kubectl-${KUBERNETES_VERSION}" cri-tools \
@@ -46,7 +49,7 @@ RUN dnf -y install \
       conntrack-tools iproute iptables-nft ethtool socat \
       cloud-utils-growpart xfsprogs zstd \
       iscsi-initiator-utils nfs-utils \
-      ca-certificates openssh-server sudo \
+      ca-certificates openssh-server sudo bubblewrap \
  && dnf clean all \
  && rm -rf /var/cache/dnf /var/log/dnf*
 

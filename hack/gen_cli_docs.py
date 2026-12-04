@@ -93,8 +93,9 @@ EXIT_CODES = [
     "`cluster-values`) use the same codes. `0` done (valid, matching, every check ok). `1` a step or check "
     "failed, including a config that doesn't parse or isn't valid. `2` could not run: bad arguments or an "
     "unreadable config. For `templates`, also an unreadable payload file. Run without root, `media`, "
-    "`hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root, except for `hypervisors` once "
-    "the state folder exists: it reads the install records there. The shell steps (`services`, `mgmt`) exit "
+    "`hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root, except for `hypervisors` and "
+    "`templates` on a site with `spec.hypervisors` once the state folder is root-only: they read the install records "
+    "there, and say so with exit `2`. The shell steps (`services`, `mgmt`) exit "
     "non-zero on any failure.",
 ]
 
@@ -109,6 +110,7 @@ class Option(NamedTuple):
 class Usage(NamedTuple):
     forms: List[str]      # one line per way to run it, starting "dciab <command>"
     options: List[Option]
+    lines: List[str]      # the forms as the page prints them: a long form wraps as in --help
 
 
 def parser_of(module: str) -> argparse.ArgumentParser:
@@ -138,18 +140,29 @@ def documented(p: argparse.ArgumentParser) -> List[argparse.Action]:
             if not isinstance(a, argparse._HelpAction) and a.help != argparse.SUPPRESS]
 
 
-def from_parser(p: argparse.ArgumentParser) -> Usage:
-    # A usage line that doesn't start with "dciab " continues the form before it (a long form
-    # wraps in --help, as in `dciab help`); the page prints each form on one line.
+def _forms(raw: List[str]) -> Tuple[List[str], List[str]]:
+    """(forms, lines) from a command's usage lines. A line that doesn't start with "dciab "
+    continues the form before it (a long form wraps in --help, as in `dciab help`). forms joins
+    each form onto one line, for comparing; lines keeps the wrapping for the page, each
+    continuation indented under the form's first argument, as --help aligns it under "usage: "."""
     forms: List[str] = []
-    for line in (p.usage or "").splitlines():
+    lines: List[str] = []
+    for line in raw:
         text = line.strip()
         if not text:
             continue
         if text.startswith("dciab ") or not forms:
             forms.append(text)
+            lines.append(text)
         else:
             forms[-1] += " " + text
+            lead = len(" ".join(forms[-1].split(" ", 2)[:2])) + 1     # "dciab <command> "
+            lines.append(" " * lead + text)
+    return forms, lines
+
+
+def from_parser(p: argparse.ArgumentParser) -> Usage:
+    forms, lines = _forms((p.usage or "").splitlines())
     used = " ".join(forms)
     actions = documented(p)
     positionals = [a for a in actions if not a.option_strings]
@@ -166,7 +179,7 @@ def from_parser(p: argparse.ArgumentParser) -> Usage:
     for a in optionals:
         arg = arg_text(a)
         out.append(Option([s + (f" {arg}" if arg else "") for s in a.option_strings], _help(p, a)))
-    return Usage(forms, out)
+    return Usage(forms, out, lines)
 
 
 def _help(p: argparse.ArgumentParser, a: argparse.Action) -> str:
@@ -202,15 +215,10 @@ def from_script(path: Path) -> Usage:
         raise ValueError(f"{path}: no usage line ('#   dciab <command> ...') in the header")
     if "#" not in lines[start:]:
         raise ValueError(f"{path}: the usage lines must end with a bare '#' line")
-    forms: List[str] = []
     i = start
     while lines[i] != "#":
-        text = lines[i][1:].strip()
-        if text.startswith("dciab "):
-            forms.append(text)
-        else:
-            forms[-1] += " " + text
         i += 1
+    forms, wrapped = _forms([ln[1:] for ln in lines[start:i]])
     i += 1
     if lines[i] != "# Options:":
         raise ValueError(f"{path}: the usage lines must be followed by a blank '#' and '# Options:'")
@@ -244,7 +252,7 @@ def from_script(path: Path) -> Usage:
                 raise ValueError(f"{path}: --until's help lists {listed}, but STEPS=({' '.join(want)})")
             text = text.replace(", ".join(want), ", ".join(f"`{s}`" for s in want), 1)
         out.append(Option(written, text))
-    return Usage(forms, out)
+    return Usage(forms, out, wrapped)
 
 
 def until_steps(help_text: str) -> List[str]:
@@ -306,7 +314,7 @@ def section(cmd: Command, usage: Usage) -> List[str]:
     lines = [f"### `dciab {cmd.name}`", "", cmd.prose]
     if cmd.page and cmd.page[0] not in cmd.prose:
         lines[-1] += f" See [{cmd.page[1]}]({cmd.page[0]})."
-    lines += ["", "```text"] + usage.forms + ["```", ""]
+    lines += ["", "```text"] + usage.lines + ["```", ""]
     lines += ["| Option | What it does |", "| --- | --- |"]
     for opt in usage.options:
         lines.append(f"| {', '.join(_code(n) for n in opt.names)} | {opt.help} |")

@@ -19,8 +19,10 @@ record (dciab_validate.pending).
 
 Idempotent: a template at templateID made from this disk is kept. --replace deletes a different
 VM or template there (never a running one) and publishes in its place. --print shows the plan
-and changes nothing. Exit codes: 0 done, 1 a step failed, 2 could not run (including a payload
-file it can't read).
+and changes nothing (no root needed, except on a site with spec.hypervisors once the state
+folder is root-only: validation reads the install records there). Exit codes: 0 done, 1 a step
+failed (including a config that doesn't parse or isn't valid), 2 could not run (including a
+config or payload file it can't read).
 """
 
 from __future__ import annotations
@@ -41,10 +43,12 @@ def _load(config: Path, root: Path, state: Optional[Path]) -> dict:
     from dciab_validate.loader import LoadError, load
     try:
         doc, _ = load(config.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise SystemExit(f"{PROG}: cannot read {config}: {exc.strerror}")
-    except LoadError as exc:
-        raise SystemExit(f"{PROG}: {config}: {exc.message}")
+    except OSError as exc:              # could not run: 2, as dciab validate (docs/CLI.md, Exit codes)
+        print(f"{PROG}: cannot read {config}: {exc.strerror or exc}", file=sys.stderr)
+        raise SystemExit(2)
+    except LoadError as exc:            # doesn't parse: a check failed, 1
+        print(f"{PROG}: {config}: {exc.message}", file=sys.stderr)
+        raise SystemExit(1)
     findings = schema_check.check(doc, schema_check.load_schema(root))
     if not findings:
         findings, _ = checks.run(doc, config, root, state)
@@ -101,8 +105,8 @@ def parser() -> argparse.ArgumentParser:
     """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
     ap = argparse.ArgumentParser(
         prog=PROG, description="Publish the Proxmox VE node template from the archive's node disk.",
-        usage=f"{PROG} <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--replace] "
-              "[--timeout SECONDS] [--print]")
+        usage=f"{PROG} <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--replace]\n"
+              "                       [--timeout SECONDS] [--print]")
     ap.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     ap.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
                                                     "/var/lib/dciab/work/state on the bootstrap appliance)")
@@ -113,7 +117,7 @@ def parser() -> argparse.ArgumentParser:
                          "root password (hosts dciab hypervisors installed, without templateImport)")
     ap.add_argument("--replace", action="store_true",
                     help="delete a different VM or template at templateID (never a running one) and publish there")
-    ap.add_argument("--timeout", type=float, default=3600.0, metavar="SECONDS",
+    ap.add_argument("--timeout", type=float, default=3600, metavar="SECONDS",
                     help="for the upload and each Proxmox VE task (default: %(default)s)")
     ap.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
     ap.add_argument("config", help="path to the site config")
@@ -144,6 +148,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{PROG}: must run as root: the config and the state folder are root-only "
               f"(try: sudo dciab templates ...)", file=sys.stderr)
         return 2
+    if args.print_only and os.geteuid() != 0:
+        # As for dciab hypervisors --print (#387): on a site with spec.hypervisors, validation
+        # reads the install records in the state folder and fails closed, so a root-only one
+        # would read as "is not valid" (#400). Say what is wrong up front.
+        from dciab_hypervisors.cli import root_only_state
+        where = root_only_state(config, Path(args.state) if args.state else None)
+        if where:
+            print(f"{PROG}: can't read {where}: permission denied. --print needs no root unless the "
+                  "state folder is root-only, as it is here (try: sudo dciab templates --print ...)",
+                  file=sys.stderr)
+            return 2
     state = Path(args.state) if args.state else find_state(config)
     doc = _load(config, root, state)
     plat = doc["spec"]["platform"]

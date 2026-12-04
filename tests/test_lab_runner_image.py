@@ -1,9 +1,11 @@
 """The workflow that builds and publishes the lab runner image, and the scripts around it."""
+import copy
 import os
 import re
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from conftest import shellchecked
 
@@ -26,7 +28,7 @@ def test_it_builds_on_the_lab_runner_and_never_runs_for_a_pull_request():
     assert set(triggers) == {"push", "workflow_dispatch"}
     assert triggers["push"]["branches"] == ["main"]
     assert "images/lab-runner/**" in triggers["push"]["paths"] and "images/node-bootc/**" in triggers["push"]["paths"]
-    assert w["concurrency"] == {"group": "dciab-lab", "cancel-in-progress": False}
+    assert w["concurrency"] == {"group": "dciab-lab-build-${{ github.workflow }}", "cancel-in-progress": False}
     # The runner image has its own python with PyYAML; setup-python is for Ubuntu runners.
     assert "setup-python" not in WF.read_text()
 
@@ -113,3 +115,35 @@ def test_publish_uses_oras_from_the_runner_and_checks_each_artifact_alone():
 def test_a_pinned_base_is_not_republished():
     publish = next(s for s in wf()["jobs"]["image"]["steps"] if s.get("name", "").startswith("Publish"))["run"]
     assert 'podman image exists "localhost/dciab-rocky-bootc-base:$manifest"' in publish
+
+
+def _id_in_a_copy(tmp_path, script, lock):
+    """Run hack/lab/<script> in a throwaway Git repository holding LOCK as bundle.lock."""
+    (tmp_path / "hack/lab").mkdir(parents=True)
+    (tmp_path / "hack/lab" / script).write_bytes((ROOT / "hack/lab" / script).read_bytes())
+    for d in ("images/node-bootc", "images/lab-runner"):
+        (tmp_path / d).mkdir(parents=True)
+        (tmp_path / d / "Containerfile").write_text("FROM x\n")
+    (tmp_path / "VERSION").write_text("1.0.0-alpha.1\n")
+    (tmp_path / "bundle.lock").write_text(yaml.safe_dump(lock))
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-qm", "x"], check=True)
+    return subprocess.run(["bash", str(tmp_path / "hack/lab" / script)], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+@pytest.mark.parametrize("script", ["runner-image-id.sh", "node-image-id.sh"])
+def test_pinning_the_published_node_image_doesnt_change_a_tag(tmp_path, script):
+    # The follow-up PR that pins nodeImages.published (#176) must not start new builds; a recipe
+    # input (nodeImages.bootc) still must.
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    before = _id_in_a_copy(tmp_path / "a", script, lock)
+    pinned = copy.deepcopy(lock)
+    pinned["nodeImages"]["published"]["image"] = "ghcr.io/o/dciab-node:v1-x@sha256:" + "0" * 64
+    pinned["nodeImages"]["published"]["disks"]["proxmox"]["sha256"] = "1" * 64
+    assert _id_in_a_copy(tmp_path / "b", script, pinned) == before
+    bumped = copy.deepcopy(lock)
+    bumped["nodeImages"]["bootc"]["manifest"] = "standard"
+    assert _id_in_a_copy(tmp_path / "c", script, bumped) != before

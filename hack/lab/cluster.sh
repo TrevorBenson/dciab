@@ -8,6 +8,8 @@
 #   hack/lab/cluster.sh cilium                   Cilium and kubelet-csr-approver; wait for every Machine
 #   hack/lab/cluster.sh checks                   kube-proxy replacement, CIDRs, services, VIP, nodes
 #   hack/lab/cluster.sh replace                  replace a worker, then a control plane node
+#   hack/lab/cluster.sh scale                    workers 1 -> 0 -> 1 (the Cluster's topology, as a site changes a count)
+#   hack/lab/cluster.sh denials                  no Proxmox permission failure in CAPMOX's logs
 #   hack/lab/cluster.sh down                     delete the Cluster, uninstall, wait for the VMs to go,
 #                                                delete kind; fails if a lab01 VM had to be swept (or
 #                                                the VM list can't be read)
@@ -15,7 +17,9 @@
 #
 # Environment: PVE_* (hack/lab/pve.sh: to look at VMs), JANITOR_TOKEN_ID and
 # JANITOR_TOKEN_SECRET (for sweep, values and down), CAPMOX_TOKEN_ID and CAPMOX_TOKEN_SECRET (the
-# credentials Secret CAPMOX uses), LAB_NETWORK (hack/lab/pve.sh lab_get).
+# credentials Secret CAPMOX uses), LAB_NETWORK (hack/lab/pve.sh lab_get). SCALE_DOWN_LIMIT and
+# SCALE_UP_LIMIT (seconds, default 900 and 1200) bound scale's waits; EARLIER_FAILED=1 (set by
+# the workflow when an earlier step failed) lets denials skip a run where CAPMOX never ran.
 # State lives in $LAB_DIR (default ~/.dciab-ci); nothing is written to the repository.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -204,6 +208,90 @@ replace() {
   wk get nodes
 }
 
+# workers_now: "<general-pool Machines> <of them Running> <lab01 Nodes> <of them Ready>", each
+# request bounded; fails when either cluster can't be read (the caller's wait retries).
+workers_now() {
+  local ms nodes
+  ms="$(kubectl --request-timeout=20s -n "$NS" get machines \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.status.phase}{"\n"}{end}')" || return 1
+  nodes="$(wk --request-timeout=20s get nodes \
+    -o jsonpath='{range .items[*]}{.metadata.name} {range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}')" || return 1
+  printf '%s\n' "$(awk '$1 ~ /-general-/ {w++; if ($2 == "Running") r++} END {print w+0, r+0}' <<<"$ms")" \
+    "$(awk 'NF {n++; if ($2 == "True") r++} END {print n+0, r+0}' <<<"$nodes")" | paste -sd' '
+}
+
+# general_machines: the general pool's Machine names, one per line, sorted; fails when the
+# Machines can't be listed (never an empty list for "can't tell").
+general_machines() {
+  local names
+  names="$(kubectl --request-timeout=20s -n "$NS" get machines -o name)" || return 1
+  awk -F/ '$NF ~ /-general-/ {print $NF}' <<<"$names" | sort
+}
+
+# scale_workers N LIMIT: set lab01's general pool to N workers in its Cluster topology, then wait
+# up to LIMIT seconds until the pool has exactly N Machines, all Running, and lab01 exactly 3+N
+# Nodes, all Ready. A kubectl patch, not helm: the chart refuses a cluster with no workers unless
+# its control plane is schedulable, and making it schedulable would roll all three control plane
+# nodes. The patch tests that the first pool is general, so it never scales another.
+scale_workers() {
+  local want=$1 limit=$2 start got="" patch
+  patch="[{\"op\":\"test\",\"path\":\"/spec/topology/workers/machineDeployments/0/name\",\"value\":\"general\"},{\"op\":\"replace\",\"path\":\"/spec/topology/workers/machineDeployments/0/replicas\",\"value\":$want}]"
+  T0="$(now)"; start="$T0"
+  kubectl --request-timeout=60s -n "$NS" patch cluster "$NAME" --type=json -p "$patch" \
+    || lab_die "can't set lab01's general pool to $want worker(s)"
+  note "lab01: $want worker(s) asked for"
+  until [[ "$got" == "$want $want $((3 + want)) $((3 + want))" ]]; do
+    (( $(now) - start < limit )) || {
+      diagnostics; wk --request-timeout=20s get nodes -o wide || true
+      lab_die "lab01 didn't get to $want worker(s) in ${limit}s (pool Machines, Running, Nodes, Ready: ${got:-unreadable}; above)"
+    }
+    sleep 15
+    got="$(workers_now 2>/dev/null)" || got=""
+  done
+  note "milestone: $want worker(s), every Machine Running and every Node Ready"
+}
+
+# scale: a scale down and a scale up with only the capmox token, as a site changes a pool's count
+# (task 0008's last manual step, #252). CAPMOX deletes the worker's VM, then clones and boots a
+# new one: the general pool goes 1 -> 0 -> 1, so lab01 never has more than its four VMs. While it
+# has no worker, pods that need one may be Pending; nothing checks the cluster in that window,
+# and scale ends with the worker back. down (the Clean up step) deletes whatever is left, as after
+# replace; denials checks CAPMOX's logs.
+scale() {
+  local before after added removed
+  before="$(lab_retry_once general_machines)" || lab_die "can't list lab01's Machines"
+  [[ "$(grep -c . <<<"$before")" == 1 ]] || lab_die "lab01's general pool doesn't have 1 Machine before scaling: $(paste -sd' ' <<<"$before")"
+  scale_workers 0 "${SCALE_DOWN_LIMIT:-900}"
+  removed="$before"
+  echo "scaled down: removed $removed (its Machine is gone, so CAPMOX deleted its VM)"
+  scale_workers 1 "${SCALE_UP_LIMIT:-1200}"
+  after="$(lab_retry_once general_machines)" || lab_die "can't list lab01's Machines"
+  added="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | paste -sd' ')"
+  [[ -n "$added" ]] || lab_die "the scale up added no new Machine"
+  echo "scaled up: added $added"
+  wk --request-timeout=20s get nodes
+}
+
+# denials: every Proxmox call CAPMOX made for lab01 (build, replace, scale) succeeded, by the
+# scan mgmt.sh denials uses (capmox_denials in hack/lab/pve.sh). Skipped when the management
+# cluster was never built, or when CAPMOX never ran and an earlier step failed (EARLIER_FAILED=1).
+denials() {
+  local log="$LAB_DIR/capmox-$NAME.log" found
+  [[ -s "$KUBECONFIG" ]] || { echo "no management cluster was built (an earlier step failed): no CAPMOX logs to check"; return 0; }
+  found="$(kubectl --request-timeout=30s -n capmox-system get deploy/capmox-controller-manager --ignore-not-found -o name)" \
+    || lab_die "can't look up CAPMOX on the management cluster"
+  if [[ -z "$found" ]]; then
+    [[ "${EARLIER_FAILED:-}" != 1 ]] || { echo "no CAPMOX controller (an earlier step failed before it was installed): nothing to check"; return 0; }
+    lab_die "no CAPMOX controller was found to check"
+  fi
+  kubectl --request-timeout=120s -n capmox-system logs deploy/capmox-controller-manager --all-containers --tail=-1 > "$log" \
+    || lab_die "can't read CAPMOX's logs on the management cluster"
+  # Only the container before this one; absent when it never restarted.
+  kubectl --request-timeout=120s -n capmox-system logs deploy/capmox-controller-manager --all-containers --previous >> "$log" 2>/dev/null || true
+  capmox_denials "$log" || lab_die "CAPMOX hit Proxmox permission failures (above): a privilege is missing from docs/PROXMOX.md"
+  echo "CAPMOX's Proxmox calls for $NAME: no permission failures"
+}
+
 # sweep: destroys every VM named lab01-* that CAPI didn't delete (hack/lab/pve.sh pve_sweep):
 # before a build (a run that died left them) and after down's wait. Only lab01's own names: no
 # other job uses them (the dciab-lab group).
@@ -227,6 +315,6 @@ down() {
 
 case "${1:-}" in
   kind) kind_up ;; values) shift; values "$@" ;; build) build ;; cilium) cilium ;; checks) checks ;; sweep) sweep ;;
-  replace) replace ;; down) down ;;
-  *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  replace) replace ;; scale) scale ;; denials) denials ;; down) down ;;
+  *) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

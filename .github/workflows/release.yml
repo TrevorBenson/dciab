@@ -181,9 +181,19 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --key keys/dciab-release.pub --split "$split" > "$RUNNER_TEMP/notes.md"
           flags=(--draft --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY")
           [[ "$PRERELEASE" == true ]] && flags+=(--prerelease)
+          # A draft has no tag yet, so a re-run after a failed upload would add a second draft:
+          # drafts of this tag from an earlier run are deleted first, and this run's own draft
+          # if anything fails before it is published.
+          drafts() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft and .tag_name == env.TAG) | .id'; }
+          delete_drafts() { local id; for id in "$@"; do echo "deleting draft release $id ($TAG)"; gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done; }
+          old="$(drafts)"
+          delete_drafts $old
+          published=false
+          trap 'if [[ "$published" != true ]]; then echo "::error::not published; deleting the draft release of $TAG"; delete_drafts $(drafts || true) || true; fi' EXIT
           gh release create "$TAG" "${flags[@]}"
           gh release upload "$TAG" "$assets"/* --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+          published=true
           # The published tag must point at the commit that was built.
           got="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
           if [[ "$got" != "$GITHUB_SHA" ]]; then

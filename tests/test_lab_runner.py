@@ -321,6 +321,34 @@ def lab_workflows():
             yield f, wf
 
 
+# GitHub keeps one pending run per concurrency group, and a new run cancels the one waiting
+# (cancel-in-progress only spares the one running). A push to images/node-bootc/** or bundle.lock
+# starts several of these at once, so in one shared group some were cancelled. Workflows that
+# build on the runner VM alone, touching no Proxmox, lab VM or LAB_NETWORK address, each get a
+# group of their own; the single runner still runs one job at a time (hack/lab/README.md).
+BUILD_ONLY = {"lab-node-image.yml", "lab-runner-image.yml", "node-image-boot.yml", "lab-appliance.yml"}
+BUILD_GROUP = {"group": "dciab-lab-build-${{ github.workflow }}", "cancel-in-progress": False}
+# What a workflow that touches the lab uses: any of these keeps it in the dciab-lab group.
+LAB_MARKERS = ("LAB_NETWORK", "environment:", "lab-pve", "hack/lab/pve.sh", "hack/lab/cluster.sh",
+               "hack/lab/mgmt.sh", "hack/lab/template.sh", "PVE_", "CAPMOX_", "lab-write", "lab-read")
+
+
+def test_only_build_only_workflows_leave_the_lab_group():
+    found = {f.name: f for f, _ in lab_workflows()}
+    assert BUILD_ONLY <= set(found)
+    for name, f in found.items():
+        wf = yaml.safe_load(f.read_text())
+        group = (wf.get("concurrency") or {}).get("group", "")
+        if group != "dciab-lab" and triggers_of(wf) != {"workflow_call"}:
+            assert name in BUILD_ONLY and wf["concurrency"] == BUILD_GROUP, name
+    for name in BUILD_ONLY:
+        text = found[name].read_text()
+        # Reusable workflows they could call would bring the lab in with them.
+        assert not re.search(r"uses:\s*\./\.github/workflows/", text), name
+        for marker in LAB_MARKERS:
+            assert marker not in text, f"{name} uses {marker}: it touches the lab, so it belongs in the dciab-lab group"
+
+
 def test_lab_workflows_follow_the_rules():
     found = list(lab_workflows())
     assert {"lab-runner-smoke.yml", "lab.yml", "lab-template.yml", "lab-cluster.yml", "lab-mgmt.yml"} <= {f.name for f, _ in found}
@@ -330,6 +358,8 @@ def test_lab_workflows_follow_the_rules():
         if names == {"workflow_call"}:
             # A reusable workflow that repeats its caller's concurrency group is cancelled.
             assert "concurrency" not in wf, f"{f.name}: the caller sets the concurrency group"
+        elif f.name in BUILD_ONLY:
+            assert wf.get("concurrency") == BUILD_GROUP, f.name
         else:
             assert wf.get("concurrency") == {"group": "dciab-lab", "cancel-in-progress": False}, f.name
         for job in wf["jobs"].values():

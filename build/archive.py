@@ -502,7 +502,7 @@ def pull_nodes(lock: dict, out: Path, runner: Runner = run, oras: str = "oras",
         if not ref:
             print(f"nodes {platform}: not published yet, skipped")
             continue
-        if not DIGEST.search(ref.partition("@")[2]):
+        if not DIGEST.fullmatch(ref.partition("@")[2]):
             raise ArchiveError(f"nodeImages.published.disks.{platform}.ref: {ref} is not pinned by digest")
         if not DISK_FILE.fullmatch(file):
             raise ArchiveError(f"nodeImages.published.disks.{platform}.file: {file!r} is not a plain file name")
