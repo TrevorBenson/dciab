@@ -252,14 +252,17 @@ def kea_conf(doc: dict, nic: str) -> str:
         })
     conf = {"Dhcp4": {
         # Raw sockets: clients without an address yet are answered on the link. The address is
-        # the server identifier and where the site's relays forward. Kea doesn't retry: a socket
-        # it can't open (another DHCP server holds UDP 67, the address isn't there) makes it
-        # exit, and the ready step fails. The pod's restart policy, not Kea, covers a NIC that
-        # comes up late after a reboot.
+        # the server identifier and where the site's relays forward. A socket Kea can't open
+        # (another DHCP server holds UDP 67, the NIC has no link yet) is retried every 5 seconds,
+        # so Kea recovers on its own once the cause is gone, without the pod restarting it in a
+        # tight loop. Retries hide nothing: the ready step checks the socket itself (ss) and
+        # fails on Kea's socket-failure log lines.
         "interfaces-config": {
             "interfaces": [f"{nic}/{spec['bootstrap']['address']}"],
             "dhcp-socket-type": "raw",
             "service-sockets-require-all": True,
+            "service-sockets-max-retries": 1000000,
+            "service-sockets-retry-wait-time": 5000,
         },
         "lease-database": {"type": "memfile", "persist": True, "name": f"{KEA_LEASES}/kea-leases4.csv",
                            "lfc-interval": 3600},

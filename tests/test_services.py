@@ -623,12 +623,13 @@ def test_kea_listens_on_the_interface_that_holds_the_bootstrap_address(tmp_path)
     assert "Kea needs exactly one" in step
 
 
-def test_kea_does_not_retry_sockets_so_a_conflict_fails():
-    """No service-sockets retries: a socket Kea can't open (another DHCP server on UDP 67) makes
-    it exit 1 (require-all) instead of running with no socket (#410 review M2)."""
+def test_kea_retries_sockets_every_5_seconds():
+    """Kea retries a socket it can't open every 5 s instead of exiting: without retries the pod's
+    restart policy restarted it about 15 times a second while the cause lasted (#410 verification).
+    The ready step checks the socket itself, so the retries hide no conflict."""
     ic = kea()["interfaces-config"]
     assert ic["service-sockets-require-all"] is True
-    assert "service-sockets-max-retries" not in ic and "service-sockets-retry-wait-time" not in ic
+    assert ic["service-sockets-retry-wait-time"] == 5000 and ic["service-sockets-max-retries"] >= 1000
 
 
 SS_KEA = 'UNCONN 0      0      10.30.110.5:67 0.0.0.0:* users:(("kea-dhcp4",pid=27719,fd=11))\n'

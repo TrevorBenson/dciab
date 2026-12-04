@@ -1189,7 +1189,10 @@ jobs:
           test "$rc" -ne 0 || { echo "::error::dciab services passed while another process held UDP 67"; exit 1; }
           grep -q "something other than Kea holds UDP 67 (10.30.110.5 (python3))" <<<"$out"
           grep -q "not ready: DHCP: Kea " <<<"$out" || { echo "::error::the run failed, but not in the ready step's DHCP check"; exit 1; }
-          sudo podman logs dciab-services-kea 2>&1 | grep -E 'DHCPSRV_NO_SOCKETS_OPEN|DHCP4_OPEN_SOCKETS_FAILED'
+          sudo podman logs dciab-services-kea 2>&1 | grep -E 'DHCPSRV_OPEN_SOCKET_FAIL|DHCPSRV_NO_SOCKETS_OPEN|DHCP4_OPEN_SOCKETS_FAILED'
+          # Kea retries the socket itself: the pod doesn't restart it in a loop.
+          restarts="$(sudo podman inspect dciab-services-kea --format '{{.RestartCount}}')"
+          test "$restarts" -le 1 || { echo "::error::Kea restarted $restarts times while UDP 67 was taken"; exit 1; }
           sudo ./dciab services /tmp/site/dciab.yaml --down
           if sudo podman pod exists dciab-services; then echo "::error::the pod is still there"; exit 1; fi
       - name: Pod logs
