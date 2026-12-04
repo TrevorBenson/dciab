@@ -1099,6 +1099,66 @@ def test_runner_image_publish_stops_when_it_cannot_tell_rather_than_pushing(tmp_
     assert "podman push" not in calls
 
 
+@pytest.mark.parametrize("skopeo,oras,rc,expect", [
+    ("ok", "ok", 0, "skip=true"),
+    ("absent", "absent", 0, "skip=false"),
+    ("absent", "ok", 1, "is half published (image: false, disk: true)"),
+    ("ok", "absent", 1, "is half published (image: true, disk: false)"),
+    ("stale", "ok", 1, "can't tell whether ghcr.io/owner/dciab-lab-runner:T is published"),
+    ("ok", "stale", 1, "can't tell whether ghcr.io/owner/dciab-lab-runner-disk:T is published"),
+])
+def test_runner_image_already_published_tells_absent_from_cant_read(tmp_path, skopeo, oras, rc, expect):
+    # #415: the runner image had no skip, so an edit to its workflow cost an hour's build.
+    run = _step("lab-runner-image.yml", "image", "Already published?")["run"]
+    env = _ghcr_env(tmp_path, TAG="T", SKOPEO=skopeo, ORAS=oras)
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT, env=env)
+    out = r.stdout + r.stderr + (tmp_path / "out").read_text()
+    assert r.returncode == rc and expect in out, out
+    if rc:
+        assert "skip=" not in (tmp_path / "out").read_text()
+    if skopeo == "stale":
+        assert "unauthorized: authentication required" in r.stderr and "half published" not in out
+    calls = (tmp_path / "calls").read_text()
+    auth = str(tmp_path / "ghcr-auth.json")
+    assert f"skopeo login --authfile {auth} -u ci --password-stdin ghcr.io" in calls
+    assert f"skopeo inspect --raw --authfile {auth} docker://ghcr.io/owner/dciab-lab-runner:T" in calls
+    if skopeo != "stale":
+        assert f"oras manifest fetch --registry-config {auth} ghcr.io/owner/dciab-lab-runner-disk:T" in calls
+    assert "tok" not in calls and "sudo" not in calls              # a read: nothing built, nothing pushed
+
+
+def test_runner_image_build_and_publish_wait_on_the_skip():
+    steps = load("lab-runner-image.yml")["jobs"]["image"]["steps"]
+    names = [s.get("name") for s in steps]
+    skip = "steps.published.outputs.skip != 'true'"
+    assert names.index("Tag") < names.index("Forget root's saved GHCR login") < names.index("Already published?") \
+        < names.index("Base image (the SIG recipe, minimal manifest)") < names.index("Lab runner image and qcow2 disk") \
+        < names.index("What was built") < names.index("Publish (main only; each tag once)") < names.index("Clean up")
+    assert steps[names.index("Already published?")]["id"] == "published"
+    for name in ("Base image (the SIG recipe, minimal manifest)", "Lab runner image and qcow2 disk", "What was built"):
+        assert steps[names.index(name)]["if"] == skip, name
+    assert steps[names.index("Publish (main only; each tag once)")]["if"] == f"{skip} && github.ref == 'refs/heads/main'"
+    # Every step that runs something before the skip is decided is quick: no build, no sudo but the logout.
+    for step in steps[:names.index("Already published?")]:
+        assert "build.sh" not in step.get("run", ""), step.get("name")
+
+
+@pytest.mark.parametrize("skopeo,oras,expect", [
+    ("ok", "absent", "ghcr.io/owner/dciab-lab-runner:T appeared on GHCR during this run"),
+    ("absent", "ok", "ghcr.io/owner/dciab-lab-runner-disk:T appeared on GHCR during this run"),
+])
+def test_runner_image_publish_never_pairs_two_builds(tmp_path, skopeo, oras, expect):
+    # A half that appeared since "Already published?" stops the publish before either push.
+    run = _step("lab-runner-image.yml", "image", "Publish (main only; each tag once)")["run"]
+    (tmp_path / "base.digest").write_text("sha256:" + "0" * 64)   # the base push (skopeo absent) reads it
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT,
+                       env=_ghcr_env(tmp_path, TAG="T", SKOPEO=skopeo, ORAS=oras))
+    calls = (tmp_path / "calls").read_text()
+    assert r.returncode == 1 and expect in r.stdout + r.stderr, r.stdout + r.stderr
+    assert "dciab-lab-runner:T" not in "".join(l for l in calls.splitlines() if "podman push" in l)
+    assert "oras push" not in calls
+
+
 # #288: one site-config builder for mgmt.sh config and template.sh dciab.
 SITE_ENV = {"PVE_URL": "https://pve.invalid:8006", "CAPMOX_TOKEN_ID": "capmox@pve!dciab", "PVE_TOKEN_ID": "pub@pve!x",
             "PVE_TLS_FINGERPRINT": ":".join(["AB"] * 32), "LAB_NETWORK": LAB_NETWORK}

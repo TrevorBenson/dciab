@@ -48,11 +48,8 @@ def runs():
                 yield f"{f.name}:{step.get('name', step['run'][:40])}", step
 
 
-# Not fixed yet, on purpose: lab-runner-image.yml has no "already published" skip before its
-# build, and a change to the workflow starts it on merge, so editing it costs the lab runner an
-# hour's rebuild that publishes nothing. A failed runner-image-id.sh there still fails the
-# publish (an empty tag is no reference GHCR can read), only an hour late. Fix it with that skip.
-KNOWN = {"lab-runner-image.yml:image:Tag"}
+# Steps not fixed yet (none now: lab-runner-image.yml's Tag was the last, fixed with its skip, #415).
+KNOWN: set[str] = set()
 
 
 def test_no_step_hides_a_failed_command_in_an_output_line():
@@ -119,10 +116,11 @@ EMULATED = "This branch's chrony and proxmox-auto-install-assistant images (root
     ("hypervisors-emulated.yml", "emulated", EMULATED,
      'echo "DCIAB_PVE_ASSISTANT_IMAGE=$assistant" >> "$GITHUB_ENV"', [ASSISTANT], [CHRONY], LOCK),
     ("lab-node-image.yml", "image", "Tag", 'echo "tag=$tag" >> "$GITHUB_OUTPUT"', ["hack/lab/node-image-id.sh"], [], LOCK),
+    ("lab-runner-image.yml", "image", "Tag", 'echo "tag=$tag" >> "$GITHUB_OUTPUT"', ["hack/lab/runner-image-id.sh"], [], LOCK),
     # The tag script succeeds, so the step reaches k8s; python -c fails: no kubernetes.version.
     ("lab-node-image.yml", "image", "Tag", 'echo "k8s=$k8s" >> "$GITHUB_OUTPUT"', [], ["hack/lab/node-image-id.sh"], NO_K8S),
 ], ids=["pve-assistant", "day0-chrony", "charts-crds", "charts-helm", "redfish", "emulated-chrony",
-        "emulated-assistant", "node-image-tag", "node-image-k8s"])
+        "emulated-assistant", "node-image-tag", "node-image-k8s", "runner-image-tag"])
 def test_a_failed_command_fails_the_step_and_writes_nothing(tmp_path, workflow, job, name, out, fail, ok, lock):
     run = _step(workflow, job, name)["run"]
     assert out in run
