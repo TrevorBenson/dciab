@@ -964,6 +964,9 @@ jobs:
           sudo ip link add dhcph type veth peer name dhcpc
           sudo ip link set dhcph master dciab0 up
           sudo ip link set dhcpc netns client
+          # Up now: a bridge whose only port is down has no carrier, and Kea won't open a socket
+          # on an interface that isn't running (a real bootstrap NIC has its link).
+          sudo ip -n client link set dhcpc up
           sudo ip -n client link set lo up
           DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder ./dciab services /tmp/site/dciab.yaml --print
       - name: dciab services

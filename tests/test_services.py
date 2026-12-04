@@ -673,6 +673,10 @@ def test_the_ready_step_wants_the_socket_not_the_log_line(tmp_path):
               "configured to listen to DHCP traffic\n") + started
     out = _kea_ready(tmp_path / "d", "", nosock)
     assert out.startswith("NOT: Kea opened no socket on 10.30.110.5:67: WARN") and "DHCPSRV_NO_SOCKETS_OPEN" in out
+    nolink = ("2026-12-04 15:56:55.010 WARN  [kea-dhcp4.dhcpsrv/1.1] DHCPSRV_OPEN_SOCKET_FAIL failed to open "
+              "socket: the interface dciab0 is not running\n") + nosock
+    out = _kea_ready(tmp_path / "e", "", nolink)
+    assert out.endswith("(the interface has no link: check its cable or switch port)")
     step = (ROOT / "lib" / "steps" / "services.sh").read_text()
     assert 'kea_ready || die "not ready: DHCP: $kea_why' in step
     assert "grep -q DHCP4_STARTED" not in step

@@ -223,6 +223,7 @@ kea_ready() {
     fail="$(grep -E 'DHCPSRV_NO_SOCKETS_OPEN|DHCP4_OPEN_SOCKETS_FAILED|DHCPSRV_OPEN_SOCKET_FAIL' <<<"$logs" | tail -n1 || true)"
     if [[ -n "$fail" ]]; then
       kea_why="Kea opened no socket on $BOOTSTRAP_ADDRESS:67: ${fail#* * }"
+      grep -q 'is not running' <<<"$logs" && kea_why+=" (the interface has no link: check its cable or switch port)"
       return 1
     fi
     sleep 1
