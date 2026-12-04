@@ -48,11 +48,8 @@ def runs():
                 yield f"{f.name}:{step.get('name', step['run'][:40])}", step
 
 
-# Not fixed yet, on purpose: lab-runner-image.yml has no "already published" skip before its
-# build, and a change to the workflow starts it on merge, so editing it costs the lab runner an
-# hour's rebuild that publishes nothing. A failed runner-image-id.sh there still fails the
-# publish (an empty tag is no reference GHCR can read), only an hour late. Fix it with that skip.
-KNOWN = {"lab-runner-image.yml:image:Tag"}
+# Steps not fixed yet (none now: lab-runner-image.yml's Tag was the last, fixed with its skip, #415).
+KNOWN: set[str] = set()
 
 
 def test_no_step_hides_a_failed_command_in_an_output_line():
@@ -119,10 +116,11 @@ EMULATED = "This branch's chrony and proxmox-auto-install-assistant images (root
     ("hypervisors-emulated.yml", "emulated", EMULATED,
      'echo "DCIAB_PVE_ASSISTANT_IMAGE=$assistant" >> "$GITHUB_ENV"', [ASSISTANT], [CHRONY], LOCK),
     ("lab-node-image.yml", "image", "Tag", 'echo "tag=$tag" >> "$GITHUB_OUTPUT"', ["hack/lab/node-image-id.sh"], [], LOCK),
+    ("lab-runner-image.yml", "image", "Tag", 'echo "tag=$tag" >> "$GITHUB_OUTPUT"', ["hack/lab/runner-image-id.sh"], [], LOCK),
     # The tag script succeeds, so the step reaches k8s; python -c fails: no kubernetes.version.
     ("lab-node-image.yml", "image", "Tag", 'echo "k8s=$k8s" >> "$GITHUB_OUTPUT"', [], ["hack/lab/node-image-id.sh"], NO_K8S),
 ], ids=["pve-assistant", "day0-chrony", "charts-crds", "charts-helm", "redfish", "emulated-chrony",
-        "emulated-assistant", "node-image-tag", "node-image-k8s"])
+        "emulated-assistant", "node-image-tag", "runner-image-tag", "node-image-k8s"])
 def test_a_failed_command_fails_the_step_and_writes_nothing(tmp_path, workflow, job, name, out, fail, ok, lock):
     run = _step(workflow, job, name)["run"]
     assert out in run
@@ -168,3 +166,18 @@ def test_the_pve_assistant_tag_is_written_when_the_build_prints_one(tmp_path):
                        env={**os.environ, "GITHUB_OUTPUT": str(target)})
     assert r.returncode == 0, r.stderr
     assert target.read_text() == "tag=localhost/dciab/pve-assistant:x\n"
+
+
+def test_runner_image_tag_step_refuses_an_empty_tag(tmp_path):
+    """The tag script exiting 0 with no output fails the step and writes nothing (#415)."""
+    run = _step("lab-runner-image.yml", "image", "Tag")["run"]
+    work = tmp_path / "work"
+    fake = work / "hack/lab/runner-image-id.sh"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    out = tmp_path / "out"
+    out.write_text("")
+    r = subprocess.run(["bash", "-e", "-c", run], cwd=work, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(out)})
+    assert r.returncode != 0 and out.read_text() == ""

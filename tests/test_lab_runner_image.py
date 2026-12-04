@@ -39,11 +39,14 @@ def test_only_the_job_can_write_packages_and_only_main_publishes():
     job = w["jobs"]["image"]
     assert job["permissions"] == {"contents": "read", "packages": "write"}
     publish = next(s for s in job["steps"] if s.get("name", "").startswith("Publish"))
-    assert publish["if"] == "github.ref == 'refs/heads/main'"
-    # Every step that logs in or pushes is the publish step.
+    assert publish["if"] == "steps.published.outputs.skip != 'true' && github.ref == 'refs/heads/main'"
+    # Only the publish step pushes; only it and the read-only "Already published?" log in.
+    check = next(s for s in job["steps"] if s.get("name") == "Already published?")
     for step in job["steps"]:
         if step is not publish:
-            assert "login" not in step.get("run", "") and "push" not in step.get("run", ""), step.get("name", "")
+            assert "push" not in step.get("run", ""), step.get("name", "")
+            if step is not check:
+                assert "login" not in step.get("run", ""), step.get("name", "")
 
 
 def test_actions_are_pinned_by_sha_because_the_job_can_write_packages():
@@ -54,7 +57,8 @@ def test_actions_are_pinned_by_sha_because_the_job_can_write_packages():
 
 def test_a_tag_is_published_once_and_both_digests_are_reported():
     text = WF.read_text()
-    assert "already published" in text and "skopeo inspect" in text and "manifest fetch" in text
+    assert "Already published?" in text and 'ghcr_has image "$image"' in text and 'ghcr_has artifact "$disk"' in text
+    assert "half published" in text
     assert "--digestfile" in text and "disk.qcow2.sha256" in text
     assert "dciab-lab-runner-disk" in text and "bundle.lock" in text
     assert "GITHUB_STEP_SUMMARY" in text
@@ -102,13 +106,15 @@ def test_the_published_base_is_pushed_once_per_recipe_commit():
 
 
 def test_publish_uses_oras_from_the_runner_and_checks_each_artifact_alone():
-    """Run 45319946414 pushed the image, then failed on a hosted-runner oras path; a rerun that
-    skipped everything because the image existed would never have pushed the disk."""
+    """Run 45319946414 pushed the image, then failed on a hosted-runner oras path. Each half is
+    still checked on its own, but a half-published tag now fails (#415): its missing half would
+    come from another build, so it is deleted and the tag rebuilt whole."""
     publish = next(s for s in wf()["jobs"]["image"]["steps"] if s.get("name", "").startswith("Publish"))["run"]
     assert "images/lab-runner/build/bin/oras" not in publish
     assert 'oras=oras' in publish
     assert 'if published image "$image"; then' in publish      # hack/lab/ghcr.sh, with the job's own login
     assert 'if published artifact "$disk"; then' in publish
+    assert publish.index('if published artifact "$disk"; then') < publish.index("podman push --authfile \"$auth\" --digestfile \"$RUNNER_TEMP/image.digest\"")
     assert "exit 0" not in publish
 
 
