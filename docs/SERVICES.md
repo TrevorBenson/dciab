@@ -19,15 +19,7 @@ $ sudo ./dciab services dciab.yaml --down --state <state>                       
 
 It runs as root. Steps: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. Each is safe to rerun, and a run with an unchanged config changes nothing. The last step checks, from the network's side, DNS both ways and `registry.<domain>`, NTP and HTTP.
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--state DIR` | `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the appliance | The state folder ([STATE.md](STATE.md)). Use the same one for every step |
-| `--isos DIR` | `workDisk.path/isos`, else `<state>/isos` | The installer ISOs to serve. After `dciab media`, pass `<work>/isos` |
-| `--payload DIR` | `$DCIAB_PAYLOAD`, else the archive's `payload/` when it exists | Load the pinned images from the archive's payload; nothing is pulled from the internet |
-| `--until STEP` | | Stop after this step |
-| `--print` | | Show the plan and every rendered file; change nothing |
-| `--down` | | Remove what the services added to the host ([below](#what-it-adds-to-the-host-and-taking-it-away)) |
-| `--forget '<line>'` | | With `--down`: drop one line from the record without touching the host |
+Its options and their defaults: [CLI.md](CLI.md#dciab-services). Use the same `--state` for every step ([STATE.md](STATE.md)). After `dciab media`, pass `--isos <work>/isos`. With the archive's payload, the pinned images are loaded from it and nothing is pulled from the internet. `--down` removes what the services added to the host ([below](#what-it-adds-to-the-host-and-taking-it-away)).
 
 `DCIAB_CHRONY_IMAGE` names a chrony image already in local storage in place of the pinned one, for building and testing DCiaB; the step warns when it is set.
 

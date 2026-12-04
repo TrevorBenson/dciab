@@ -52,14 +52,15 @@ dciab validate <config> [--output text|json] [--state DIR] [--live [--timeout SE
 | `--output text\|json` | Report format: `text`, `json` (default: `text`). |
 | `--state DIR` | The state folder the steps use, whose install records say whether a bare site's Proxmox VE is set up yet (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--live` | Also check the site's services over the network (hypervisor API, BMCs, NTP, DNS, unused addresses); off by default so review works offline. |
-| `--timeout SECONDS` | Timeout for each live request (default: `5.0`). |
+| `--timeout SECONDS` | Timeout for each live request (default: `5`). |
 
 ### `dciab media`
 
 Copies the archive to `spec.bootstrap.workDisk` and puts container storage there. It prints the later commands, with `--state` and `--isos` on the work disk. Runs as root. See [MEDIA.md](MEDIA.md).
 
 ```text
-dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] [--isos-from DIR] [--until STEP] [--print]
+dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] [--isos-from DIR] [--until STEP]
+            [--print]
 ```
 
 | Option | What it does |
@@ -98,7 +99,9 @@ dciab services <config> --down [--state DIR] [--forget LINE]
 Day 0: installs Proxmox VE on `spec.hypervisors.hosts` over Redfish. Runs as root. See [HYPERVISORS.md](HYPERVISORS.md).
 
 ```text
-dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME ...] [--reinstall NAME ...] [--first-install NAME ...] [--age-identity FILE] [--timeout SECONDS] [--attach-timeout SECONDS] [--until STEP] [--print]
+dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME ...] [--reinstall NAME ...]
+                  [--first-install NAME ...] [--age-identity FILE] [--timeout SECONDS] [--attach-timeout SECONDS]
+                  [--until STEP] [--print]
 ```
 
 | Option | What it does |
@@ -111,8 +114,8 @@ dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME 
 | `--reinstall NAME` | Wipe and reinstall this host even if its Proxmox VE API answers, it has a recorded install or its firmware lists an OS boot entry (repeatable); without it such a host is never reset. |
 | `--first-install NAME` | Install this host when it has no install record and its BMC lists no boot options, so nothing shows whether it holds an install (repeatable). Never overrides a record, an answering host or an OS boot entry: that takes `--reinstall`. |
 | `--age-identity FILE` | An age identity for one of `spec.bootstrap.recipients`: post opens a generated root password with it, and the CAPMOX token's sealed copy to write it where `tokenSecret` points when that file is missing or stale. |
-| `--timeout SECONDS` | Seconds to wait for each host's install (default: `3600.0`). |
-| `--attach-timeout SECONDS` | Seconds to wait for a BMC's CD slot to show the installer ISO after attaching it (default: `60.0`); when it never does, the ISO is ejected and nothing is reset. |
+| `--timeout SECONDS` | Seconds to wait for each host's install (default: `3600`). |
+| `--attach-timeout SECONDS` | Seconds to wait for a BMC's CD slot to show the installer ISO after attaching it (default: `60`); when it never does, the ISO is ejected and nothing is reset. |
 | `--until STEP` | Stop after this step: `answer`, `iso`, `media`, `wait`, `post`. |
 | `--print` | Show the plan; change nothing. |
 
@@ -121,7 +124,8 @@ dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME 
 Publishes the Proxmox VE node template from the archive's node disk. Runs as root. See [TEMPLATES.md](TEMPLATES.md).
 
 ```text
-dciab templates <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--replace] [--timeout SECONDS] [--print]
+dciab templates <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--replace]
+                [--timeout SECONDS] [--print]
 ```
 
 | Option | What it does |
@@ -131,7 +135,7 @@ dciab templates <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--
 | `--payload DIR` | The archive's payload (default: `DCIAB_PAYLOAD`, else `<archive>/payload`). |
 | `--age-identity FILE` | An age identity for one of `spec.bootstrap.recipients`: opens `templateNode`'s generated root password (hosts dciab hypervisors installed, without `templateImport`). |
 | `--replace` | Delete a different VM or template at `templateID` (never a running one) and publish there. |
-| `--timeout SECONDS` | For the upload and each Proxmox VE task (default: `3600.0`). |
+| `--timeout SECONDS` | For the upload and each Proxmox VE task (default: `3600`). |
 | `--print` | Show the plan; change nothing. |
 
 ### `dciab seed`
@@ -160,7 +164,8 @@ dciab seed <config> --remove [--state DIR] [--force] [--purge-state]
 Builds MGMT from the bootstrap cluster, then moves Cluster API to it so MGMT manages itself. See [MGMT.md](MGMT.md).
 
 ```text
-dciab mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle FILE] [--payload DIR] [--until STEP]
+dciab mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle FILE]
+           [--payload DIR] [--until STEP]
 ```
 
 | Option | What it does |
@@ -229,4 +234,4 @@ Lists the commands and their main options.
 
 ## Exit codes
 
-The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, `cluster-values`) use the same codes. `0` done (valid, matching, every check ok). `1` a step or check failed, including a config that doesn't parse or isn't valid. `2` could not run: bad arguments or an unreadable config. For `templates`, also an unreadable payload file. Run without root, `media`, `hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root, except for `hypervisors` once the state folder exists: it reads the install records there. The shell steps (`services`, `mgmt`) exit non-zero on any failure.
+The Python commands (`validate`, `media`, `hypervisors`, `templates`, `seed`, `status`, `verify-archive`, `cluster-values`) use the same codes. `0` done (valid, matching, every check ok). `1` a step or check failed, including a config that doesn't parse or isn't valid. `2` could not run: bad arguments or an unreadable config. For `templates`, also an unreadable payload file. Run without root, `media`, `hypervisors`, `templates` and `seed` exit `2`. `--print` needs no root, except for `hypervisors` and `templates` on a site with `spec.hypervisors` once the state folder exists: they read the install records there, and say so with exit `2`. The shell steps (`services`, `mgmt`) exit non-zero on any failure.

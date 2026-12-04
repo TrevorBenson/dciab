@@ -28,7 +28,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("--live", action="store_true",
                         help="also check the site's services over the network (hypervisor API, BMCs, NTP, DNS, "
                              "unused addresses); off by default so review works offline")
-    parser.add_argument("--timeout", type=float, default=5.0, metavar="SECONDS",
+    parser.add_argument("--timeout", type=float, default=5, metavar="SECONDS",
                         help="timeout for each live request (default: %(default)s)")
     parser.add_argument("--state", metavar="DIR",
                         help="the state folder the steps use, whose install records say whether a bare site's "

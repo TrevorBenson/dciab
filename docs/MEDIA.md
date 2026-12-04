@@ -3,8 +3,11 @@
 `dciab media` is the first step on the bootstrap host ([ADR 0002](adr/0002-bootstrap-appliance-on-ventoy.md) §5). It copies the archive from the USB stick to `spec.bootstrap.workDisk`, checks the copy, and moves the bootstrap's heavy state there. Every later step then runs from the copy, and the stick is free.
 
 ```console
-$ sudo ./dciab media dciab.yaml (--key cosign.pub | --checksums-only) [--source DIR] [--cosign BIN] [--isos-from DIR] [--until STEP] [--print]
+$ sudo ./dciab media dciab.yaml --key cosign.pub --print   # the plan; changes nothing
+$ sudo ./dciab media dciab.yaml --key cosign.pub
 ```
+
+Its options and their defaults: [CLI.md](CLI.md#dciab-media).
 
 It runs as root; `--print` shows the plan (source, target, bytes to copy, state move, storage change) and changes nothing. Steps: `target`, `state`, `copy`, `verify`, `storage`, `isos`, `preload`. Each one is safe to rerun, and a finished run changes nothing. A lock stops two runs at once on the host.
 
