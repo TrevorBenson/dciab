@@ -14,7 +14,8 @@ Actions:
   apply   the pod step: move the staged files into place, write the systemd and Quadlet units
           (--units; --graphroot: container storage, a mount the pod needs), then undo the
           recorded addresses and firewalld ports this config no longer wants (--nic: the
-          bootstrap NIC's name; --zone: its firewalld zone, empty without firewalld). The files,
+          bootstrap interface's name, the VLAN interface with a tagged management VLAN; --zone:
+          its firewalld zone, empty without firewalld). The files,
           the units and the addresses change together, so a run stopped before this step leaves
           the previous config whole, and a reboot brings back that one
   check   readiness: DNS both ways and registry.<domain> on each service IP; HTTP and NTP
@@ -288,7 +289,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--state", required=True)
     ap.add_argument("--isos", help="installer ISOs to serve (default: workDisk.path/isos, else <state>/isos)")
     ap.add_argument("--payload", help="the archive's payload: images come from its OCI layout")
-    ap.add_argument("--nic", help="prune: the bootstrap interface's name")
+    ap.add_argument("--nic", help="apply, prune: the bootstrap interface's name (with a tagged management "
+                    "VLAN, the interface that holds spec.bootstrap.address)")
     ap.add_argument("--dhcp-nic", help="the interface that holds spec.bootstrap.address, where Kea listens "
                     "(services.sh finds it; with a tagged management VLAN, the VLAN interface)")
     ap.add_argument("--zone", default="", help="prune: its firewalld zone (empty: firewalld isn't running)")
@@ -331,6 +333,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         env = {
             "MODE": "dns" if net["dnsOnly"] else "full",
             "INTERFACE": net["interface"],
+            "TAGGED": "1" if net["tagged"] else "0",
             "PREFIX": str(net["prefix"]),
             "SERVICE_IPS": " ".join(net["serviceIPs"]),
             "BOOTSTRAP_ADDRESS": net["bootstrapAddress"],

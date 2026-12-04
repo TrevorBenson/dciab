@@ -439,6 +439,40 @@ def test_prune_moves_ports_when_the_zone_changes(tmp_path, host):
     assert ("public", "53/udp") not in host.ports and ("public", "53/tcp") not in host.ports
 
 
+def test_a_tagged_install_from_before_412_moves_to_the_vlan_interface(tmp_path, host):
+    """A tagged site installed before #412 has its DNS service IPs on the parent NIC (eth0) and
+    its ports in that NIC's zone. The rerun's address and firewall steps put them on vlan110 and
+    in its zone (internal); the pod step's prune then removes the parent's, and only those."""
+    conf = conf_with(tmp_path, FULL)
+    (Path(lifecycle.SYS_NET) / "vlan110").mkdir()
+    doc = copy.deepcopy(load_example("proxmox"))
+    doc["spec"]["bootstrap"]["managementVLAN"] = "tagged"
+    # What the new run's address and firewall steps added and recorded, before the pod step.
+    host.addrs["eth0"].discard("10.30.110.5/24")                    # the address is on the VLAN
+    host.addrs["vlan110"] = {"10.30.110.5/24", "10.30.110.53/24", "10.30.110.54/24"}
+    new = ["address vlan110 10.30.110.53/24", "address vlan110 10.30.110.54/24"]
+    for port in ("53/udp", "53/tcp"):
+        host.ports.add(("internal", port))
+        host.permanent.add(("internal", port))
+        new += [f"port internal {port} runtime", f"port internal {port} permanent"]
+    for line in new:
+        lifecycle.record(conf, line.split())
+    wanted = cli.wanted(doc, "vlan110", "internal")
+    assert set(new) <= wanted
+    left = lifecycle.prune(conf, wanted, say=lambda m: None)
+    assert left == []
+    assert host.addrs["eth0"] == set()
+    assert host.addrs["vlan110"] == {"10.30.110.5/24", "10.30.110.53/24", "10.30.110.54/24"}
+    assert ("public", "53/udp") not in host.ports | host.permanent and ("public", "80/tcp") not in host.ports
+    assert ("public", "22/tcp") in host.ports                       # never listed: the operator's
+    assert {("internal", "53/udp"), ("internal", "53/tcp")} <= host.ports & host.permanent
+    assert (conf / "created").read_text().splitlines() == ["pod dciab-services"] + new
+    # A rerun prunes nothing more.
+    host.calls.clear()
+    assert lifecycle.prune(conf, wanted, say=lambda m: None) == []
+    assert not [c for c in host.calls if c[:3] == ["ip", "addr", "del"] or "--remove-port" in " ".join(c)]
+
+
 def test_prune_without_firewalld_leaves_the_ports_alone(tmp_path, host):
     """firewalld stopped and the config unchanged: the zone can't be told, so every port would
     look unwanted. prune leaves the port lines and the rules alone (runtime and permanent) and

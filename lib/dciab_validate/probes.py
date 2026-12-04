@@ -320,6 +320,23 @@ def local_ipv4_addresses() -> Optional[List[str]]:
     return found
 
 
+def address_interfaces(address: str) -> List[str]:
+    """The interfaces that hold this IPv4 address (from `ip`), sorted; empty when none does or
+    they can't be read. A VLAN interface's name comes without its parent (vlan110, not
+    vlan110@eno1)."""
+    if not shutil.which("ip"):
+        return []
+    code, out = run_cmd(["ip", "-o", "-4", "addr", "show"], 5)
+    if code != 0:
+        return []
+    found = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) > 1 and "inet" in parts and parts[parts.index("inet") + 1].split("/", 1)[0] == address:
+            found.add(parts[1].split("@", 1)[0])
+    return sorted(found)
+
+
 ARPING = "arping"
 PING = "ping"
 

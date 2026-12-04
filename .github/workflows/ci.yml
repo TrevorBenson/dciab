@@ -935,11 +935,12 @@ jobs:
     # dciab services for real: rootful podman, the pod on a bridge that carries
     # examples/proxmox-bare.yaml's bootstrap NIC (by MAC) and address. A veth from the bridge into
     # a network namespace is a client on the node network, which gets DHCP leases from the pod.
+    # Last, the same site with a tagged management VLAN: the address on vlan110 on the bridge.
     name: dciab services (rootful podman pod, DNS/NTP/HTTP/DHCP)
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/dockerhub-mirror
@@ -1216,6 +1217,88 @@ jobs:
           test "$restarts" -le 1 || { echo "::error::Kea restarted $restarts times while UDP 67 was taken"; exit 1; }
           sudo ./dciab services /tmp/site/dciab.yaml --down
           if sudo podman pod exists dciab-services; then echo "::error::the pod is still there"; exit 1; fi
+      - name: A tagged management VLAN - an install on the parent NIC moves to the VLAN interface and its zone, then --down
+        # spec.bootstrap.managementVLAN: tagged puts spec.bootstrap.address on a VLAN interface
+        # (vlan<id> on the appliance), in a firewalld zone of its own here. A run from before #412
+        # left the DNS service IPs on the parent NIC and the ports in its zone: the rerun moves
+        # them, a second rerun changes nothing, and --down removes it all.
+        run: |
+          set -euo pipefail
+          svc() { sudo DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_CHRONY_IMAGE="$DCIAB_CHRONY_IMAGE" ./dciab services /tmp/site/dciab.yaml "$@"; }
+          created=/tmp/site/.dciab/state/services/created
+          public="$(sudo firewall-cmd --get-default-zone)"
+          test "$public" != internal
+          # The old state: an untagged install, on dciab0 and in the default zone.
+          svc
+          sudo grep -qx "address dciab0 10.30.110.53/24" "$created"
+          sudo grep -qx "port $public 53/udp permanent" "$created"
+          # The bootstrap host's network, tagged: the address moves to vlan110 (zone internal);
+          # the old install's units put its service IPs back on dciab0, as they would at a boot.
+          sudo ip link add link dciab0 name vlan110 type vlan id 110
+          sudo ip link set vlan110 up
+          sudo ip addr add 10.30.110.5/24 dev vlan110
+          sudo ip addr del 10.30.110.5/24 dev dciab0
+          sudo systemctl restart dciab-services-addresses.service
+          sudo firewall-cmd --zone=internal --add-interface=vlan110 >/dev/null
+          python3 - <<'PY'
+          import yaml
+          d = yaml.safe_load(open("/tmp/site/dciab.yaml"))
+          d["spec"]["bootstrap"]["managementVLAN"] = "tagged"
+          yaml.safe_dump(d, open("/tmp/site/dciab.yaml", "w"), sort_keys=False)
+          PY
+          plan="$(svc --print)"
+          grep -q "services on: vlan110 (tagged management VLAN)" <<<"$plan"
+          out="$(svc 2>&1)"
+          echo "$out"
+          if grep -q "warning: spec.bootstrap.address is on" <<<"$out"; then echo "::error::the tagged run still warns that Kea and the services differ"; exit 1; fi
+          for ip in 10.30.110.53 10.30.110.55; do
+            grep -q "no longer wanted: address dciab0 $ip/24" <<<"$out"
+            sudo grep -qx "address vlan110 $ip/24" "$created"
+          done
+          test -z "$(ip -o -4 addr show dev dciab0)" || { echo "::error::addresses left on dciab0: $(ip -o -4 addr show dev dciab0)"; exit 1; }
+          addrs="$(ip -o -4 addr show dev vlan110 | awk '{print $4}' | sort | tr '\n' ' ')"
+          test "$addrs" = "10.30.110.5/24 10.30.110.53/24 10.30.110.55/24 " || { echo "::error::vlan110: $addrs"; exit 1; }
+          for p in 53/udp 53/tcp 80/tcp 123/udp 67/udp; do
+            sudo firewall-cmd --zone=internal --query-port="$p" >/dev/null
+            sudo firewall-cmd --permanent --zone=internal --query-port="$p" >/dev/null
+            if sudo firewall-cmd --zone="$public" --query-port="$p" >/dev/null \
+               || sudo firewall-cmd --permanent --zone="$public" --query-port="$p" >/dev/null; then
+              echo "::error::$p is still open in $public"; exit 1
+            fi
+            sudo grep -qx "port internal $p permanent" "$created"
+          done
+          if sudo grep -q "^port $public " "$created"; then echo "::error::ports in $public are still listed"; exit 1; fi
+          for f in /etc/systemd/system/dciab-services-addresses.service /etc/containers/systemd/dciab-services.kube; do
+            grep -q "10.30.110.53/24 dev vlan110" "$f" && ! grep -q "dev dciab0" "$f" || { echo "$f:"; cat "$f"; exit 1; }
+          done
+          test "$(dig +short @10.30.110.53 pve01.dc3.example.com)" = 10.30.110.6
+          # Kea on vlan110: a client on the node VLAN, tagged, gets a lease.
+          sudo grep -q '"vlan110/10.30.110.5"' /tmp/site/.dciab/state/services/kea/kea-dhcp4.conf
+          sudo ip -n client link set dhcpc down
+          sudo ip -n client link set dhcpc address 02:00:00:00:01:10 up
+          sudo ip -n client link add link dhcpc name dhcpc.110 type vlan id 110
+          sudo ip -n client link set dhcpc.110 up
+          got="$(sudo ip netns exec client busybox udhcpc -i dhcpc.110 -n -q -f -t 10 -T 2 -s "$RUNNER_TEMP/udhcpc.sh" | grep '^ip=')"
+          echo "$got"
+          ip="$(sed -E 's/^ip=([0-9.]+) .*/\1/' <<<"$got")"
+          [[ "$ip" == 10.30.110.* ]] && (( ${ip##*.} >= 100 && ${ip##*.} <= 149 )) || { echo "::error::$ip is outside the range"; exit 1; }
+          # A rerun changes nothing.
+          out="$(svc)"
+          echo "$out"
+          grep -q "already runs this config" <<<"$out"
+          if grep -E "^(wrote|added|opened|removed|closed|no longer wanted) " <<<"$out"; then echo "::error::the rerun changed something"; exit 1; fi
+          # --down: everything, in both places.
+          sudo ./dciab services /tmp/site/dciab.yaml --down
+          test "$(ip -o -4 addr show dev vlan110 | awk '{print $4}')" = 10.30.110.5/24
+          sudo test ! -e "$created"
+          for z in internal "$public"; do
+            for p in 53/udp 53/tcp 80/tcp 123/udp 67/udp; do
+              if sudo firewall-cmd --zone="$z" --query-port="$p" >/dev/null \
+                 || sudo firewall-cmd --permanent --zone="$z" --query-port="$p" >/dev/null; then
+                echo "::error::$p is still open in $z"; exit 1
+              fi
+            done
+          done
       - name: Pod logs
         if: failure()
         run: |

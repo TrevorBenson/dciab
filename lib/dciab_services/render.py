@@ -451,12 +451,15 @@ def fingerprint(files: Dict[str, str]) -> str:
 
 
 def network(doc: dict) -> Dict[str, object]:
-    """What the host must have: the service IPs on bootstrap.interface, in the node network's prefix."""
+    """What the host must have: the service IPs on the bootstrap interface, in the node network's
+    prefix. tagged: spec.bootstrap.managementVLAN is tagged, so the bootstrap interface is the
+    VLAN interface that holds bootstrap.address (services.sh finds it), not bootstrap.interface."""
     spec = doc["spec"]
     net = spec["network"]
     prefix = ipaddress.ip_network(net["nodes"]["cidr"], strict=False).prefixlen
     return {
         "interface": spec["bootstrap"]["interface"],
+        "tagged": spec["bootstrap"].get("managementVLAN") == "tagged",
         "prefix": prefix,
         "serviceIPs": list(net["dnsServiceIPs"]),
         "bootstrapAddress": spec["bootstrap"]["address"],

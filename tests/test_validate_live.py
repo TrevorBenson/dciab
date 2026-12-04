@@ -747,7 +747,7 @@ def fake_cmds(monkeypatch):
     def run_cmd(argv, timeout):
         state["calls"].append(list(argv))
         if argv[0] == "ip":
-            return 0, f"2: eno1    inet {state['local']}/24 brd 10.30.110.255 scope global eno1\n"
+            return 0, state.get("ip") or f"2: eno1    inet {state['local']}/24 brd 10.30.110.255 scope global eno1\n"
         if argv[:2] == ["arping", "-V"]:
             return 0, state["arping_version"]
         addr = argv[-1]
@@ -778,12 +778,44 @@ def test_arping_finds_a_conflict(fake_cmds):
     assert all("-I" in c and "eno1" in c for c in fake_cmds["calls"] if c[0] == "arping" and c[1] == "-D")
 
 
-def test_probes_use_the_vlan_interface_when_tagged(fake_cmds):
-    fake_cmds["sub"] = "eno1.110"
+IP_TAGGED = ("1: lo    inet 127.0.0.1/8 scope host lo\n"
+             "2: eno1    inet 192.168.1.9/24 brd 192.168.1.255 scope global eno1\n"
+             "5: vlan110@eno1    inet 10.30.110.5/24 brd 10.30.110.255 scope global noprefixroute vlan110\n")
+
+
+def test_probes_use_the_interface_that_holds_the_address_when_tagged(fake_cmds):
+    """With a tagged management VLAN the appliance puts spec.bootstrap.address on vlan<id>
+    (dciab_bootstrap_host.setup), not on <nic>.<vlan>: probe where the address is (#412)."""
+    fake_cmds["ip"] = IP_TAGGED
     spec = load_example("proxmox-bare")["spec"]
     spec["bootstrap"]["managementVLAN"] = "tagged"
     r = live.check_addresses(spec, 1)
-    assert r.findings == [] and any("on eno1.110" in n for n in r.notes)
+    assert r.findings == [] and any("on vlan110 " in n for n in r.notes)
+    assert live.probe_interface(spec) == "vlan110"
+    assert probes.address_interfaces("10.30.110.5") == ["vlan110"]
+    assert probes.address_interfaces("10.30.110.") == []          # whole addresses only
+    # Untagged: the NIC itself, wherever the address is.
+    spec["bootstrap"]["managementVLAN"] = "untagged"
+    assert live.probe_interface(spec) == "eno1"
+
+
+def test_tagged_probes_fall_back_to_the_appliances_vlan_name(fake_cmds, monkeypatch):
+    """Before the address is configured: vlan<network.nodes.vlan>, as the appliance names it;
+    never <nic>.<vlan>. With neither, the NIC itself (the gateway check then says so)."""
+    spec = load_example("proxmox-bare")["spec"]
+    spec["bootstrap"]["managementVLAN"] = "tagged"
+    fake_cmds["ip"] = "2: eno1    inet 192.168.1.9/24 scope global eno1\n"
+    looked = []
+    found = {"vlan110"}
+    monkeypatch.setattr(probes, "find_interface",
+                        lambda want: looked.append(want) or ("eno1" if ":" in want else (want if want in found else None)))
+    assert live.probe_interface(spec) == "vlan110"
+    assert "eno1.110" not in looked
+    found.clear()
+    assert live.probe_interface(spec) == "eno1"
+    # The address on two interfaces: not one to choose, so the appliance's name, then the NIC.
+    fake_cmds["ip"] = IP_TAGGED + "7: eth3    inet 10.30.110.5/32 scope global eth3\n"
+    assert live.probe_interface(spec) == "eno1"
 
 
 def test_silent_gateway_skips_the_probes(fake_cmds):

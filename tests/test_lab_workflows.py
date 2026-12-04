@@ -254,7 +254,8 @@ def test_lab_pve_writes_and_checks_lab_network_first():
         assert not any("hack/lab/" in str(s.get("run", "")) for s in steps[:i]), w
     # Workflows that run hack/lab scripts without lab-pve read no lab address.
     # The build-only workflows (their own concurrency groups, tests/test_lab_runner.py) included.
-    for w in ("lab-node-image.yml", "lab-runner-image.yml", "node-image-boot.yml", "lab-appliance.yml"):
+    for w in ("lab-node-image.yml", "lab-runner-image.yml", "node-image-boot.yml", "lab-appliance.yml",
+              "lab-services.yml"):
         text = (ROOT / ".github/workflows" / w).read_text()
         for script in set(re.findall(r"hack/(?:lab|e2e)/[\w.-]+\.sh", text)):
             body = (ROOT / script).read_text()

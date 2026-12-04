@@ -1,0 +1,173 @@
+name: lab services under SELinux
+
+# dciab services with Day 0 DHCP (Kea) on the self-hosted lab runner: Rocky Linux 10 with
+# SELinux enforcing and rootful podman, as on the bootstrap appliance (#413). The hosted services
+# job (ci.yml) runs the same site on Ubuntu, where SELinux is off. examples/proxmox-bare.yaml as it
+# ships (DNS, NTP, HTTP and DHCP) on a local bridge with a client in a network namespace, as
+# the hosted job does: the client gets leases, no service process is denied anything, and
+# --down removes it all. Nothing leaves the runner VM: no Proxmox, no lab address.
+#
+# Like the other lab workflows, this runs only on a push to main or a dispatch of main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - lib/steps/services.sh
+      - lib/dciab_services/**
+      - lib/dciab_validate/**
+      - lib/dciab_state/**
+      - dciab
+      - hack/e2e/dhcp_lease.py
+      - examples/proxmox-bare.yaml
+      - bundle.lock
+      - .github/workflows/lab-services.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Build-only (the runner VM alone), so a group of its own, as lab-appliance.yml.
+concurrency:
+  group: dciab-lab-build-${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  services:
+    name: dciab services with DHCP, SELinux enforcing
+    runs-on: [self-hosted, dciab-lab]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - name: SELinux is enforcing (the point of this job)
+        run: |
+          set -euo pipefail
+          since="$(date +%s)"
+          echo "SINCE=$since" >> "$GITHUB_ENV"
+          # Not under RUNNER_TEMP (emptied before each job): the next run finds what a killed run left.
+          echo "SITE=/var/tmp/dciab-lab-services" >> "$GITHUB_ENV"
+          mode="$(getenforce)"
+          echo "SELinux: $mode"
+          test "$mode" = Enforcing || { echo "::error::SELinux is $mode on the runner, not Enforcing: this job would prove nothing"; exit 1; }
+      - name: Site, and the node network as a bridge with a client namespace on it
+        run: |
+          set -euo pipefail
+          # Leftovers of a run killed before its clean-up (the runner's own clean-up between jobs
+          # doesn't remove them). --down first: the pod, its units, the DNS service IPs and the
+          # firewalld ports, runtime and permanent, that its list in the old state folder holds.
+          # Then the client namespace, the veth and the bridge.
+          # A --down that can't undo everything keeps its list: stop here rather than lose it.
+          if [ -f "$SITE/dciab.yaml" ]; then
+            sudo ./dciab services "$SITE/dciab.yaml" --down \
+              || { echo "::error::a leftover site in $SITE couldn't be undone; its list is kept there"; exit 1; }
+          fi
+          sudo ip netns del dciab-client 2>/dev/null || true
+          sudo ip link del dhcph 2>/dev/null || true
+          sudo ip link del dciab0 2>/dev/null || true
+          sudo rm -rf "$SITE"
+          mkdir -p "$SITE"
+          cp examples/proxmox-bare.yaml "$SITE/dciab.yaml"
+          for s in hv/root bmc/pve01 bmc/pve02 bmc/pve03 bmc/ca.pem pki/intermediate.key pki/chain.pem; do
+            mkdir -p "$(dirname "$SITE/secrets/$s")"
+            echo placeholder > "$SITE/secrets/$s"
+            chmod 600 "$SITE/secrets/$s"
+          done
+          # validate reads the imported intermediate, so it must be a real CA certificate.
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout /dev/null -subj /CN=dciab-ci \
+            -days 3650 -addext basicConstraints=critical,CA:TRUE -out "$SITE/secrets/pki/intermediate.crt" 2>/dev/null
+          # The bootstrap NIC (by the example's MAC) is a bridge; NetworkManager leaves it and the veth alone.
+          sudo ip link add dciab0 type bridge
+          sudo ip link add dhcph type veth peer name dhcpc
+          sudo nmcli device set dciab0 managed no 2>/dev/null || true
+          sudo nmcli device set dhcph managed no 2>/dev/null || true
+          sudo ip link set dciab0 address b8:ca:3a:00:00:05 up
+          sudo ip addr add 10.30.110.5/24 dev dciab0
+          sudo ip netns add dciab-client
+          sudo ip link set dhcph master dciab0 up
+          sudo ip link set dhcpc netns dciab-client
+          sudo ip -n dciab-client link set dhcpc up
+          sudo ip -n dciab-client link set lo up
+          ./dciab services "$SITE/dciab.yaml" --print >/dev/null
+      - name: dciab services
+        run: sudo ./dciab services "$SITE/dciab.yaml"
+      - name: Kea runs confined (container_t) and hands out leases
+        run: |
+          set -euo pipefail
+          label="$(sudo podman inspect dciab-services-kea --format '{{.ProcessLabel}}')"
+          echo "kea: $label"
+          [[ "$label" == *:container_t:* ]] || { echo "::error::Kea runs as $label, not container_t: SELinux isn't confining it"; exit 1; }
+          lease() {   # lease <MAC>: one full exchange (discover, offer, request, ack) from the client namespace
+            sudo ip -n dciab-client link set dhcpc down
+            sudo ip -n dciab-client link set dhcpc address "$1" up
+            sudo ip netns exec dciab-client python3 -I hack/e2e/dhcp_lease.py dhcpc
+          }
+          got="$(lease b8:ca:3a:02:00:01)"
+          echo "$got"
+          test "$got" = "ip=10.30.110.60 router=10.30.110.1 dns=10.30.110.53 10.30.110.54 domain=dc3.example.com hostname=console01"
+          test "$(dig +short @10.30.110.53 console01.dc3.example.com)" = 10.30.110.60
+          got="$(lease 02:00:00:00:00:42)"
+          echo "$got"
+          ip="$(sed -E 's/^ip=([0-9.]+) .*/\1/' <<<"$got")"
+          [[ "$ip" == 10.30.110.* ]] && (( ${ip##*.} >= 100 && ${ip##*.} <= 149 )) || { echo "::error::$ip is outside the range"; exit 1; }
+          # The leases persist in the state folder (container_file_t), across a restart of the pod.
+          sudo grep -q "^$ip,02:00:00:00:00:42," "$SITE/.dciab/state/services/kea-leases/kea-leases4.csv"
+          sudo systemctl restart dciab-services.service
+          for _ in $(seq 1 30); do sudo ss -H -ulnp 'sport = :67' | grep -q kea-dhcp4 && break; sleep 1; done
+          got="$(lease 02:00:00:00:00:42)"
+          test "${got%% *}" = "ip=$ip" || { echo "::error::after a restart: $got, not $ip"; exit 1; }
+      - name: No SELinux denials for the pod
+        # Also after a failed step: a denial that keeps Kea from starting fails dciab services at
+        # ready, and its AVC lines are the reason.
+        if: ${{ !cancelled() && env.SINCE != '' }}
+        run: |
+          set -euo pipefail
+          # The audit log when auditd runs, the journal (kernel and audit records) when it doesn't.
+          { sudo cat /var/log/audit/audit.log 2>/dev/null || true
+            sudo journalctl --since "@$SINCE" -o cat 2>/dev/null || true; } > "$RUNNER_TEMP/audit.txt"
+          python3 - "$RUNNER_TEMP/audit.txt" "$SINCE" <<'PY'
+          import re, sys
+          since = int(sys.argv[2])
+          ours, other = set(), set()
+          for line in open(sys.argv[1], errors="replace"):
+              if "denied" not in line or not re.search(r"\bavc:|type=(AVC|USER_AVC)", line):
+                  continue
+              stamp = re.search(r"audit\((\d+)\.", line)
+              if stamp and int(stamp.group(1)) < since:
+                  continue
+              (ours if re.search(r":container_t:|comm=\"(kea-dhcp4|coredns|caddy|chronyd|conmon|podman)\"", line) else other).add(line.strip())
+          for line in sorted(other):
+              print(f"::warning::an SELinux denial outside the pod: {line}")
+          for line in sorted(ours):
+              print(f"::error::SELinux denied the services: {line}")
+          sys.exit(1 if ours else 0)
+          PY
+          echo "no SELinux denials for the services pod since $(date -d "@$SINCE")"
+      - name: --down removes it all
+        run: |
+          set -euo pipefail
+          sudo ./dciab services "$SITE/dciab.yaml" --down
+          if sudo podman pod exists dciab-services; then echo "::error::the pod is still there"; exit 1; fi
+          test "$(ip -o -4 addr show dev dciab0 | awk '{print $4}')" = 10.30.110.5/24
+          for f in /etc/systemd/system/dciab-services-addresses.service /etc/containers/systemd/dciab-services.kube; do
+            if test -e "$f"; then echo "::error::$f is still there"; exit 1; fi
+          done
+          sudo ./dciab services "$SITE/dciab.yaml" --down | grep -q "lists nothing"
+      - name: Pod logs
+        if: failure()
+        run: |
+          sudo podman pod ps || true
+          for c in coredns chrony-1 chrony-2 caddy kea; do echo "== $c"; sudo podman logs "dciab-services-$c" 2>&1 | tail -40 || true; done
+      - name: Clean up
+        if: always()
+        run: |
+          # --down first (what the services added, ports included), then what this job made.
+          # The site folder goes only when --down undid everything: otherwise its list stays for
+          # the next run's --down (setup above), and this step fails.
+          down=0
+          if [ -n "${SITE:-}" ] && [ -f "$SITE/dciab.yaml" ]; then sudo ./dciab services "$SITE/dciab.yaml" --down || down=$?; fi
+          sudo ip netns del dciab-client 2>/dev/null || true
+          sudo ip link del dhcph 2>/dev/null || true
+          sudo ip link del dciab0 2>/dev/null || true
+          if [ "$down" -ne 0 ]; then echo "::error::--down couldn't undo everything; its list is kept in $SITE"; exit 1; fi
+          [ -n "${SITE:-}" ] && sudo rm -rf "$SITE" || true

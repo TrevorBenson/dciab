@@ -326,7 +326,8 @@ def lab_workflows():
 # starts several of these at once, so in one shared group some were cancelled. Workflows that
 # build on the runner VM alone, touching no Proxmox, lab VM or LAB_NETWORK address, each get a
 # group of their own; the single runner still runs one job at a time (hack/lab/README.md).
-BUILD_ONLY = {"lab-node-image.yml", "lab-runner-image.yml", "node-image-boot.yml", "lab-appliance.yml"}
+BUILD_ONLY = {"lab-node-image.yml", "lab-runner-image.yml", "node-image-boot.yml", "lab-appliance.yml",
+              "lab-services.yml"}
 BUILD_GROUP = {"group": "dciab-lab-build-${{ github.workflow }}", "cancel-in-progress": False}
 # What a workflow that touches the lab uses: any of these keeps it in the dciab-lab group.
 LAB_MARKERS = ("LAB_NETWORK", "environment:", "lab-pve", "hack/lab/pve.sh", "hack/lab/cluster.sh",
