@@ -88,7 +88,7 @@ def test_the_request_reuses_the_offers_xid(monkeypatch, tmp_path):
     sysfs = tmp_path / "address"
     sysfs.write_text("b8:ca:3a:00:00:99\n")
     real_open = open
-    monkeypatch.setattr(lease, "exchange", fake_exchange)
+    monkeypatch.setattr(dl, "exchange", fake_exchange)
     monkeypatch.setattr(dl.socket, "socket", FakeSock)
     monkeypatch.setattr("builtins.open", lambda p, *a, **k: real_open(sysfs, *a, **k)
                         if str(p).startswith("/sys/class/net/") else real_open(p, *a, **k))
