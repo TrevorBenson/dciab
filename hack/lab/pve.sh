@@ -14,6 +14,36 @@
 lab_die() { echo "lab: $*" >&2; exit 1; }
 lab_log() { echo "== $*"; }
 
+# lab_retry_once CMD...: prints CMD's output; a CMD that fails is run once more after 10 seconds,
+# so one API blip doesn't fail a check, and its second failure is the answer. For reads only:
+# CMD runs twice. Explicit returns: errexit is off inside callers' $(...) || ...
+lab_retry_once() {
+  local out
+  if out="$("$@")"; then printf '%s\n' "$out"; return 0; fi
+  echo "lab: $1 failed; trying once more in 10s" >&2
+  sleep 10
+  "$@"
+}
+
+# Proxmox answers a missing privilege with HTTP 403 "Permission check failed (<path>, <privilege>)".
+# CAPMOX logs the refusal; mgmt.sh denials and cluster.sh denials scan its logs for it.
+CAPMOX_DENIAL='permission check failed|403 forbidden|status code:? ?403'
+
+# capmox_denials LOG...: prints each log's Proxmox permission failures (the count and the first
+# 20 lines) and fails when any log has one. A log that isn't there is skipped.
+capmox_denials() {
+  local log found=0
+  for log in "$@"; do
+    [[ -e "$log" ]] || continue
+    if grep -qiE "$CAPMOX_DENIAL" "$log"; then
+      echo "$(basename "$log"): $(grep -ciE "$CAPMOX_DENIAL" "$log") permission failure line(s), the first 20:"
+      grep -iE "$CAPMOX_DENIAL" "$log" | head -20 || true   # head may close the pipe early
+      found=1
+    fi
+  done
+  return "$found"
+}
+
 pve_init() {
   local host cert got pin
   : "${PVE_URL:?PVE_URL is not set}" "${PVE_TLS_FINGERPRINT:?PVE_TLS_FINGERPRINT is not set}"

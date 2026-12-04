@@ -13,7 +13,7 @@ from conftest import shellchecked
 ROOT = Path(__file__).resolve().parent.parent
 WF = ROOT / ".github/workflows"
 REUSABLE = ["lab-template.yml", "lab-cluster.yml", "lab-mgmt.yml"]
-SCRIPTS = ["pve.sh", "check-token.sh", "template.sh", "cluster.sh", "mgmt.sh"]
+SCRIPTS = ["pve.sh", "check-token.sh", "check-credentials.sh", "template.sh", "cluster.sh", "mgmt.sh"]
 
 
 def load(name):
@@ -137,7 +137,10 @@ def test_mgmt_run_is_also_the_token_only_end_to_end():
 def _live_report(tmp_path, token, *, missing=None, broad=None, confirmed=True, other_error=False):
     """A real `dciab validate --live --output json` report, built with live.Results."""
     sys.path.insert(0, str(ROOT / "lib"))
-    from dciab_validate import findings, live
+    try:
+        from dciab_validate import findings, live
+    finally:
+        sys.path.remove(str(ROOT / "lib"))   # #255: not for every later test
     r = live.Results()
     base = ("spec", "platform", "proxmox")
     if missing:
@@ -177,8 +180,12 @@ def test_token_findings_without_a_report_fails_clearly(tmp_path):
 
 
 def test_denial_pattern_matches_proxmox_refusals_only(tmp_path):
-    script = (ROOT / "hack/lab/mgmt.sh").read_text()
-    pattern = re.search(r"^DENIAL='([^']+)'$", script, re.M).group(1)
+    # One pattern for mgmt.sh denials and cluster.sh denials (capmox_denials in pve.sh).
+    script = (ROOT / "hack/lab/pve.sh").read_text()
+    pattern = re.search(r"^CAPMOX_DENIAL='([^']+)'$", script, re.M).group(1)
+    for s in ("mgmt.sh", "cluster.sh"):
+        text = (ROOT / "hack/lab" / s).read_text()
+        assert "capmox_denials " in text and "DENIAL='" not in text, s
     hits = ['error: 403 Permission check failed (/vms/110, VM.Config.Disk)',
             'unable to clone: 403 Forbidden',
             'request failed: status code: 403']
@@ -979,10 +986,51 @@ def test_ghcr_sh_is_shellchecked_by_ci():
 def test_node_image_publish_rechecks_with_the_same_rules(tmp_path, skopeo, oras, expect, pushed):
     run = _step("lab-node-image.yml", "image", "Publish (main only; each tag once)")["run"]
     env = _ghcr_env(tmp_path, TAG="T", K8S="v1", SKOPEO=skopeo, ORAS=oras)
-    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT, env=env)
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=_built_disk(tmp_path), env=env)
     calls = (tmp_path / "calls").read_text()
     assert expect in r.stdout + r.stderr, r.stdout + r.stderr
     assert ("sudo podman push --authfile" in calls) is pushed, calls
+
+
+def _built_disk(tmp_path, sums=None):
+    """A checkout with a built disk (images/node-bootc/output/qcow2) and the repository's hack/."""
+    work = tmp_path / "work"
+    out = work / "images/node-bootc/output/qcow2"
+    out.mkdir(parents=True)
+    (work / "hack").symlink_to(ROOT / "hack")
+    (out / "disk.qcow2").write_bytes(b"qcow2")
+    import hashlib
+    (out / "disk.qcow2.sha256sum").write_text(sums or f"{hashlib.sha256(b'qcow2').hexdigest()}  disk.qcow2\n")
+    return work
+
+
+def test_node_image_publish_hashes_the_disk_itself_before_pushing(tmp_path):
+    # #249: the sha256 came from the file beside the disk. It is computed from the disk before
+    # anything is pushed, and a file that says otherwise stops the publish.
+    import hashlib
+    run = _step("lab-node-image.yml", "image", "Publish (main only; each tag once)")["run"]
+    assert run.index('sha256sum "$out/disk.qcow2"') < run.index("podman push") < run.index("oras push")
+    env = _ghcr_env(tmp_path, TAG="T", K8S="v1", SKOPEO="absent", ORAS="absent")
+    work = _built_disk(tmp_path, sums="0" * 64 + "  disk.qcow2\n")
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=work, env=env)
+    assert r.returncode == 1 and "disk.qcow2.sha256sum doesn't match the disk" in r.stdout + r.stderr
+    assert hashlib.sha256(b"qcow2").hexdigest() in r.stdout + r.stderr
+    assert "podman push" not in (tmp_path / "calls").read_text()
+
+
+def test_node_image_cleanup_removes_the_built_image(tmp_path):
+    # #249: clean-up left localhost/dciab-node:<k8s> in root's storage on the lab VM.
+    step = _step("lab-node-image.yml", "image", "Clean up")
+    assert step["if"] == "always()" and step["env"]["K8S"] == "${{ steps.tag.outputs.k8s }}"
+    calls = tmp_path / "calls"
+    for k8s, removed in (("v1.36.6", True), ("", False)):
+        calls.write_text("")
+        env = _ghcr_env(tmp_path, K8S=k8s)
+        r = subprocess.run(["bash", "-c", step["run"]], capture_output=True, text=True, cwd=_built_disk(tmp_path / (k8s or "none")), env=env)
+        assert r.returncode == 0, r.stderr
+        log = calls.read_text()
+        assert ("sudo podman rmi -f localhost/dciab-node:v1.36.6" in log) is removed, log
+        assert "sudo -n podman logout ghcr.io" in log and "sudo podman image prune -f" in log
 
 
 def test_runner_image_publish_stops_when_it_cannot_tell_rather_than_pushing(tmp_path):
@@ -1321,3 +1369,425 @@ def test_cilium_waits_show_what_they_waited_for():
     start = script.index("\ncilium_state() {") + 1
     func = script[start:script.index("\n}\n", start) + 3]
     assert "get nodes -o wide" in func and "-l k8s-app=cilium" in func and func.rstrip().endswith("exit 1\n}")
+
+
+# --- #255: mgmt.sh denials -------------------------------------------------------------------
+
+# A fake of what denials reads: STATE holds the kubeconfigs that exist; CAPMOX_<where> is
+# present, absent or fail (the lookup), LOGFAIL_<where> fails the log read, and LOG_<where> is
+# the log CAPMOX would print.
+DENIALS_FAKES = r'''set -euo pipefail
+. hack/lab/pve.sh
+sudo() { "$@"; }
+sk() {
+  local where=$1; shift
+  local state="CAPMOX_$where" logfail="LOGFAIL_$where" log="LOG_$where"
+  case "$*" in
+    *"get deploy/capmox-controller-manager"*)
+      case "${!state:-present}" in present) echo deployment.apps/capmox-controller-manager;; absent) ;; fail) return 1;; esac;;
+    *"logs deploy/capmox-controller-manager"*"--previous"*) return 1;;
+    *"logs deploy/capmox-controller-manager"*) [[ -z "${!logfail:-}" ]] || return 1; echo "${!log:-reconciled}";;
+    *) echo "unexpected sk $where $*" >&2; return 1;;
+  esac
+}
+'''
+
+
+def _denials(tmp_path, kubeconfigs=("bootstrap", "mgmt"), saved=None, **env):
+    state, lab = tmp_path / "state", tmp_path / "lab"
+    state.mkdir(parents=True, exist_ok=True)
+    lab.mkdir(parents=True, exist_ok=True)
+    for k in kubeconfigs:
+        (state / f"{k}.kubeconfig").write_text("x")
+    for name, text in (saved or {}).items():
+        (lab / name).write_text(text)
+    script = DENIALS_FAKES + f'STATE="{state}" LAB_DIR="{lab}"\n' + _functions_in("mgmt.sh", "save_capmox_logs", "denials") + "denials\n"
+    return _run_lab(script, **env)
+
+
+def test_mgmt_denials_scans_every_saved_log_before_a_failed_lookup_fails_it(tmp_path):
+    # #255: a failed lookup on MGMT stopped the check before the saved logs were scanned.
+    r = _denials(tmp_path, saved={"capmox-mgmt-before-replacement.log": "error: 403 Permission check failed (/vms/1, VM.Allocate)\n"},
+                 CAPMOX_mgmt="fail")
+    assert r.returncode == 1 and "capmox-mgmt-before-replacement.log: 1 permission failure line(s)" in r.stdout
+    assert "CAPMOX hit Proxmox permission failures" in r.stderr and "scanning the saved logs first" in r.stderr
+    # No refusal in what was saved: the failed lookup is the verdict, after the scan.
+    r = _denials(tmp_path / "b", saved={"capmox-mgmt-before-replacement.log": "ok\n"}, CAPMOX_mgmt="fail")
+    assert r.returncode == 1 and "can't read CAPMOX's controller or logs on mgmt (the saved logs had no permission failure)" in r.stderr
+    r = _denials(tmp_path / "c", LOGFAIL_bootstrap="1")
+    assert r.returncode == 1 and "on bootstrap" in r.stderr
+
+
+def test_mgmt_denials_passes_a_clean_run_and_fails_on_a_refusal(tmp_path):
+    r = _denials(tmp_path)
+    assert r.returncode == 0 and "no permission failures (2 log(s) scanned, 2 live controller(s))" in r.stdout, r.stderr
+    r = _denials(tmp_path / "b", CAPMOX_bootstrap="absent", LOG_mgmt="unable to clone: 403 Forbidden")
+    assert r.returncode == 1 and "capmox-mgmt-final.log: 1 permission failure" in r.stdout
+
+
+def test_mgmt_denials_skips_quietly_when_nothing_was_built(tmp_path):
+    # #255: after an early failure (token, payload, config) it went red with "no CAPMOX controller".
+    r = _denials(tmp_path, kubeconfigs=())
+    assert r.returncode == 0 and "no cluster was built" in r.stdout and not r.stderr
+    # Built, but no CAPMOX ran: skipped after an earlier failure, a failure otherwise.
+    r = _denials(tmp_path / "b", kubeconfigs=("bootstrap",), CAPMOX_bootstrap="absent", EARLIER_FAILED="1")
+    assert r.returncode == 0 and "an earlier step failed" in r.stdout
+    r = _denials(tmp_path / "c", kubeconfigs=("bootstrap",), CAPMOX_bootstrap="absent")
+    assert r.returncode == 1 and "no CAPMOX controller was found to check" in r.stderr
+
+
+def test_mgmt_checks_says_when_capmox_is_absent_rather_than_unreadable():
+    checks = _functions_in("mgmt.sh", "checks")
+    assert "2) lab_die \"MGMT has no CAPMOX controller" in checks and "*) lab_die \"can't read CAPMOX" in checks
+
+
+@pytest.mark.parametrize("name", ["lab-mgmt.yml", "lab-cluster.yml"])
+def test_denials_steps_run_after_failures_and_know_about_them(name):
+    job = next(iter(load(name)["jobs"].values()))
+    step = next(s for s in job["steps"] if s.get("name") == "No Proxmox permission failure in CAPMOX's logs")
+    assert step["if"] == "${{ !cancelled() }}"
+    assert step["env"]["EARLIER_FAILED"] == "${{ job.status == 'failure' && '1' || '' }}"
+    names = [s.get("name") for s in job["steps"]]
+    assert names.index(step["name"]) == len(names) - 2 and names[-1] == "Clean up"
+
+
+# --- #319: one retry in mgmt.sh leftovers -----------------------------------------------------
+
+def test_lab_retry_once_reads_again_once_then_gives_the_second_answer(tmp_path):
+    lib = "set -euo pipefail\n. hack/lab/pve.sh\nsleep() { echo SLEPT >&2; }\nN=\"$(mktemp)\"\n"
+    flaky = 'read_it() { echo x >>"$N"; (( $(wc -l <"$N") > FAILS )) || return 22; echo "list"; }\n'
+    for fails, ok, slept in ((0, True, False), (1, True, True), (2, False, True)):
+        r = _run_lab(lib + flaky + 'out="$(lab_retry_once read_it)" || exit 9\necho "got=$out"', FAILS=str(fails))
+        assert (r.returncode == 0) is ok and ("SLEPT" in r.stderr) is slept, (fails, r.stderr)
+        assert ("got=list" in r.stdout) is ok
+
+
+def test_mgmt_leftovers_survives_one_failed_vm_list_read():
+    fakes = "set -euo pipefail\n" + NODE_LISTS + r'''
+T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
+lab_die() { echo "lab: $*" >&2; exit 1; }
+lab_get() { echo pve; }
+pve_init() { :; }
+eval "orig_$(declare -f pve)"
+N="$(mktemp)"
+pve() { if [[ "$2" == /nodes/pve/qemu ]]; then echo x >>"$N"; (( $(wc -l <"$N") > 1 )) || return 22; fi; orig_pve "$@"; }
+''' + _functions_in("mgmt.sh", "leftovers") + "leftovers\n"
+    r = _run_lab(fakes, GONE="1")
+    assert r.returncode == 0 and "no MGMT VMs and no orphaned user-data ISOs left" in r.stdout, r.stderr
+    assert "trying once more" in r.stderr
+    leftovers = _functions_in("mgmt.sh", "leftovers")
+    assert leftovers.count("lab_retry_once ") == 3        # both VM lists and the ISO list
+
+
+@pytest.mark.parametrize("workflow", ["lab-node-image.yml", "lab-runner-image.yml"])
+def test_a_change_to_ghcr_sh_runs_the_publish_workflows(workflow):
+    # #319: ghcr.sh is part of both publishes; a change to it alone ran neither on main.
+    assert "hack/lab/ghcr.sh" in triggers_paths(workflow)
+
+
+def test_ghcr_sh_is_not_an_input_of_the_image_tags():
+    # Adding it to the push paths doesn't change a tag: the runner image's hashes images/lab-runner,
+    # images/node-bootc and bundle.lock sections, and the node image's images/node-bootc and
+    # bundle.lock, so a run for a ghcr.sh change finds its tags published and pushes nothing new.
+    for script in ("runner-image-id.sh", "node-image-id.sh"):
+        text = (ROOT / "hack/lab" / script).read_text()
+        assert "hack/lab" not in text and "ghcr" not in text, script
+
+
+def triggers_paths(workflow):
+    wf = load(workflow)
+    return (wf.get(True) or wf.get("on"))["push"]["paths"]
+
+
+# --- #257: every credential a lab job uses, up front -----------------------------------------
+
+CREDENTIALS = {
+    "lab-template.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID"],
+    "lab-cluster.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
+                        "CAPMOX_TOKEN_SECRET", "JANITOR_TOKEN_ID", "JANITOR_TOKEN_SECRET"],
+    "lab-mgmt.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
+                     "CAPMOX_TOKEN_SECRET", "JANITOR_TOKEN_ID", "JANITOR_TOKEN_SECRET"],
+}
+
+
+@pytest.mark.parametrize("name", REUSABLE)
+def test_each_lab_job_checks_every_credential_it_uses_first(name):
+    job = next(iter(load(name)["jobs"].values()))
+    steps = job["steps"]
+    i = next(n for n, s in enumerate(steps) if s.get("name") == "Every credential this job uses is set")
+    # Right after lab-pve (it writes LAB_NETWORK, which Clean up reads), before any other lab step.
+    assert steps[i - 1].get("uses") == "./.github/actions/lab-pve"
+    run = steps[i]["run"]
+    assert run.startswith("hack/lab/check-credentials.sh ")
+    names = run.split()[1:]
+    assert names == CREDENTIALS[name]
+    # Every secret or variable a step of this job maps into its environment is on the list...
+    used = set()
+    for env in [job.get("env", {})] + [s.get("env", {}) for s in steps]:
+        used |= {k for k, v in env.items() if re.search(r"\$\{\{ (secrets|vars)\.", str(v)) and k != "GH_TOKEN"}
+    # (lab-template maps CAPMOX_TOKEN_SECRET, but dciab templates never uses it: template.sh's ${...:-}.)
+    optional = {"CAPMOX_TOKEN_SECRET"} if name == "lab-template.yml" else set()
+    assert used - optional == set(names), (name, used ^ set(names))
+    # ...and reaches the check: from the job's environment or the step's own.
+    available = set(job.get("env", {})) | set(steps[i].get("env", {}))
+    assert set(names) <= available, set(names) - available
+    # The janitor token stays off the job's environment: only this step and the steps that use it.
+    assert not any(k.startswith("JANITOR_") for k in job.get("env", {}))
+
+
+def test_check_credentials_names_whats_missing_and_never_prints_a_value(tmp_path):
+    script = str(ROOT / "hack/lab/check-credentials.sh")
+    env = {"PATH": "/usr/bin:/bin", "A_ID": "id-value", "A_SECRET": "s3cret-value", "EMPTY": ""}
+    r = subprocess.run([script, "A_ID", "A_SECRET"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and "s3cret-value" not in r.stdout + r.stderr and "id-value" not in r.stdout
+    r = subprocess.run([script, "A_SECRET", "EMPTY", "UNSET"], capture_output=True, text=True, env=env)
+    out = r.stdout + r.stderr
+    assert r.returncode == 1 and "::error::EMPTY is empty" in out and "::error::UNSET is empty" in out
+    assert "A_SECRET is empty" not in out and "s3cret-value" not in out
+    assert subprocess.run([script], capture_output=True, env=env).returncode == 2
+    assert subprocess.run([script, "not a name"], capture_output=True, env=env).returncode == 2
+
+
+def test_check_credentials_reads_no_lab_address():
+    text = (ROOT / "hack/lab/check-credentials.sh").read_text()
+    assert "lab_get" not in text and "LAB_NETWORK" not in text and "pve.sh" not in text
+    assert "hack/lab/check-credentials.sh" in shellchecked()
+
+
+# --- #253: the lab's exact token check --------------------------------------------------------
+
+def _token_exact():
+    spec = importlib.util.spec_from_file_location("token_exact", ROOT / "hack" / "lab" / "token_exact.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+PX = {"storage": "pool0", "bridge": "vmbr0"}
+
+
+def _exact_tree(px=PX):
+    """The effective tree of a token granted exactly docs/PROXMOX.md, as /access/permissions gives it."""
+    te = _token_exact()
+    tree = {g.path: {p: int(g.propagate) for p in g.privileges} for g in te.grants(px)}
+    tree["/vms/9101"] = dict(tree["/vms"])            # inherited below a propagating grant
+    tree["/storage"] = {}                             # a path the API lists with nothing on it
+    return tree
+
+
+@pytest.mark.parametrize("change,ok,expect", [
+    (lambda t: None, True, ""),
+    (lambda t: t.setdefault("/", {}).update({"VM.Monitor": 1}), False, "extra on /: VM.Monitor"),   # #253's example
+    (lambda t: t["/vms"].update({"VM.Backup": 1}), False, "extra on /vms: VM.Backup"),
+    # local holds only the bootstrap ISOs when the disks are on pool0: no space for disks there.
+    (lambda t: t["/storage/local"].update({"Datastore.AllocateSpace": 0}), False, "extra on /storage/local: Datastore.AllocateSpace"),
+    (lambda t: t.update({"/storage/pool0/x": {"Datastore.Audit": 0}}), False, "extra on /storage/pool0/x"),  # no propagate
+    (lambda t: t["/nodes"].pop("Sys.Audit"), False, "missing on /nodes: Sys.Audit"),
+])
+def test_token_exact_fails_on_any_privilege_beyond_the_grants(change, ok, expect):
+    te = _token_exact()
+    tree = _exact_tree()
+    change(tree)
+    found = te.findings(te.grants(PX), tree)
+    assert (not found) is ok, found
+    if expect:
+        assert any(f.startswith(expect) for f in found), found
+
+
+def test_token_exact_cli_reads_the_tree_and_the_site_config(tmp_path):
+    import json
+    perms, cfg = tmp_path / "perms.json", tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump({"spec": {"platform": {"proxmox": PX}}}))
+    script = [sys.executable, str(ROOT / "hack/lab/token_exact.py"), str(perms), str(cfg), "capmox@pve!dciab"]
+    perms.write_text(json.dumps(_exact_tree()))
+    r = subprocess.run(script, capture_output=True, text=True)
+    assert r.returncode == 0 and "exactly docs/PROXMOX.md's privileges" in r.stdout, r.stderr
+    tree = _exact_tree()
+    tree["/"] = {"VM.Monitor": 1}
+    perms.write_text(json.dumps(tree))
+    r = subprocess.run(script, capture_output=True, text=True)
+    assert r.returncode == 1 and "extra on /: VM.Monitor" in r.stderr
+    perms.write_text("")
+    r = subprocess.run(script, capture_output=True, text=True)
+    assert r.returncode == 1 and "can't read" in r.stderr and "Traceback" not in r.stderr
+
+
+def _token_permissions() -> str:
+    """mgmt.sh's token_permissions, a function whose body is a subshell."""
+    text = (ROOT / "hack/lab/mgmt.sh").read_text()
+    start = text.index("\ntoken_permissions() (") + 1
+    return text[start:text.index("\n)\n", start) + 3]
+
+
+def test_mgmt_token_step_runs_both_checks_with_the_capmox_token():
+    token = _functions_in("mgmt.sh", "token")
+    assert token.index("token_findings.py") < token.index("token_exact.py") and "|| rc=1" in token
+    perms = _token_permissions()
+    assert 'local PVE_TOKEN_ID="$CAPMOX_TOKEN_ID" PVE_TOKEN_SECRET="$CAPMOX_TOKEN_SECRET"' in perms
+    assert "pve GET /access/permissions" in perms and "?path" not in perms     # the whole tree
+    assert "token_exact" not in (ROOT / "lib").as_posix() and \
+        not any("token_exact" in f.read_text() for f in (ROOT / "lib").rglob("*.py"))   # lab CI only
+
+
+# --- #252: cluster.sh scale and denials -----------------------------------------------------
+
+# lab01 on a fake management cluster: helm upgrade sets the general pool's count (from the values
+# file it is given), and each read of the Machines moves the pool one Machine toward it, unless
+# STUCK=1. Nodes follow the Machines.
+SCALE_FAKES = r'''set -euo pipefail
+. hack/lab/pve.sh
+NAME=lab01 NS=cluster-lab01 ROOT=.
+T=0; date() { echo "$T"; }; sleep() { T=$((T + $1)); }
+now() { date +%s; }; note() { echo "note: $*"; }
+diagnostics() { echo DIAGNOSED; }
+echo lab01-general-aaaaa-00000 >"$S/workers"; echo 1 >"$S/want"
+helm() { echo "HELM $*" >>"$S/log"; python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["workerPools"][0]["replicas"])' "${@: -3:1}" >"$S/want"; }
+step() {
+  [[ -z "${STUCK:-}" ]] || return 0
+  local have want; have="$(grep -c . "$S/workers" || true)"; want="$(cat "$S/want")"
+  if (( have < want )); then echo "lab01-general-aaaaa-new$have" >>"$S/workers"
+  elif (( have > want )); then sed -i 1d "$S/workers"; echo "REMOVED" >>"$S/log"; fi
+}
+kubectl() {
+  case "$*" in
+    *"get machines -o jsonpath"*) step
+      printf 'lab01-cp%s Running\n' 1 2 3; sed 's/$/ Running/' "$S/workers";;
+    *"get machines -o name"*) printf 'machine.cluster.x-k8s.io/lab01-cp%s\n' 1 2 3; sed 's|^|machine.cluster.x-k8s.io/|' "$S/workers";;
+    *) echo "KUBECTL $*" >>"$S/log";;
+  esac
+}
+wk() {
+  case "$*" in
+    *"get nodes -o jsonpath"*) printf 'cp%s True\n' 1 2 3; sed 's/$/ True/' "$S/workers";;
+    *) echo "WK $*" >>"$S/log";;
+  esac
+}
+'''
+
+
+def _scale(tmp_path, network=LAB_NETWORK, **env):
+    s = tmp_path / "s"
+    s.mkdir(parents=True)
+    (s / "log").touch()
+    (s / "lab01-values.yaml").write_text(yaml.safe_dump({"name": "lab01", "controlPlane": {"replicas": 3},
+                                                          "workerPools": [{"name": "general", "replicas": 1}]}))
+    script = SCALE_FAKES + f'LAB_DIR="{s}"\n' + _functions_in("cluster.sh", "workers_now", "general_machines",
+                                                             "scale_workers", "scale") + "scale\n"
+    r = _run_lab(script, S=str(s), **{**env, "LAB_NETWORK": network})
+    return r, (s / "log").read_text(), s
+
+
+def test_cluster_scale_goes_1_2_1_with_helm_and_waits_for_each(tmp_path):
+    r, log, s = _scale(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    helm = [l for l in log.splitlines() if l.startswith("HELM")]
+    assert helm == [f"HELM upgrade lab01 ./charts/capi-cluster -n cluster-lab01 -f {s}/lab01-values-workers2.yaml --timeout 5m",
+                    f"HELM upgrade lab01 ./charts/capi-cluster -n cluster-lab01 -f {s}/lab01-values-workers1.yaml --timeout 5m"]
+    assert "scaled up: added lab01-general-aaaaa-new1" in r.stdout
+    assert "scaled down: removed lab01-general-aaaaa-00000" in r.stdout
+    assert r.stdout.index("milestone: 2 worker(s)") < r.stdout.index("milestone: 1 worker(s)")
+    # Only the worker count changed in the values helm got.
+    two = yaml.safe_load((s / "lab01-values-workers2.yaml").read_text())
+    one = yaml.safe_load((s / "lab01-values.yaml").read_text())
+    assert two["workerPools"][0]["replicas"] == 2 and {**two, "workerPools": one["workerPools"]} == one
+
+
+def test_cluster_scale_times_out_with_diagnostics(tmp_path):
+    r, _, _ = _scale(tmp_path, STUCK="1", SCALE_UP_LIMIT="120")
+    assert r.returncode == 1 and "DIAGNOSED" in r.stdout
+    assert "lab01 didn't get to 2 worker(s) in 120s (pool Machines, Running, Nodes, Ready: 1 1 4 4" in r.stderr
+
+
+def test_cluster_scale_needs_five_addresses(tmp_path):
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    n["clusters"]["lab01"] = dict(n["clusters"]["lab01"], nodeIPRange="198.51.100.200-198.51.100.203")
+    f = tmp_path / "n.yaml"
+    f.write_text(yaml.safe_dump(n))
+    r, log, _ = _scale(tmp_path, network=str(f))
+    assert r.returncode == 1 and "has 4 address(es); scaling to 2 workers needs 5" in r.stderr and "HELM" not in log
+
+
+def test_cluster_scale_runs_after_replace_and_before_denials_and_clean_up():
+    steps = load("lab-cluster.yml")["jobs"]["cluster"]["steps"]
+    runs = [s.get("run", "") for s in steps]
+    order = ["hack/lab/cluster.sh replace", "hack/lab/cluster.sh scale", "hack/lab/cluster.sh denials", "hack/lab/cluster.sh down"]
+    assert [r for r in runs if r in order] == order
+    scale = next(s for s in steps if s.get("run") == "hack/lab/cluster.sh scale")
+    assert "if" not in scale            # only after everything before it passed
+    # Every kubectl the scale step's waits make is bounded.
+    for fn in ("workers_now", "general_machines"):
+        body = _functions_in("cluster.sh", fn)
+        for line in body.splitlines():
+            if re.search(r"\b(kubectl|wk) ", line):
+                assert "--request-timeout=" in line, (fn, line)
+
+
+def _cluster_denials(tmp_path, kubeconfig=True, capmox="present", log="reconciled", **env):
+    lab = tmp_path / "lab"
+    lab.mkdir(parents=True)
+    kc = lab / "kind.kubeconfig"
+    if kubeconfig:
+        kc.write_text("x")
+    fakes = r'''set -euo pipefail
+. hack/lab/pve.sh
+NAME=lab01
+kubectl() {
+  case "$*" in
+    *"get deploy/capmox-controller-manager"*) case "$CAPMOX" in present) echo deployment.apps/capmox-controller-manager;; absent) ;; *) return 1;; esac;;
+    *"--previous"*) return 1;;
+    *"logs deploy/capmox-controller-manager"*) echo "$LOG";;
+  esac
+}
+'''
+    script = fakes + f'LAB_DIR="{lab}" KUBECONFIG="{kc}"\n' + _functions_in("cluster.sh", "denials") + "denials\n"
+    return _run_lab(script, CAPMOX=capmox, LOG=log, **env)
+
+
+def test_cluster_denials_shares_the_scan_and_skips_what_never_ran(tmp_path):
+    r = _cluster_denials(tmp_path / "a")
+    assert r.returncode == 0 and "no permission failures" in r.stdout
+    r = _cluster_denials(tmp_path / "b", log="E: 403 Permission check failed (/storage/pool0, Datastore.AllocateSpace)")
+    assert r.returncode == 1 and "capmox-lab01.log: 1 permission failure line(s)" in r.stdout
+    r = _cluster_denials(tmp_path / "c", kubeconfig=False)
+    assert r.returncode == 0 and "no management cluster was built" in r.stdout
+    r = _cluster_denials(tmp_path / "d", capmox="absent", EARLIER_FAILED="1")
+    assert r.returncode == 0 and "an earlier step failed" in r.stdout
+    r = _cluster_denials(tmp_path / "e", capmox="absent")
+    assert r.returncode == 1 and "no CAPMOX controller was found" in r.stderr
+    r = _cluster_denials(tmp_path / "f", capmox="fail")
+    assert r.returncode == 1 and "can't look up CAPMOX" in r.stderr
+
+
+def test_mgmt_token_step_end_to_end_with_fakes(tmp_path):
+    # Both verdicts, with the tree read as the CAPMOX token; pve_init's ::add-mask:: line (on
+    # stdout in Actions) must not end up in the tree it reads.
+    import json
+    token = "capmox@pve!dciab"
+    work = tmp_path / "root"
+    work.mkdir()
+    (work / "hack").symlink_to(ROOT / "hack")
+    (work / "lib").symlink_to(ROOT / "lib")
+    report = _live_report(tmp_path, token)
+    (work / "dciab").write_text(f"#!/bin/bash\ncat {report}\n")
+    (work / "dciab").chmod(0o755)
+    cfg = tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump({"spec": {"platform": {"proxmox": PX}}}))
+    tree = tmp_path / "tree.json"
+    fakes = r'''set -euo pipefail
+. hack/lab/pve.sh
+pve_init() { echo "::add-mask::$PVE_TOKEN_SECRET"; }
+pve() { echo "PVE as $PVE_TOKEN_ID" >&2; [[ "$PVE_TOKEN_ID" == "$CAPMOX_TOKEN_ID" && "$1 $2" == "GET /access/permissions" ]] && cat "$TREE"; }
+''' + f'ROOT="{work}" LAB_DIR="{tmp_path}" CONFIG="{cfg}"\n' + _functions_in("mgmt.sh", "token") \
+        + _token_permissions() + "token\n"
+    env = {"CAPMOX_TOKEN_ID": token, "CAPMOX_TOKEN_SECRET": "sec", "PVE_TOKEN_ID": "pub@pve!ci", "PVE_TOKEN_SECRET": "p",
+           "GITHUB_ACTIONS": "true", "TREE": str(tree)}
+    tree.write_text(json.dumps(_exact_tree()))
+    r = _run_lab(fakes, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PVE as capmox@pve!dciab" in r.stderr and "nothing more" in r.stdout
+    t = _exact_tree()
+    t["/"] = {"VM.Monitor": 1}
+    tree.write_text(json.dumps(t))
+    r = _run_lab(fakes, **env)
+    assert r.returncode == 1 and "extra on /: VM.Monitor" in r.stderr
+    assert "every privilege docs/PROXMOX.md lists" in r.stdout    # validate's verdict is still printed

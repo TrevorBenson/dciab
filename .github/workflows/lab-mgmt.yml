@@ -7,7 +7,8 @@ name: lab mgmt
 # platform roles are bound to its prefixed groups (ADR 0008, decision 3), a replacement on MGMT, and a re-run that must change nothing. It always cleans up.
 # MGMT's token (CAPMOX_TOKEN_*) is the only credential dciab and CAPMOX get, so the run is also
 # task 0008's token-only end-to-end: validate --live confirms the token holds
-# docs/PROXMOX.md's privileges and none too broad, CAPMOX's logs show no permission failure, and no bootstrap ISO
+# docs/PROXMOX.md's privileges and none too broad, the lab's own check that it holds nothing
+# more (hack/lab/token_exact.py), CAPMOX's logs show no permission failure, and no bootstrap ISO
 # is left once MGMT is gone.
 # The caller sets the concurrency group.
 on:
@@ -47,13 +48,20 @@ jobs:
           fingerprint: ${{ vars.PVE_TLS_FINGERPRINT }}
           token-id: ${{ secrets.CAPMOX_TOKEN_ID }}
           token-secret: ${{ secrets.CAPMOX_TOKEN_SECRET }}
+      # Every credential the job uses, before it touches the lab: lab-pve checked only the token
+      # pair it was given (#257). The janitor token is only on this step and Clean up.
+      - name: Every credential this job uses is set
+        env:
+          JANITOR_TOKEN_ID: ${{ secrets.JANITOR_TOKEN_ID }}
+          JANITOR_TOKEN_SECRET: ${{ secrets.JANITOR_TOKEN_SECRET }}
+        run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID CAPMOX_TOKEN_SECRET JANITOR_TOKEN_ID JANITOR_TOKEN_SECRET
       - name: Payload (cached by bundle.lock)
         run: hack/lab/mgmt.sh payload
       - name: Site config
         env:
           TEMPLATE_NAME: ${{ inputs.template-name }}
         run: hack/lab/mgmt.sh config "$TEMPLATE_NAME"
-      - name: MGMT's token holds docs/PROXMOX.md's privileges, none too broad (validate --live)
+      - name: MGMT's token holds exactly docs/PROXMOX.md's privileges (validate --live, then the whole tree)
         run: hack/lab/mgmt.sh token
       - name: dciab seed, twice
         run: hack/lab/mgmt.sh seed
@@ -67,6 +75,8 @@ jobs:
       # Clean up deletes the clusters whose logs hold the evidence.
       - name: No Proxmox permission failure in CAPMOX's logs
         if: ${{ !cancelled() }}
+        env:
+          EARLIER_FAILED: ${{ job.status == 'failure' && '1' || '' }}
         run: hack/lab/mgmt.sh denials
       # down ends with the leftovers check: no MGMT VM and no orphaned bootstrap ISO.
       - name: Clean up

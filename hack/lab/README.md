@@ -15,11 +15,12 @@ DCiaB's infrastructure tests run as GitHub Actions workflows on a self-hosted ru
 | --- | --- | --- | --- |
 | `lab.yml` | entry, run by hand from the Actions tab | `run`: `template`, `cluster`, `mgmt` or `all`, in that order | all |
 | `lab-template.yml` | reusable | build the node image (root), lay it out as an archive payload (`build/archive.py nodes --local-disk`), publish it with `dciab templates` (the publisher token as the site's `templateImport` token) and again (it must be kept), test a 25G clone (growth, SELinux module, `guest-exec cloud-init status`, iSCSI, reboot); on a failure, the clone's cloud-init diagnosis before it is dropped | 0006 |
-| `lab-cluster.yml` | reusable | kind management cluster, `lab01` (3 control plane + 1 worker), Cilium, checks, replace a worker and a control plane node, always clean up | 0003 |
-| `lab-mgmt.yml` | reusable | payload (cached by `bundle.lock`), the capmox token checked live (`validate --live`), `dciab seed` twice, `dciab mgmt` with each step timed, MGMT manages itself, replace a node on MGMT, re-run changes nothing, no permission failure in CAPMOX's logs, always clean up and check that nothing is left | 0007, 0008 |
+| `lab-cluster.yml` | reusable | kind management cluster, `lab01` (3 control plane + 1 worker), Cilium, checks, replace a worker and a control plane node, scale the workers 1 → 2 → 1 (`helm upgrade` with the count changed; 5 addresses in `lab01`'s node range), no permission failure in CAPMOX's logs, always clean up | 0003, 0008 |
+| `lab-mgmt.yml` | reusable | payload (cached by `bundle.lock`), the capmox token checked live (`validate --live`) and, in the lab only, for any privilege beyond `docs/PROXMOX.md` in its whole permission tree (`hack/lab/token_exact.py`), `dciab seed` twice, `dciab mgmt` with each step timed, MGMT manages itself, replace a node on MGMT, re-run changes nothing, no permission failure in CAPMOX's logs, always clean up and check that nothing is left | 0007, 0008 |
 | `lab-appliance.yml` | on a push to `main` or by hand | build the bootstrap appliance's bootc image (no installer ISO) and check it | |
 | `lab-runner-smoke.yml` | by hand | the runner's own checks: pinned tools, nothing left from an earlier job, state left for the next run to check | |
 | `.github/actions/lab-pve` | composite action | writes and checks `LAB_NETWORK`, then checks the TLS fingerprint, the token and the node; masks the secret | all |
+| `hack/lab/check-credentials.sh` | script, the step after `lab-pve` | every credential the job uses is set (`lab-pve` checks only the token pair it is given); names what is missing, never a value | all |
 
 `lab-node-image.yml` and `lab-runner-image.yml` build and publish the node image and the lab runner image to GHCR, once per tag. They read and push with a fresh login of the job's own (`hack/lab/ghcr.sh`: an auth file under `$RUNNER_TEMP`, removed in the job's cleanup), never a login saved by an earlier job, whose `GITHUB_TOKEN` has expired (#299: a published tag read as half published). Root's saved GHCR login is dropped before anything pulls as root, and again in the cleanup. A read that fails for any reason but "manifest unknown", "name unknown" or "not found" fails the step with the registry's message.
 
@@ -73,4 +74,3 @@ To run a script by hand, save the variable's value to a file and export `LAB_NET
 - A scheduled **janitor** workflow for what a cancelled job leaves (CI VMs, `user-data-*.iso`). `cluster.sh sweep` covers lab01; a scheduled run needs an environment without reviewers.
 - A scheduled run, and per-job approval fatigue: `lab-write` asks for approval on each of the three stages of an `all` run.
 - The `untaint-control-plane` input on `lab.yml` and `lab-mgmt.yml` is a workaround for issue #112 (a worker-less MGMT can't schedule cert-manager). It is off by default so CI shows the failure.
-- `lab-mgmt.yml` doesn't pass yet: the latest runs reach `dciab mgmt`'s move (#113, #212, #252).

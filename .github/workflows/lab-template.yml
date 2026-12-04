@@ -41,6 +41,10 @@ jobs:
           fingerprint: ${{ vars.PVE_TLS_FINGERPRINT }}
           token-id: ${{ secrets.PVE_TOKEN_ID }}
           token-secret: ${{ secrets.PVE_TOKEN_SECRET }}
+      # Every credential the job uses, before it touches the lab: lab-pve checked only the
+      # publisher's pair (#257). dciab templates never uses the CAPMOX token's secret.
+      - name: Every credential this job uses is set
+        run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID
       - name: Build the node image (root, rootful podman)
         run: sudo images/node-bootc/build.sh --type qcow2
       - name: Publish the template with dciab templates from a built payload (API only; a second run keeps it)

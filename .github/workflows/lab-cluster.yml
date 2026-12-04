@@ -1,8 +1,9 @@
 name: lab cluster
 
 # Reusable: a real cluster on Proxmox from the dciab-proxmox class (task 0003's steps): kind
-# management cluster, 3 control plane nodes and a worker, Cilium, checks, node replacement.
-# It always cleans up. The caller sets the concurrency group.
+# management cluster, 3 control plane nodes and a worker, Cilium, checks, node replacement,
+# workers scaled 1 -> 2 -> 1 with only the capmox token, and no Proxmox permission failure in
+# CAPMOX's logs (task 0008). It always cleans up. The caller sets the concurrency group.
 on:
   workflow_call:
     inputs:
@@ -35,6 +36,13 @@ jobs:
           fingerprint: ${{ vars.PVE_TLS_FINGERPRINT }}
           token-id: ${{ secrets.CAPMOX_TOKEN_ID }}
           token-secret: ${{ secrets.CAPMOX_TOKEN_SECRET }}
+      # Every credential the job uses, before it touches the lab: lab-pve checked only the token
+      # pair it was given (#257). The janitor token is only on this step and Clean up.
+      - name: Every credential this job uses is set
+        env:
+          JANITOR_TOKEN_ID: ${{ secrets.JANITOR_TOKEN_ID }}
+          JANITOR_TOKEN_SECRET: ${{ secrets.JANITOR_TOKEN_SECRET }}
+        run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID CAPMOX_TOKEN_SECRET JANITOR_TOKEN_ID JANITOR_TOKEN_SECRET
       - name: Management cluster (kind)
         run: hack/lab/cluster.sh kind
       - name: Values, secrets and CA
@@ -51,6 +59,15 @@ jobs:
         run: hack/lab/cluster.sh checks
       - name: Replace a worker and a control plane node
         run: hack/lab/cluster.sh replace
+      - name: Scale the workers 1 to 2 to 1
+        run: hack/lab/cluster.sh scale
+      # Also after a failed step: a missing privilege usually makes build, replace or scale fail,
+      # and Clean up deletes the management cluster whose CAPMOX logs hold the evidence.
+      - name: No Proxmox permission failure in CAPMOX's logs
+        if: ${{ !cancelled() }}
+        env:
+          EARLIER_FAILED: ${{ job.status == 'failure' && '1' || '' }}
+        run: hack/lab/cluster.sh denials
       - name: Clean up
         if: always()
         env:

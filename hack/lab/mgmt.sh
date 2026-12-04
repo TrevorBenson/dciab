@@ -4,7 +4,7 @@
 #   hack/lab/mgmt.sh payload                    build the archive payload (cached by bundle.lock)
 #   hack/lab/mgmt.sh config TEMPLATE_NAME       write dciab.yaml for the lab and validate it
 #   hack/lab/mgmt.sh token                      validate --live: MGMT's token holds docs/PROXMOX.md's
-#                                               privileges and none it refuses as too broad (task 0008)
+#                                               privileges, and (lab only) nothing more (task 0008)
 #   hack/lab/mgmt.sh seed                       dciab seed (root), then again: nothing may change
 #   hack/lab/mgmt.sh mgmt                       dciab mgmt (root), each step line timed
 #   hack/lab/mgmt.sh checks                     MGMT manages itself, keeps no volumes and trusts the site's
@@ -74,12 +74,27 @@ config() {
 # findings (NTP, DNS, address probes) are printed, but only the token's fail this step. Once
 # nodeImages.published.disks.proxmox is pinned, so is a templateID warning that the template
 # holds another node disk: expected, since the lab's template comes from a local build.
+# Then the lab's stricter check (#253, lab CI only): the token's whole effective permission tree
+# holds nothing beyond those privileges (hack/lab/token_exact.py). Both verdicts are printed.
 token() {
-  local out="$LAB_DIR/validate-live.json"
-  rm -f "$out"
+  local out="$LAB_DIR/validate-live.json" perms="$LAB_DIR/token-permissions.json" rc=0
+  rm -f "$out" "$perms"
   DCIAB_PVE_TOKEN="$CAPMOX_TOKEN_SECRET" "$ROOT/dciab" validate "$CONFIG" --live --output json > "$out" || true
-  python3 "$ROOT/hack/lab/token_findings.py" "$out" "$CAPMOX_TOKEN_ID"
+  python3 "$ROOT/hack/lab/token_findings.py" "$out" "$CAPMOX_TOKEN_ID" || rc=1
+  token_permissions "$perms" || lab_die "can't read token $CAPMOX_TOKEN_ID's own permissions (GET /access/permissions)"
+  python3 "$ROOT/hack/lab/token_exact.py" "$perms" "$CONFIG" "$CAPMOX_TOKEN_ID" || rc=1
+  return "$rc"
 }
+
+# token_permissions FILE: the CAPMOX token's own effective permissions, the whole tree, read
+# with that token into FILE (a subshell: pve_init's lab_die and the token stay in it). pve_init
+# prints its ::add-mask:: line on stdout, so it runs outside the capture.
+token_permissions() (
+  # shellcheck disable=SC2034  # read by pve_init and pve (hack/lab/pve.sh)
+  local PVE_TOKEN_ID="$CAPMOX_TOKEN_ID" PVE_TOKEN_SECRET="$CAPMOX_TOKEN_SECRET"
+  pve_init
+  lab_retry_once pve GET /access/permissions > "$1"
+)
 
 seed() {
   sudo mkdir -p "$STATE"
@@ -119,7 +134,13 @@ checks() {
   machine="$(sk mgmt -n cluster-mgmt get machines --no-headers | awk 'NR==1 {print $1}')"
   [[ -n "$machine" ]] || lab_die "MGMT holds no Machines"
   # The drain can evict CAPMOX's pod, and its logs go with it: keep them for denials.
-  save_capmox_logs mgmt before-replacement || lab_die "can't read CAPMOX's logs on mgmt"
+  local rc=0
+  save_capmox_logs mgmt before-replacement || rc=$?
+  case $rc in
+    0) ;;
+    2) lab_die "MGMT has no CAPMOX controller (capmox-system/capmox-controller-manager) after the move" ;;
+    *) lab_die "can't read CAPMOX's controller or logs on mgmt" ;;
+  esac
   start="$(date +%s)"; sk mgmt -n cluster-mgmt delete machine "$machine" --wait=false
   until [[ "$(sk mgmt -n cluster-mgmt get kcp -o jsonpath='{.items[0].status.readyReplicas}')" == 3 ]] \
      && ! sk mgmt -n cluster-mgmt get machine "$machine" >/dev/null 2>&1; do
@@ -189,46 +210,55 @@ rerun() {
 }
 
 # Every Proxmox call CAPMOX made, on the bootstrap cluster before the move and on MGMT after
-# it, succeeded: Proxmox answers a missing privilege with HTTP 403 "Permission check failed
-# (<path>, <privilege>)". A cluster that was never built, or one without CAPMOX yet (an earlier
-# step failed), is skipped; a lookup or a log that fails fails the check. checks saves MGMT's
-# logs before it deletes a Machine (the drain can evict CAPMOX's pod), and denials scans those too.
-DENIAL='permission check failed|403 forbidden|status code:? ?403'
+# it, succeeded (capmox_denials in hack/lab/pve.sh: Proxmox answers a missing privilege with
+# HTTP 403 "Permission check failed (<path>, <privilege>)"). checks saves MGMT's logs before it
+# deletes a Machine (the drain can evict CAPMOX's pod), and denials scans those too.
+# Skipped when no cluster was built (an earlier step failed: token, payload or config), and when
+# no CAPMOX ran and EARLIER_FAILED=1 (the workflow sets it when a step before this one failed).
+# A lookup or a log read that fails fails the check, after every saved log has been scanned.
 
 # save_capmox_logs WHERE TAG: CAPMOX's current and previous container logs on WHERE, to
 # $LAB_DIR/capmox-WHERE-TAG.log. Returns 2 when WHERE has no kubeconfig or no CAPMOX
-# controller, 1 when the lookup or the log read fails.
+# controller, 1 when the lookup or the log read fails. Each request is bounded.
 save_capmox_logs() {
   local where=$1 log="$LAB_DIR/capmox-$1-$2.log" found
   sudo test -s "$STATE/$where.kubeconfig" || return 2
-  found="$(sk "$where" -n capmox-system get deploy/capmox-controller-manager --ignore-not-found -o name)" || return 1
+  found="$(sk "$where" --request-timeout=30s -n capmox-system get deploy/capmox-controller-manager --ignore-not-found -o name)" || return 1
   [[ -n "$found" ]] || return 2
-  sk "$where" -n capmox-system logs deploy/capmox-controller-manager --all-containers --tail=-1 > "$log" || return 1
+  sk "$where" --request-timeout=120s -n capmox-system logs deploy/capmox-controller-manager --all-containers --tail=-1 > "$log" || return 1
   # Only the container before this one; absent when it never restarted.
-  sk "$where" -n capmox-system logs deploy/capmox-controller-manager --all-containers --previous >> "$log" 2>/dev/null || true
+  sk "$where" --request-timeout=120s -n capmox-system logs deploy/capmox-controller-manager --all-containers --previous >> "$log" 2>/dev/null || true
 }
 
 denials() {
-  local where rc log checked=0 found=0
+  local where rc log built=0 checked=0 failed=() logs=()
+  for where in bootstrap mgmt; do
+    if sudo test -s "$STATE/$where.kubeconfig"; then built=1; fi
+  done
+  if (( ! built )); then
+    echo "no cluster was built (an earlier step failed): no CAPMOX logs to check"
+    return 0
+  fi
   for where in bootstrap mgmt; do
     rc=0; save_capmox_logs "$where" final || rc=$?
     case $rc in
       0) checked=$((checked + 1)) ;;
       2) echo "$where: no CAPMOX controller to check" ;;
-      *) lab_die "can't read CAPMOX's controller or logs on $where" ;;
+      *) echo "lab: can't read CAPMOX's controller or logs on $where; scanning the saved logs first" >&2; failed+=("$where") ;;
     esac
   done
-  (( checked > 0 )) || lab_die "no CAPMOX controller was found to check"
   for log in "$LAB_DIR"/capmox-*.log; do
-    [[ -e "$log" ]] || continue
-    if grep -qiE "$DENIAL" "$log"; then
-      echo "$(basename "$log"): $(grep -ciE "$DENIAL" "$log") permission failure line(s), the first 20:"
-      grep -iE "$DENIAL" "$log" | head -20 || true
-      found=1
-    fi
+    if [[ -e "$log" ]]; then logs+=("$log"); fi
   done
-  (( found == 0 )) || lab_die "CAPMOX hit Proxmox permission failures (above): a privilege is missing from docs/PROXMOX.md"
-  echo "CAPMOX's Proxmox calls: no permission failures ($checked cluster(s) checked)"
+  if (( ${#logs[@]} )) && ! capmox_denials "${logs[@]}"; then
+    lab_die "CAPMOX hit Proxmox permission failures (above): a privilege is missing from docs/PROXMOX.md"
+  fi
+  (( ${#failed[@]} == 0 )) || lab_die "can't read CAPMOX's controller or logs on ${failed[*]} (the saved logs had no permission failure)"
+  if (( ${#logs[@]} == 0 )); then
+    [[ "${EARLIER_FAILED:-}" != 1 ]] || { echo "no CAPMOX controller ran (an earlier step failed before one did): nothing to check"; return 0; }
+    lab_die "no CAPMOX controller was found to check"
+  fi
+  echo "CAPMOX's Proxmox calls: no permission failures (${#logs[@]} log(s) scanned, $checked live controller(s))"
 }
 
 # Stops and removes the systemd units dciab seed installs (dciab-registry from its Quadlet
@@ -283,17 +313,18 @@ down() {
 # After down: MGMT's VMs are gone and CAPMOX deleted every bootstrap ISO it uploaded
 # (local:iso/user-data-<vmid>.iso) with its machine, so none is left for a VM that no longer exists.
 # Both from the node's own lists (pve_vms): /cluster/resources lags, and a row without its name
-# yet could pass the check while a VM remains. A list that can't be read fails the check.
+# yet could pass the check while a VM remains. A list that can't be read is read once more
+# (lab_retry_once, as pve_wait_vms_gone retries), then fails the check.
 leftovers() {
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)"; pve_init
   local left vms isos orphans start
-  left="$(pve_vms_named mgmt- "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell whether MGMT VMs are left"
+  left="$(lab_retry_once pve_vms_named mgmt- "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell whether MGMT VMs are left"
   [[ -z "$left" ]] || lab_die "MGMT VMs are still on Proxmox: $(paste -sd, <<<"$left" | sed 's/,/, /g')"
   # CAPMOX may delete a VM before its ISO: give the ISO deletes 3 minutes to settle.
   start="$(date +%s)"
   while :; do
-    vms="$(pve_vms "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell which ISOs are orphaned"
-    isos="$(pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")" || lab_die "can't list the ISOs on $PVE_NODE's local storage"
+    vms="$(lab_retry_once pve_vms "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE: can't tell which ISOs are orphaned"
+    isos="$(lab_retry_once pve GET "/nodes/$PVE_NODE/storage/local/content?content=iso")" || lab_die "can't list the ISOs on $PVE_NODE's local storage"
     orphans="$(jq -r --argjson vms "$vms" '[$vms[].vmid | tostring] as $ids
       | .[] | .volid | select(test("^local:iso/user-data-[0-9]+\\.iso$"))
       | select((capture("user-data-(?<id>[0-9]+)").id) as $id | $ids | index($id) | not)' <<<"$isos")"
