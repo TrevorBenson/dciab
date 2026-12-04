@@ -358,6 +358,9 @@ def test_binaries_only_downloads_the_named_ones(tmp_path, monkeypatch):
 def test_nodes_refuses_bad_pins(tmp_path):
     good = hashlib.sha256(b"qcow2").hexdigest()
     for bad, msg in ((dict(ref="ghcr.io/x/disk:t", sha256=good), "not pinned by digest"),
+                     # #249: the digest is the whole part after @, not somewhere in it.
+                     (dict(ref="ghcr.io/x/disk@" + D1 + "0", sha256=good), "not pinned by digest"),
+                     (dict(ref="ghcr.io/x/disk@x" + D1, sha256=good), "not pinned by digest"),
                      (dict(ref="ghcr.io/x/disk@" + D1, sha256="nope"), "sha256"),
                      (dict(ref="ghcr.io/x/disk@" + D1, sha256=good, file="../x"), "plain file name")):
         with pytest.raises(archive.ArchiveError, match=msg):

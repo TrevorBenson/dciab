@@ -24,6 +24,7 @@ on:
     paths:
       - images/node-bootc/**
       - hack/lab/node-image-id.sh
+      - hack/lab/ghcr.sh
       - bundle.lock
       - .github/workflows/lab-node-image.yml
   workflow_dispatch:
@@ -125,10 +126,17 @@ jobs:
               *) echo "::error::can't tell whether ${kind_ref#* } is published (above); not publishing"; exit 1 ;;
             esac
           done
+          # The disk's sha256 from the disk itself, not from the file beside it, before anything is
+          # pushed; the file goes into the artifact too, so it must say the same.
+          out=images/node-bootc/output/qcow2
+          sha="$(sha256sum "$out/disk.qcow2" | cut -d' ' -f1)"
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::can't compute the sha256 of $out/disk.qcow2"; exit 1; }
+          [[ -s "$out/disk.qcow2.sha256sum" ]] || { echo "::error::the build left no $out/disk.qcow2.sha256sum; not publishing"; exit 1; }
+          if [[ "$(cut -d' ' -f1 "$out/disk.qcow2.sha256sum")" != "$sha" ]]; then
+            echo "::error::$out/disk.qcow2.sha256sum doesn't match the disk (sha256 $sha); not publishing"; exit 1
+          fi
           sudo podman push --authfile "$auth" --digestfile "$RUNNER_TEMP/image.digest" "localhost/dciab-node:$K8S" "docker://$image"
           image_digest="$(cat "$RUNNER_TEMP/image.digest")"
-          out=images/node-bootc/output/qcow2
-          sha="$(cut -d' ' -f1 "$out/disk.qcow2.sha256sum")"
           (cd "$out" && oras push --registry-config "$auth" --artifact-type application/vnd.dciab.node.disk \
             --annotation "io.dciab.disk.sha256=$sha" \
             "$disk" disk.qcow2:application/x-qemu-disk disk.qcow2.sha256sum:text/plain) | tee "$RUNNER_TEMP/disk.out"
@@ -146,7 +154,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Clean up
         if: always()
+        env:
+          K8S: ${{ steps.tag.outputs.k8s }}
         run: |
           . hack/lab/ghcr.sh && ghcr_logout || true
           sudo rm -rf images/node-bootc/output images/node-bootc/build || true
+          # The image the build tagged (build.sh: localhost/dciab-node:<kubernetes version>); the
+          # Rocky bootc base stays cached for the next build.
+          if [[ -n "$K8S" ]]; then sudo podman rmi -f "localhost/dciab-node:$K8S" >/dev/null 2>&1 || true; fi
           sudo podman image prune -f >/dev/null || true

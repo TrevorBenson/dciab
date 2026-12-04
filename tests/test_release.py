@@ -1,6 +1,7 @@
 """build/release.py and .github/workflows/release.yml (docs/RELEASING.md)."""
 
 import hashlib
+import subprocess
 import sys
 from pathlib import Path
 
@@ -114,6 +115,36 @@ def test_assets_exact_multiple_has_no_empty_part(tmp_path):
     assert len(parts) == 2 and all(p.stat().st_size == 1000 for p in parts)
 
 
+def test_assets_refuses_a_hundred_parts_or_more(tmp_path):
+    # #249: part names have two digits, and the notes rejoin them with ARCHIVE.part-*.
+    d, _ = dist(tmp_path, 1000)
+    with pytest.raises(ReleaseError, match="100 parts"):
+        release.assets(d, "dciab-1.0.0-alpha.1.tar", limit=10, part=10)
+    assert (d / "dciab-1.0.0-alpha.1.tar").exists() and not list((d / "release").glob("*.part-*"))
+    (tmp_path / "ok").mkdir()
+    d2, _ = dist(tmp_path / "ok", 990)
+    parts = [p for p in release.assets(d2, "dciab-1.0.0-alpha.1.tar", limit=10, part=10) if ".part-" in p.name]
+    assert len(parts) == 99 and parts[-1].name.endswith(".part-98")
+
+
+def test_assets_rehashes_the_parts_before_dropping_the_archive(tmp_path, monkeypatch):
+    # #249: the rejoined parts must match ARCHIVE.sha256; on a mismatch nothing is released.
+    real, made = hashlib.sha256, []
+
+    def sha256(*a):
+        h = real(*a)
+        made.append(h)
+        if len(made) == 2:          # the second hash is the rejoined parts'
+            h.update(b"a flipped bit")
+        return h
+
+    monkeypatch.setattr(release.hashlib, "sha256", sha256)
+    d, _ = dist(tmp_path, 2500)
+    with pytest.raises(ReleaseError, match="rejoined don't match its sha256"):
+        release.assets(d, "dciab-1.0.0-alpha.1.tar", limit=1000, part=1000)
+    assert (d / "dciab-1.0.0-alpha.1.tar").exists()
+
+
 def test_assets_needs_key_and_manifest(tmp_path):
     d, _ = dist(tmp_path, 10)
     (d / "cosign.pub").unlink()
@@ -212,3 +243,49 @@ def test_notes_point_at_the_key_at_the_tag_with_its_fingerprint(tmp_path):
     assert "-path ./MANIFEST " in text and "-name MANIFEST" not in text
     whole = release.notes("DCiaB r1alpha1", "r1alpha1", "dciab-1.0.0-alpha.1.tar", "o/dciab", key, split=False)
     assert ".part-" not in whole
+
+
+FAKE_GH = r'''#!/bin/bash
+echo "gh $*" >>"$CALLS"
+case "$*" in
+  "api repos/o/dciab/git/ref/tags/v1.0.0-alpha.1") exit 1;;                      # the tag is new
+  "api repos/o/dciab/git/ref/tags/v1.0.0-alpha.1 --jq .object.sha") echo "$GITHUB_SHA";;
+  "api --paginate repos/o/dciab/releases --jq"*) cat "$DRAFTS";;
+  "release create"*) echo 77 >>"$DRAFTS";;
+  "release upload"*) [[ -z "${UPLOAD_FAILS:-}" ]] || exit 1;;
+  "release edit"*) grep -vx 77 "$DRAFTS" >"$DRAFTS.new"; mv "$DRAFTS.new" "$DRAFTS";;   # 77 is published
+  "api -X DELETE repos/o/dciab/releases/"*) id="${*: -1}"; grep -vx "${id##*/}" "$DRAFTS" >"$DRAFTS.new"; mv "$DRAFTS.new" "$DRAFTS";;
+esac
+'''
+
+
+@pytest.mark.parametrize("earlier,upload_fails", [([], False), (["12"], False), ([], True), (["12"], True)])
+def test_publish_leaves_no_draft_behind(wf, tmp_path, earlier, upload_fails):
+    """#249: a failed upload left a draft release, and a re-run added a second (a draft has no tag)."""
+    run = wf["jobs"]["sign-and-publish"]["steps"][-1]["run"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "python3").write_text("#!/bin/bash\necho notes\n")   # release.py notes
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    drafts, calls = tmp_path / "drafts", tmp_path / "calls"
+    drafts.write_text("".join(f"{d}\n" for d in earlier))
+    calls.touch()
+    (tmp_path / "dist" / "release").mkdir(parents=True)
+    (tmp_path / "dist" / "release" / "dciab-1.0.0-alpha.1.tar").write_text("x")
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "CALLS": str(calls), "DRAFTS": str(drafts), "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_REPOSITORY": "o/dciab", "GITHUB_SHA": "abc", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+           "TAG": "v1.0.0-alpha.1", "TITLE": "DCiaB r1alpha1", "PRERELEASE": "true", "NEXT": "1.0.0-alpha.2",
+           "ARCHIVE": "dciab-1.0.0-alpha.1.tar", **({"UPLOAD_FAILS": "1"} if upload_fails else {})}
+    r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=ROOT, env=env)
+    log = calls.read_text().splitlines()
+    assert (r.returncode != 0) is upload_fails, r.stderr
+    assert drafts.read_text() == "", log                              # no draft left, either way
+    create = next(i for i, l in enumerate(log) if l.startswith("gh release create"))
+    for d in earlier:                                                  # an earlier run's draft goes first
+        assert log.index(f"gh api -X DELETE repos/o/dciab/releases/{d}") < create
+    deleted_after = [l for l in log[create:] if "-X DELETE" in l]
+    assert deleted_after == (["gh api -X DELETE repos/o/dciab/releases/77"] if upload_fails else []), log
+    if upload_fails:
+        assert "not published; deleting the draft release" in r.stdout + r.stderr

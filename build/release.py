@@ -101,6 +101,10 @@ def assets(dist: Path, archive: str, limit: int = ASSET_LIMIT, part: int = PART)
     if size < limit:
         os.replace(src, out / archive)
     else:
+        # Part names have two digits (ARCHIVE.part-NN), and the notes rejoin them with a glob.
+        count = -(-size // part)
+        if count >= 100:
+            raise ReleaseError(f"{archive} would split into {count} parts; part names have two digits (at most 99)")
         with src.open("rb") as f:
             n = 0
             while True:
@@ -117,6 +121,14 @@ def assets(dist: Path, archive: str, limit: int = ASSET_LIMIT, part: int = PART)
                     piece.unlink()
                     break
                 n += 1
+        # The parts, rejoined in name order, must be the archive the .sha256 names, before it goes.
+        joined = hashlib.sha256()
+        for piece in sorted(out.glob(f"{archive}.part-*")):
+            with piece.open("rb") as f:
+                for block in iter(lambda: f.read(1024 * 1024), b""):
+                    joined.update(block)
+        if joined.hexdigest() != digest.hexdigest():
+            raise ReleaseError(f"the parts of {archive} rejoined don't match its sha256: not releasing them")
         src.unlink()
     for name in ("cosign.pub", "MANIFEST"):
         os.replace(dist / name, out / name)

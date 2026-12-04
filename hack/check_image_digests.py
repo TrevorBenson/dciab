@@ -63,6 +63,11 @@ NODE_IMAGE_INPUTS = ("nodeImages.bootc.baseImage", "nodeImages.bootc.bootcImageB
 UNSET_OK = {"nodeImages.bootc.baseImage": "empty: images/node-bootc/build.sh builds the base from "
                                           "nodeImages.bootc.sigRecipe"}
 
+# Every build-time input DCiaB's own images are made from: the bases above, the chrony image's
+# base (checked with day0.images) and the node image's inputs. The one list: build/inventory.py's
+# NOT_SHIPPED leaves these out of the archive (#249).
+BUILD_INPUTS = (*BUILD_BASES, "day0.images.chronyBase", *NODE_IMAGE_INPUTS)
+
 # Images DCiaB builds and CI publishes (build/inventory.py's BUILT): left out of --drift.
 OWN = ("images.pveAssistant", "images.backup", "day0.images.chrony")
 

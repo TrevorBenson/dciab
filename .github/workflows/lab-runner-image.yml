@@ -22,6 +22,7 @@ on:
       - images/lab-runner/**
       - images/node-bootc/**
       - hack/lab/runner-image-id.sh
+      - hack/lab/ghcr.sh
       - bundle.lock
       - VERSION
       - .github/workflows/lab-runner-image.yml
