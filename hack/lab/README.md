@@ -49,7 +49,7 @@ The r1alpha exit criteria say `seed` and `mgmt` run offline from the archive, bu
 | Step | What |
 | --- | --- |
 | `Offline: no egress cut left over` | before the payload: removes a cut an earlier run left (`offline.sh restore`) |
-| `Offline: cut egress to everything but the lab` | right after the payload (`offline.sh cut`) |
+| `Offline: cut egress to everything but the lab` | right after the payload (`offline.sh cut`), then the canary (below) |
 | `Offline: seed, mgmt and their containers reached nothing outside the lab` | after the re-run, and after any failed step before it (`offline.sh check`): fails with one `offline: <address> port <n>/<proto> (<name>) was reached for from <where>` line per destination, where is the host (with the UID) or a container (with its bridge) |
 | `Offline: restore egress` | always (`offline.sh restore`), before the denials check and Clean up |
 
@@ -60,7 +60,9 @@ The r1alpha exit criteria say `seed` and `mgmt` run offline from the archive, bu
 
 Anything else, to anything outside the allowlist, is logged (prefix `dciab-offline:`, with the socket's UID; at most 20 a second), counted (counter `refused`) and rejected (ICMP administratively prohibited, so the step fails at once instead of hanging on a timeout).
 
-**What is allowed, and why.** Everything else is untouched: the runner user's own traffic (the Actions runner and its GitHub connection, `actions/checkout`'s post step, `curl` to the Proxmox API in `pve.sh`, `dciab validate --live` in the token step), traffic that never leaves by the uplink (the host and its containers, loopback), and kernel sockets (NFS). On the uplink, root's and the containers' packets may reach:
+**The canary.** Right after loading the table, `offline.sh cut` has root connect to `https://1.1.1.1` (an address, so it needs no DNS): the connection must fail and the `refused` counter must rise, or the cut is removed and the step fails. A wrong uplink or an allowlist that covers the internet fails there instead of passing silently. The counter is then reset, so the check counts only what came after. `offline.py` also refuses an allowlist element wider than `/8` (IPv4) or `/16` (IPv6), or one that holds `0.0.0.0` or `::`.
+
+**What is allowed, and why.** Everything else is untouched: the runner user's own traffic (the Actions runner and its GitHub connection, `actions/checkout`'s post step, `curl` to the Proxmox API in `pve.sh`, `dciab validate --live` in the token step), traffic that never leaves by the uplink (the host and its containers, loopback), replies on connections made to the runner from elsewhere (`ct direction reply`: SSH into the runner and clients of the services pod, whose sockets are root's), and kernel sockets (NFS). On the uplink, root's and the containers' packets may reach:
 
 | Destination | Why |
 | --- | --- |
@@ -70,15 +72,15 @@ Anything else, to anything outside the allowlist, is logged (prefix `dciab-offli
 | `network.dns` and the resolvers in the runner's `/etc/resolv.conf`, **port 53 only** | root's name lookups, aardvark-dns for the kind network and the site CoreDNS's forwarding (`upstreamResolvers` is `network.dns`) |
 | link-local, multicast, `255.255.255.255` | not the internet (Kea's DHCP replies, neighbour discovery) |
 
-`network.ntp` isn't allowed: chrony on the runner runs as its own user, and the lab's site config sets `time.servedBy: site`, so seed runs no NTP of its own.
+`network.ntp` isn't allowed: the runner runs no NTP client of its own, and the lab's site config sets `time.servedBy: site`, so seed runs no NTP of its own.
 
 **What it proves.** Nothing the bootstrap side runs reaches the internet: `dciab seed` (the registry, the services pod, kind and the bootstrap cluster's controllers, whose containerd pulls through the seed registry and falls back to the upstream registry only if an image is missing, which the cut catches), and `dciab mgmt`'s own work (charts and manifests from the payload, clusterctl, helm, kubectl) through `checks` and the re-run.
 
 **What it doesn't.** MGMT's VMs on Proxmox route through the lab's gateway (OPNsense), which has a route out, and the runner can't cut that. So pulls made on MGMT's nodes, such as a containerd that falls back to an upstream registry when the seed registry lacks an image, the nodes' NTP (`network.ntp`), and the Cilium, cert-manager and CAPI controllers running on MGMT after the move, aren't covered. Closing that needs a rule on the lab's gateway that drops egress from the MGMT node range (lab configuration, outside CI). Also outside it: processes on the runner that are neither root nor in a container (none of DCiaB's), and DNS names: the lab's resolver still answers for internet names, so a hidden dependency shows up as a refused address, which the check reverse-resolves to a name where it can.
 
-**False positives.** A root timer of the VM's own that reaches the internet while the cut is on (a `bootc` or `dnf` update check) is refused and fails the run too. The check prints the systemd units started since the cut, so it can be told apart from DCiaB.
+**False positives.** A root timer of the VM's own that reaches the internet while the cut is on is refused and fails the run too. The check prints the systemd units that ran since the cut, so it can be told apart from DCiaB.
 
-**A leftover cut.** The runner's own loop runs as root and registers each runner with `api.github.com`, so a table left behind stops the runner from taking any job. Clean up can't be the only guard (a killed runner skips it), so `offline.sh cut` also arms a transient systemd timer, `dciab-offline-expire`, that deletes the table 190 minutes later (after the job's 180-minute timeout); `restore` stops it. The loop's cleanup doesn't flush nftables and firewalld's reload leaves other tables alone, so until then the runner is idle: on the VM, `nft delete table inet dciab_offline` (or a reboot) frees it at once.
+**A leftover cut.** The runner's own loop runs as root and registers each runner with `api.github.com`, so a table left behind stops the runner from taking any job. Clean up can't be the only guard (a killed runner skips it), so `offline.sh cut` also arms a transient systemd timer, `dciab-offline-expire`, that deletes the table 190 minutes later (after the job's 180-minute timeout). The timer is armed before the table is loaded; `restore` deletes the table, checks that it's gone, and only then stops the timer. The loop's cleanup doesn't flush nftables and firewalld's reload leaves other tables alone, so until then the runner is idle: on the VM, `nft delete table inet dciab_offline` (or a reboot) frees it at once.
 
 ## Environments, secrets and variables
 

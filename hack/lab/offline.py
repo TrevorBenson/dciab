@@ -14,7 +14,10 @@ verdict on what it refused. hack/lab/offline.sh runs both; this file only builds
       from network.gateway and network.prefix first), the Proxmox API's host, DNS (port 53 only)
       to network.dns and the resolvers the host uses, link-local, multicast and broadcast.
       The runner user's own traffic (the Actions runner, GitHub, actions/* steps) is untouched,
-      as is traffic between containers and the host (it never leaves by the uplink).
+      as is traffic between containers and the host (it never leaves by the uplink), and replies
+      on connections made from outside (ct direction reply: sshd and the services pod listen as
+      root). An allowlist element as broad as the internet (wider than /8 or /16, or holding
+      0.0.0.0 or ::) is refused: it would let anything through.
       Each refused packet counts in the named counter `refused`, and the first ones a second go
       to the kernel log with the prefix "dciab-offline: " (with the sending socket's UID).
   offline.py report --counter FILE --log FILE [--no-names]
@@ -40,9 +43,11 @@ COUNTER = "refused"
 # Not the internet: the host's own link, multicast and the limited broadcast (DHCP replies).
 ALWAYS4 = ["169.254.0.0/16", "224.0.0.0/4", "255.255.255.255"]
 ALWAYS6 = ["fe80::/10", "ff00::/8"]
-# Names, not addresses, live under these keys: the resolvers get DNS only, NTP nothing (chrony on
-# the host runs as its own user; MGMT's nodes reach NTP from their VMs, which this can't cut).
+# Names, not addresses, live under these keys: the resolvers get DNS only, NTP nothing (the runner
+# runs no NTP client of its own; MGMT's nodes reach NTP from their VMs, which this can't cut).
 DNS_KEY, SKIP = ("network", "dns"), {("network", "ntp")}
+# The widest element allowed: anything wider is most of the internet, not a lab.
+WIDEST = {4: 8, 6: 16}
 
 
 def _addr(text):
@@ -92,40 +97,70 @@ def _walk(doc, path=()):
         yield path, doc
 
 
+def _too_broad(element):
+    """Why an nft element (address, CIDR or a-b range) lets the internet through, or ""."""
+    if "/" in element:
+        n = ipaddress.ip_network(element)
+        lo, hi, version = n.network_address, n.broadcast_address, n.version
+    elif "-" in element:
+        lo, hi = (ipaddress.ip_address(x) for x in element.split("-"))
+        version = lo.version
+    else:
+        lo = hi = ipaddress.ip_address(element)
+        version = lo.version
+    if int(lo) == 0:
+        return f"it holds {lo}"
+    bits = 32 if version == 4 else 128
+    if int(hi) - int(lo) + 1 > 2 ** (bits - WIDEST[version]):
+        return f"it is wider than /{WIDEST[version]}"
+    return ""
+
+
 def allowlist(network, pve_url="", resolvers=(), resolve=None):
     """{"lab4", "lab6", "dns4", "dns6"} -> ordered nft elements, from LAB_NETWORK's document."""
     out = {k: OrderedDict() for k in ("lab4", "lab6", "dns4", "dns6")}
+    resolve = resolve or _resolve
 
-    def add(kind, text):
+    def add(kind, text, where):
         found = _addr(text)
         if found:
+            why = _too_broad(found[1])
+            if why:
+                raise SystemExit(f"offline: {where} allows {found[1]}, but {why}: "
+                                 "that is the internet, not the lab, so the cut would prove nothing")
             out[f"{kind}{found[0]}"][found[1]] = None
         return bool(found)
 
+    def add_host(host, where):
+        if not add("lab", host, where):
+            for addr in resolve(host, where):
+                add("lab", addr, f"{where} ({host})")
+
     net = network["network"]
-    add("lab", str(ipaddress.ip_interface(f"{net['gateway']}/{net['prefix']}").network))
+    add("lab", str(ipaddress.ip_interface(f"{net['gateway']}/{net['prefix']}").network),
+        "network.gateway/network.prefix")
     for path, value in _walk(network):
         if path[:2] == DNS_KEY or path[:2] in SKIP:
             continue
-        if not add("lab", value):
+        where = ".".join(path)
+        if not add("lab", value, where):
             host = _url_host(value)
             if host:
-                add("lab", host)
-    for r in list(net.get("dns") or []) + list(resolvers):
-        add("dns", str(r))
+                add_host(host, where)
+    for r in net.get("dns") or []:
+        add("dns", str(r), "network.dns")
+    for r in resolvers:
+        add("dns", str(r), "/etc/resolv.conf")
     if pve_url:
-        host = _url_host(pve_url) or pve_url
-        if not add("lab", host):
-            for addr in (resolve or _resolve)(host):
-                add("lab", addr)
+        add_host(_url_host(pve_url) or pve_url, "PVE_URL")
     return {k: list(v) for k, v in out.items()}
 
 
-def _resolve(host):
+def _resolve(host, where="PVE_URL"):
     try:
         return sorted({i[4][0] for i in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)})
     except socket.gaierror as exc:
-        raise SystemExit(f"offline: can't resolve the Proxmox API's host {host}: {exc}")
+        raise SystemExit(f"offline: can't resolve {where}'s host {host}: {exc}")
 
 
 def _set(name, kind, elements):
@@ -157,6 +192,9 @@ def ruleset(allow, uplinks):
         + _set("lab4", "ipv4_addr", lab4) + _set("lab6", "ipv6_addr", lab6)
         + _set("dns4", "ipv4_addr", allow["dns4"]) + _set("dns6", "ipv6_addr", allow["dns6"])
         + "\tchain egress {\n"
+        # Replies on connections made from outside (sshd and the services pod listen as root):
+        # never the host's own reach for the internet.
+        "\t\tct direction reply return\n"
         "\t\tip daddr @lab4 return\n"
         "\t\tip6 daddr @lab6 return\n"
         "\t\tip daddr @dns4 meta l4proto { tcp, udp } th dport 53 return\n"

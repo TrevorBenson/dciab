@@ -2024,7 +2024,7 @@ def test_offline_cut_spans_seed_and_mgmt_and_is_always_removed():
     assert steps[last_restore]["if"] == "always()"
 
 
-def test_offline_allowlist_is_the_lab_from_lab_network():
+def test_offline_allowlist_is_the_lab_from_lab_network(monkeypatch):
     off = _offline()
     n = yaml.safe_load(Path(LAB_NETWORK).read_text())
     allow = off.allowlist(n, "https://198.51.100.11:8006", ["192.0.2.53"])
@@ -2041,7 +2041,46 @@ def test_offline_allowlist_is_the_lab_from_lab_network():
     n["backup"]["site"] = "nfs://203.0.113.9:/exports/x"
     assert "203.0.113.9" in off.allowlist(n)["lab4"]
     # A Proxmox API by name is resolved before the cut.
-    assert "203.0.113.7" in off.allowlist(n, "https://pve.example:8006", resolve=lambda h: ["203.0.113.7"])["lab4"]
+    assert "203.0.113.7" in off.allowlist(n, "https://pve.example:8006", resolve=lambda h, w: ["203.0.113.7"])["lab4"]
+    # So is a URL in LAB_NETWORK by name, with the same error when it can't be.
+    n["backup"]["site"] = "nfs://nas.example:/exports/x"
+    seen = []
+    allow = off.allowlist(n, resolve=lambda h, w: seen.append((h, w)) or ["203.0.113.8"])
+    assert "203.0.113.8" in allow["lab4"] and seen == [("nas.example", "backup.site")]
+    def no_name(*a, **k):
+        raise off.socket.gaierror("no such name")
+    monkeypatch.setattr(off.socket, "getaddrinfo", no_name)
+    with pytest.raises(SystemExit, match="can't resolve backup.site's host nas.example"):
+        off.allowlist(n)
+    with pytest.raises(SystemExit, match="can't resolve PVE_URL's host pve.example"):
+        off.allowlist(yaml.safe_load(Path(LAB_NETWORK).read_text()), "https://pve.example:8006")
+
+
+@pytest.mark.parametrize("key, value, why", [
+    (("site", "lbPool"), "0.0.0.0/0", "holds 0.0.0.0"),
+    (("site", "lbPool"), "0.0.0.0", "holds 0.0.0.0"),
+    (("site", "lbPool"), "0.0.0.0-10.0.0.1", "holds 0.0.0.0"),
+    (("clusters", "mgmt", "podCIDR"), "10.0.0.0/7", "wider than /8"),
+    (("site", "lbPool"), "10.0.0.0-11.0.0.0", "wider than /8"),
+    (("site", "infra", "podCIDR"), "fd00::/15", "wider than /16"),
+    (("site", "infra", "podCIDR"), "::/0", "holds ::"),
+    (("network", "dns"), ["0.0.0.0/1"], "holds 0.0.0.0"),
+])
+def test_offline_allowlist_refuses_the_internet(key, value, why):
+    off = _offline()
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    d = n
+    for k in key[:-1]:
+        d = d[k]
+    d[key[-1]] = value
+    with pytest.raises(SystemExit, match=why):
+        off.allowlist(n)
+    # As broad as a lab gets is fine.
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    n["clusters"]["mgmt"]["podCIDR"] = "10.0.0.0/8"
+    n["site"]["infra"]["podCIDR"] = "fd00::/16"
+    allow = off.allowlist(n)
+    assert "10.0.0.0/8" in allow["lab4"] and "fd00::/16" in allow["lab6"]
 
 
 def test_offline_ruleset_refuses_roots_and_forwarded_egress_on_the_uplink_only():
@@ -2056,11 +2095,14 @@ def test_offline_ruleset_refuses_roots_and_forwarded_egress_on_the_uplink_only()
     assert "hook forward priority filter - 10" in fwd and 'oifname { "ens18" } jump egress' in fwd
     assert "skuid" not in fwd
     egress = rules[rules.index("chain egress"):rules.index("chain output")].splitlines()
-    assert egress[1:5] == ["\t\tip daddr @lab4 return", "\t\tip6 daddr @lab6 return",
+    # Replies first: sshd and the services pod listen as root, and their replies to a client
+    # off the lab's networks aren't the host reaching for the internet.
+    assert egress[1] == "\t\tct direction reply return"
+    assert egress[2:6] == ["\t\tip daddr @lab4 return", "\t\tip6 daddr @lab6 return",
                            "\t\tip daddr @dns4 meta l4proto { tcp, udp } th dport 53 return",
                            "\t\tip6 daddr @dns6 meta l4proto { tcp, udp } th dport 53 return"]
-    assert 'log prefix "dciab-offline: " flags skuid' in egress[5]
-    assert egress[6:8] == ["\t\tcounter name refused", "\t\treject with icmpx type admin-prohibited"]
+    assert 'log prefix "dciab-offline: " flags skuid' in egress[6]
+    assert egress[7:9] == ["\t\tcounter name refused", "\t\treject with icmpx type admin-prohibited"]
     with pytest.raises(SystemExit, match="no uplink"):
         off.ruleset({"lab4": [], "lab6": [], "dns4": [], "dns6": []}, [])
     with pytest.raises(SystemExit, match="interface name"):
@@ -2096,16 +2138,33 @@ FAKE_OFFLINE_BIN = {
     "nft": r'''echo "nft $*" >> "$FAKE_LOG"
 case "$*" in
   "-f -") cat > "$FAKE_DIR/loaded.nft"; touch "$FAKE_DIR/table";;
-  "list table inet dciab_offline") [[ -e "$FAKE_DIR/table" ]];;
+  "list table inet dciab_offline")
+    [[ ! -e "$FAKE_DIR/nft-broken" ]] || { echo "Error: Could not process rule: Operation not permitted" >&2; exit 1; }
+    [[ -e "$FAKE_DIR/table" ]] || { echo "Error: No such file or directory" >&2; exit 1; };;
   "list chain inet dciab_offline "*) [[ -e "$FAKE_DIR/table" && ! -e "$FAKE_DIR/no-chain" ]];;
   "delete table inet dciab_offline") rm "$FAKE_DIR/table";;
-  "-j list counter inet dciab_offline refused") printf '%s' "$FAKE_COUNTER";;
+  "reset counter inet dciab_offline refused") rm -f "$FAKE_DIR/packets";;
+  "-j list counter inet dciab_offline refused")
+    if [[ -e "$FAKE_DIR/packets" ]]; then printf "$FAKE_COUNTER_TPL" "$(cat "$FAKE_DIR/packets")"
+    else printf '%s' "$FAKE_COUNTER"; fi;;
   *) exit 1;;
 esac
 ''',
+    # The canary: refused and counted unless told otherwise.
+    "curl": r'''echo "curl $*" >> "$FAKE_LOG"
+[[ -z "${FAKE_CURL_OK:-}" ]] || exit 0
+[[ -n "${FAKE_CANARY_UNCOUNTED:-}" ]] || echo 1 > "$FAKE_DIR/packets"
+echo "curl: (7) Failed to connect to 1.1.1.1 port 443" >&2; exit 7
+''',
     "systemctl": 'echo "systemctl $*" >> "$FAKE_LOG"; exit 5\n',
     "systemd-run": 'echo "systemd-run $*" >> "$FAKE_LOG"\n',
-    "journalctl": 'if [[ "$1" == -k ]]; then printf "%s" "$FAKE_KLOG"; else echo "Started dnf-makecache.service - dnf makecache."; fi\n',
+    # journalctl -o cat of PID 1, in systemd's own words (a oneshot timer unit logs Finished).
+    "journalctl": r'''if [[ "$1" == -k ]]; then printf "%s" "$FAKE_KLOG"; else
+  printf '%s\n' "Starting dnf-makecache.service - dnf makecache..." "Finished dnf-makecache.service - dnf makecache." \
+    "Starting fstrim.service - Discard unused blocks on filesystems from /etc/fstab..." \
+    "Started session-3.scope - Session 3 of User runner."
+fi
+''',
     "getent": "exit 2\n",
 }
 
@@ -2121,6 +2180,7 @@ def _offline_sh(tmp_path, cmd, **env):
                           env={"PATH": f"{bin_dir}:/usr/bin:/bin", "LAB_NETWORK": LAB_NETWORK, "RUNNER_TEMP": str(tmp_path),
                                "FAKE_LOG": str(tmp_path / "log"), "FAKE_DIR": str(tmp_path),
                                "PVE_URL": "https://198.51.100.11:8006", "FAKE_COUNTER": COUNTER % 0, "FAKE_KLOG": "",
+                               "FAKE_COUNTER_TPL": COUNTER.replace("%d", "%s"),
                                **env})
 
 
@@ -2136,14 +2196,22 @@ def test_offline_sh_cuts_arms_the_expiry_and_checks(tmp_path):
     assert 'oifname { "ens18" } meta skuid 0 jump egress' in loaded and "delete table inet dciab_offline" in loaded
     log = (tmp_path / "log").read_text()
     assert "systemd-run --quiet --collect --unit dciab-offline-expire --on-active=190min" in log
-    assert log.index("systemctl stop dciab-offline-expire.timer") < log.index("nft -f -")  # an old timer goes first
+    assert log.index("systemctl stop dciab-offline-expire.timer") < log.index("systemd-run")  # an old timer goes first
+    # The safety net is armed before the table exists; the canary (root to an address, no DNS)
+    # comes after it, and the counter is reset before the check's count starts.
+    assert log.index("systemd-run") < log.index("nft -f -") < log.index("curl ") < log.index("nft reset counter")
+    assert "curl -sS -m 5 -o /dev/null https://1.1.1.1" in log
+    assert "the canary (root to https://1.1.1.1) was refused" in r.stdout
     assert (tmp_path / "dciab-offline.since").read_text().strip().isdigit()
     r = _offline_sh(tmp_path, "check")
     assert r.returncode == 0 and "0 packets refused" in r.stdout, r.stderr
     r = _offline_sh(tmp_path, "check", FAKE_COUNTER=COUNTER % 3, FAKE_KLOG=KLOG)
     assert r.returncode == 1
     assert "offline: 140.82.112.6 port 443/tcp was reached for from the host, uid 0" in r.stdout
-    assert "dnf-makecache.service" in r.stdout   # what else ran meanwhile, to tell the VM's own from DCiaB's
+    # What else ran meanwhile, to tell the VM's own from DCiaB's: each unit once, whatever it logged.
+    assert r.stdout.count("  dnf-makecache.service - dnf makecache\n") == 1
+    assert "  fstrim.service - Discard unused blocks on filesystems from /etc/fstab\n" in r.stdout
+    assert "session-3.scope" in r.stdout
     (tmp_path / "no-chain").touch()
     r = _offline_sh(tmp_path, "check")
     assert r.returncode == 1 and "something removed the cut" in r.stderr
@@ -2153,9 +2221,42 @@ def test_offline_sh_restore_is_idempotent_and_verifies(tmp_path):
     (tmp_path / "table").touch()
     r = _offline_sh(tmp_path, "restore")
     assert r.returncode == 0 and "removed table inet dciab_offline" in r.stdout and not (tmp_path / "table").exists()
+    log = (tmp_path / "log").read_text()
+    # The table goes, and is seen gone, before its safety net is stopped.
+    assert (log.index("nft delete table") < log.rindex("nft list table inet dciab_offline")
+            < log.index("systemctl stop dciab-offline-expire.timer"))
     r = _offline_sh(tmp_path, "restore")
     assert r.returncode == 0 and "no table" in r.stdout
-    assert "systemctl stop dciab-offline-expire.timer" in (tmp_path / "log").read_text()
+    # nft failing for another reason isn't "nothing to remove", and the timer stays armed.
+    (tmp_path / "table").touch()
+    (tmp_path / "nft-broken").touch()
+    (tmp_path / "log").write_text("")
+    r = _offline_sh(tmp_path, "restore")
+    assert r.returncode == 1 and "can't tell whether table inet dciab_offline is loaded" in r.stderr
+    assert "Operation not permitted" in r.stderr and "systemctl" not in (tmp_path / "log").read_text()
+
+
+@pytest.mark.parametrize("env, why", [
+    ({"FAKE_CURL_OK": "1"}, "the canary reached https://1.1.1.1 as root"),
+    ({"FAKE_CANARY_UNCOUNTED": "1"}, "the refused counter didn't rise (0 -> 0)"),
+])
+def test_offline_cut_fails_and_removes_itself_when_the_canary_gets_through(tmp_path, env, why):
+    # A wrong uplink or an allowlist that covers the internet: the cut proves nothing, so it goes.
+    r = _offline_sh(tmp_path, "cut", **env)
+    assert r.returncode == 1 and why in r.stderr
+    assert not (tmp_path / "table").exists() and not (tmp_path / "dciab-offline.since").exists()
+    assert "nft reset counter" not in (tmp_path / "log").read_text()
+
+
+def test_offline_cut_finds_the_uplink_of_a_multipath_default_route(tmp_path):
+    _offline_sh(tmp_path, "restore")
+    (tmp_path / "bin" / "ip").write_text(
+        "#!/usr/bin/env bash\ncase \"$*\" in *\"-4 route show default\"*) echo '[{\"dst\":\"default\",\"nexthops\":"
+        "[{\"gateway\":\"198.51.100.1\",\"dev\":\"ens18\"},{\"gateway\":\"198.51.100.2\",\"dev\":\"ens19\"}]}]';; "
+        "*) echo '[]';; esac\n")
+    r = _offline_sh(tmp_path, "cut")
+    assert r.returncode == 0, r.stderr
+    assert 'oifname { "ens18", "ens19" } meta skuid 0 jump egress' in (tmp_path / "loaded.nft").read_text()
 
 
 def test_offline_cut_needs_a_default_route(tmp_path):
