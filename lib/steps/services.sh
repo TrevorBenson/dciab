@@ -195,7 +195,25 @@ tagged_nic() {
     echo "dciab services: spec.bootstrap.address $BOOTSTRAP_ADDRESS is on more than one interface ($(tr '\n' ' ' <<<"$holders" | sed 's/ $//')); the services need exactly one" >&2
     return 1
   fi
+  if ! rides_on "$holders" "$parent"; then
+    echo "dciab services: warning: spec.bootstrap.address is on $holders, which isn't a VLAN on (or a bridge over) $parent, spec.bootstrap.interface's NIC; the services go on $holders" >&2
+  fi
   echo "$holders"
+}
+# The link an interface sits on: vlan110@eth1 -> eth1 (ip's @parent); empty for a NIC or bridge.
+link_parent() { ip -o link show dev "$1" 2>/dev/null | awk -F': ' 'NR == 1 {n = $2; if (sub(/^[^@]*@/, "", n)) print n}'; }
+# The interface ($1) carries the NIC ($2) tagged: a VLAN on it, or a bridge over it or over a
+# VLAN on it.
+rides_on() {
+  local dev="$1" parent="$2" port
+  [[ "$(link_parent "$dev")" == "$parent" ]] && ip -d -o link show dev "$dev" 2>/dev/null | grep -q ' vlan protocol ' && return 0
+  [[ -d "/sys/class/net/$dev/bridge" ]] || return 1
+  for port in "/sys/class/net/$dev/brif/"*; do
+    [[ -e "$port" ]] || continue
+    port="${port##*/}"
+    [[ "$port" == "$parent" || "$(link_parent "$port")" == "$parent" ]] && return 0
+  done
+  return 1
 }
 has_addr() { ip -o -4 addr show dev "$1" | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$2"; }
 # The ip/prefix entries on a NIC that carry this IP (any prefix), one per line.

@@ -373,13 +373,24 @@ def save_registry_ports(state: Path, entries: List[List[str]]) -> None:
 
 def open_registry_port(state: Path, s) -> None:
     """Port 443 in the bootstrap interface's firewalld zone, runtime and permanent, when
-    firewalld runs. Each scope is recorded before it is opened, and only when seed opens it: a
+    firewalld runs. The bootstrap interface is spec.bootstrap.interface, or with a tagged
+    management VLAN the one interface that holds spec.bootstrap.address (the VLAN interface), as
+    in dciab services. Each scope is recorded before it is opened, and only when seed opens it: a
     rule that was there already is left alone. Ports seed opened in another zone (the interface
     moved) are closed first."""
     from dciab_services import lifecycle
     if not lifecycle.firewalld_running():
         return
-    nic = nic_name(getattr(s, "interface", "") or "")
+    if getattr(s, "tagged", False):
+        from dciab_validate import probes
+        holders = probes.address_interfaces(s.address)
+        if len(holders) != 1:
+            where = f"on more than one interface ({' '.join(holders)})" if holders else "on no interface on this host"
+            raise SeedError(f"spec.bootstrap.address {s.address} is {where}; with spec.bootstrap.managementVLAN: "
+                            "tagged the registry port opens in the zone of the one interface that holds it")
+        nic = holders[0]
+    else:
+        nic = nic_name(getattr(s, "interface", "") or "")
     zone = (probe_cmd(["firewall-cmd", f"--get-zone-of-interface={nic}"]).stdout.strip() if nic else "") \
         or probe_cmd(["firewall-cmd", "--get-default-zone"]).stdout.strip()
     port = f"{REGISTRY_PORT}/tcp"

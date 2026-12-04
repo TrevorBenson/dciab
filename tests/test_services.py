@@ -652,6 +652,82 @@ def test_a_tagged_site_puts_its_services_where_the_bootstrap_address_is(tmp_path
     assert render.network(with_dhcp())["tagged"] is False
 
 
+# A fake ip for the preflight: IP_TAGGED's addresses, and links as `ip -o link` / `ip -d -o link`
+# show them (vlan110 a VLAN on eth1, br0 a bridge over eth2).
+FAKE_IP_LINKS = r"""
+case "$*" in
+  "-o -4 addr show") cat "$IP_ADDRS" ;;
+  "-o -4 addr show dev "*) grep -E "^[0-9]+: ${6}(@[^ ]*)? " "$IP_ADDRS" ;;
+  "-o link show dev vlan110") echo "5: vlan110@eth1: <BROADCAST,MULTICAST,UP> mtu 1500" ;;
+  "-d -o link show dev vlan110") echo "5: vlan110@eth1: <BROADCAST,MULTICAST,UP> mtu 1500 \    vlan protocol 802.1Q id 110 <REORDER_HDR>" ;;
+  "-o link show dev vlan120") echo "8: vlan120@eth3: <BROADCAST,MULTICAST,UP> mtu 1500" ;;
+  "-d -o link show dev vlan120") echo "8: vlan120@eth3: <BROADCAST,MULTICAST,UP> mtu 1500 \    vlan protocol 802.1Q id 120 <REORDER_HDR>" ;;
+  "-o link show dev "*) echo "1: ${5}: <BROADCAST,MULTICAST,UP> mtu 1500" ;;
+  "-d -o link show dev "*) echo "1: ${6}: <BROADCAST,MULTICAST,UP> mtu 1500" ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def _tagged_preflight(tmp_path, addrs):
+    """services.sh's preflight, from its nic_name lookup to the state folder, for a tagged site
+    whose spec.bootstrap.interface is eth1; /sys/class/net is a fake with br0 a bridge over eth2."""
+    lines = (ROOT / "lib" / "steps" / "services.sh").read_text().splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith('nic="$(nic_name "$INTERFACE")"'))
+    j = next(n for n, line in enumerate(lines) if line.startswith('mkdir -p "$state" && chmod 700'))
+    sys_net = tmp_path / "sys"
+    for dev in ("eth1", "eth2", "vlan110", "br0/bridge", "br0/brif/eth2"):
+        (sys_net / dev).mkdir(parents=True, exist_ok=True)
+    funcs = _step_funcs("addr_nics", "tagged_nic", "link_parent", "rides_on", "has_addr").replace(
+        "/sys/class/net", str(sys_net))
+    (tmp_path / "addrs").write_text(addrs)
+    fake = _fake(tmp_path, "ip", FAKE_IP_LINKS)
+    script = ("set -euo pipefail\nBOOTSTRAP_ADDRESS=10.30.110.5 INTERFACE=eth1 TAGGED=1 DHCP=0\n"
+              'die() { echo "dciab services: $*" >&2; exit 1; }\nnic_name() { echo "$1"; }\n' + funcs
+              + 'dhcp_nics="$(addr_nics "$BOOTSTRAP_ADDRESS")"\n'
+              + "\n".join(lines[i:j]) + '\necho "nic=$nic"\n')
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                          env={"PATH": f"{fake}:/usr/bin:/bin", "IP_ADDRS": str(tmp_path / "addrs")})
+
+
+def test_a_tagged_site_without_dhcp_checks_the_address_on_the_vlan_interface(tmp_path):
+    """Without spec.dhcp the preflight's has_addr checks the interface tagged_nic picked (vlan110),
+    not the parent NIC: a tagged site's parent doesn't hold the address (#412 review)."""
+    r = _tagged_preflight(tmp_path, IP_TAGGED)
+    assert r.returncode == 0 and r.stdout == "nic=vlan110\n", r.stderr
+    assert "warning" not in r.stderr
+    # The address on no interface: tagged_nic stops before has_addr.
+    r = _tagged_preflight(tmp_path / "none", IP_TAGGED.replace("10.30.110.5/24", "10.30.110.9/24"))
+    assert r.returncode == 1 and "no interface on this host holds spec.bootstrap.address" in r.stderr
+    # On two interfaces: stops, naming both.
+    two = IP_TAGGED + "7: eth3    inet 10.30.110.5/32 scope global eth3\n"
+    r = _tagged_preflight(tmp_path / "two", two)
+    assert r.returncode == 1 and "more than one interface (eth3 vlan110)" in r.stderr
+
+
+def test_a_tagged_site_warns_when_the_address_is_not_on_the_bootstrap_nic(tmp_path):
+    """The interface that holds the address should carry spec.bootstrap.interface's NIC tagged: a
+    VLAN on it or a bridge over it. Elsewhere the services still go there, with a warning."""
+    on = lambda dev: IP_TAGGED.replace("vlan110@eth1    inet 10.30.110.5/24", f"{dev}    inet 10.30.110.5/24")
+    # A VLAN on another NIC (eth3), or the address on a plain NIC: warned.
+    for dev in ("vlan120@eth3", "eth2"):
+        r = _tagged_preflight(tmp_path / dev, on(dev))
+        name = dev.split("@")[0]
+        assert r.returncode == 0 and r.stdout == f"nic={name}\n", r.stderr
+        assert f"warning: spec.bootstrap.address is on {name}, which isn't a VLAN on (or a bridge over) eth1" in r.stderr
+    # A bridge over the NIC: no warning (br0 is over eth2 in the fake, so the site names eth2).
+    sh = _step_funcs("link_parent", "rides_on")
+    sys_net = tmp_path / "br" / "sys"
+    for dev in ("br0/bridge", "br0/brif/eth2", "br1/bridge", "br1/brif/vlan110"):
+        (sys_net / dev).mkdir(parents=True, exist_ok=True)
+    fake = _fake(tmp_path / "br", "ip", FAKE_IP_LINKS)
+    for args, code in (("br0 eth2", 0), ("br0 eth1", 1), ("br1 eth1", 0), ("vlan110 eth1", 0),
+                       ("vlan110 eth2", 1), ("eth1 eth1", 1)):
+        r = subprocess.run(["bash", "-c", sh.replace("/sys/class/net", str(sys_net)) + f"rides_on {args}"],
+                           capture_output=True, text=True, env={"PATH": f"{fake}:/usr/bin:/bin"})
+        assert r.returncode == code, (args, r.stderr)
+
+
 def test_print_shows_where_a_tagged_site_puts_its_services(tmp_path):
     cfg = bare_site(tmp_path)
     doc = yaml.safe_load(cfg.read_text())

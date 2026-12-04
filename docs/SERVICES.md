@@ -18,9 +18,9 @@ $ sudo ./dciab services dciab.yaml --state <state> --isos <work>/isos
 $ sudo ./dciab services dciab.yaml --down --state <state>                       # take it all away
 ```
 
-It runs as root. Steps: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`.
+It runs as root. Steps: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. Each is safe to rerun, and a run with an unchanged config changes nothing. The last step checks, from the network's side, DNS both ways and `registry.<domain>`, NTP and HTTP. With `spec.dhcp` it also checks that Kea holds UDP 67 on `spec.bootstrap.address` and still does a few seconds later.
 
-The services go on the bootstrap interface: `spec.bootstrap.interface`, or with `spec.bootstrap.managementVLAN: tagged` the interface that holds `spec.bootstrap.address` (the VLAN interface, `vlan<network.nodes.vlan>` on the bootstrap appliance). The DNS service IPs are added there, and the firewall ports open in its firewalld zone. With a tagged management VLAN, the preflight stops unless exactly one interface holds the address. Each is safe to rerun, and a run with an unchanged config changes nothing. The last step checks, from the network's side, DNS both ways and `registry.<domain>`, NTP and HTTP. With `spec.dhcp` it also checks that Kea holds UDP 67 on `spec.bootstrap.address` and still does a few seconds later.
+The services go on the bootstrap interface: `spec.bootstrap.interface`, or with `spec.bootstrap.managementVLAN: tagged` the interface that holds `spec.bootstrap.address` (the VLAN interface, `vlan<network.nodes.vlan>` on the bootstrap appliance). The DNS service IPs are added there, and the firewall ports open in its firewalld zone. With a tagged management VLAN, the preflight stops unless exactly one interface holds the address.
 
 Its options and their defaults: [CLI.md](CLI.md#dciab-services). Use the same `--state` for every step ([STATE.md](STATE.md)). After `dciab media`, pass `--isos <work>/isos`. With the archive's payload, the pinned images are loaded from it and nothing is pulled from the internet. `--down` removes what the services added to the host ([below](#what-it-adds-to-the-host-and-taking-it-away)).
 

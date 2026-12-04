@@ -72,6 +72,8 @@ class Settings:
         self.config_dir = config_path.parent
         self.address: str = spec["bootstrap"]["address"]
         self.interface: str = spec["bootstrap"].get("interface", "")
+        # A tagged management VLAN puts the address on the VLAN interface, not on this NIC (#412).
+        self.tagged: bool = spec["bootstrap"].get("managementVLAN") == "tagged"
         self.recipients: List[str] = list(spec["bootstrap"]["recipients"])
         self.domain: str = spec["network"]["domain"]
         self.registry_host = f"registry.{self.domain}"

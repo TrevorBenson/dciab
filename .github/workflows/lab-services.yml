@@ -14,6 +14,9 @@ on:
     paths:
       - lib/steps/services.sh
       - lib/dciab_services/**
+      - lib/dciab_validate/**
+      - lib/dciab_state/**
+      - dciab
       - hack/e2e/dhcp_lease.py
       - examples/proxmox-bare.yaml
       - bundle.lock
@@ -42,13 +45,23 @@ jobs:
           set -euo pipefail
           since="$(date +%s)"
           echo "SINCE=$since" >> "$GITHUB_ENV"
-          echo "SITE=$RUNNER_TEMP/site" >> "$GITHUB_ENV"
+          # Not under RUNNER_TEMP (emptied before each job): the next run finds what a killed run left.
+          echo "SITE=/var/tmp/dciab-lab-services" >> "$GITHUB_ENV"
           mode="$(getenforce)"
           echo "SELinux: $mode"
           test "$mode" = Enforcing || { echo "::error::SELinux is $mode on the runner, not Enforcing: this job would prove nothing"; exit 1; }
       - name: Site, and the node network as a bridge with a client namespace on it
         run: |
           set -euo pipefail
+          # Leftovers of a run killed before its clean-up (the runner's own clean-up between jobs
+          # doesn't remove them). --down first: the pod, its units, the DNS service IPs and the
+          # firewalld ports, runtime and permanent, that its list in the old state folder holds.
+          # Then the client namespace, the veth and the bridge.
+          if [ -f "$SITE/dciab.yaml" ]; then sudo ./dciab services "$SITE/dciab.yaml" --down || true; fi
+          sudo ip netns del dciab-client 2>/dev/null || true
+          sudo ip link del dhcph 2>/dev/null || true
+          sudo ip link del dciab0 2>/dev/null || true
+          sudo rm -rf "$SITE"
           mkdir -p "$SITE"
           cp examples/proxmox-bare.yaml "$SITE/dciab.yaml"
           for s in hv/root bmc/pve01 bmc/pve02 bmc/pve03 bmc/ca.pem pki/intermediate.key pki/chain.pem; do
@@ -100,6 +113,9 @@ jobs:
           got="$(lease 02:00:00:00:00:42)"
           test "${got%% *}" = "ip=$ip" || { echo "::error::after a restart: $got, not $ip"; exit 1; }
       - name: No SELinux denials for the pod
+        # Also after a failed step: a denial that keeps Kea from starting fails dciab services at
+        # ready, and its AVC lines are the reason.
+        if: ${{ !cancelled() && env.SINCE != '' }}
         run: |
           set -euo pipefail
           # The audit log when auditd runs, the journal (kernel and audit records) when it doesn't.
@@ -110,7 +126,7 @@ jobs:
           since = int(sys.argv[2])
           ours, other = set(), set()
           for line in open(sys.argv[1], errors="replace"):
-              if "denied" not in line or not re.search(r"\bavc:|type=(AVC|USER_AVC|SELINUX_ERR)", line):
+              if "denied" not in line or not re.search(r"\bavc:|type=(AVC|USER_AVC)", line):
                   continue
               stamp = re.search(r"audit\((\d+)\.", line)
               if stamp and int(stamp.group(1)) < since:

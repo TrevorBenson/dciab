@@ -1,6 +1,7 @@
 """dciab seed: plan functions, the PKI with real openssl and age, and the CLI's guards."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -873,6 +874,51 @@ def test_registry_port_follows_the_interface_to_another_zone(tmp_path, monkeypat
     assert "registry-port" not in rec
     assert rec["registry-ports"] == [["port", "internal", "443/tcp", "runtime"],
                                      ["port", "internal", "443/tcp", "permanent"]]
+
+
+def test_registry_port_on_a_tagged_site_opens_in_the_vlan_interfaces_zone(tmp_path, monkeypatch):
+    """With a tagged management VLAN the address is on the VLAN interface, not on the NIC that
+    spec.bootstrap.interface names: 443 opens in the zone of the one interface that holds it, as
+    the services' ports do (#412 review), and what seed opened in the parent's zone is closed."""
+    from dciab_validate import probes
+
+    class Tagged(Seed):
+        tagged = True
+
+    ports = {"runtime": {("public", "443/tcp")}, "permanent": {("public", "443/tcp")}}
+    cli.save_created(tmp_path, {"registry-ports": [["port", "public", "443/tcp", "runtime"],
+                                                   ["port", "public", "443/tcp", "permanent"]]})
+    calls = _port_env(monkeypatch, ports, zone="internal")
+    seen = []
+    monkeypatch.setattr(probes, "address_interfaces", lambda a: seen.append(a) or ["vlan110"])
+    cli.open_registry_port(tmp_path, Tagged())
+    assert seen == ["10.0.0.5"]
+    assert ["firewall-cmd", "--get-zone-of-interface=vlan110"] in calls
+    assert not any(c[1] == "--get-zone-of-interface=eth0" for c in calls)
+    assert ports == {"runtime": {("internal", "443/tcp")}, "permanent": {("internal", "443/tcp")}}
+    assert cli.load_created(tmp_path)["registry-ports"] == [
+        ["port", "internal", "443/tcp", "runtime"], ["port", "internal", "443/tcp", "permanent"]]
+    # Not exactly one interface holds it: seed stops, and opens nothing.
+    for holders, why in (([], "on no interface on this host"), (["eth3", "vlan110"], "on more than one interface (eth3 vlan110)")):
+        monkeypatch.setattr(probes, "address_interfaces", lambda a, h=holders: h)
+        calls.clear()
+        with pytest.raises(cli.SeedError, match=re.escape(why)):
+            cli.open_registry_port(tmp_path, Tagged())
+        assert not any("--add-port=443/tcp" in c for c in calls)
+    # Untagged: spec.bootstrap.interface's zone, and the address isn't looked up.
+    monkeypatch.setattr(probes, "address_interfaces", lambda a: pytest.fail("looked up"))
+    calls.clear()
+    cli.open_registry_port(tmp_path, Seed())
+    assert not any(c[1].startswith("--get-zone-of-interface=vlan") for c in calls)
+
+
+def test_seed_settings_tell_a_tagged_site(tmp_path):
+    from dciab_seed.plan import Settings
+    site = {"spec": {"bootstrap": {"address": "10.0.0.5", "interface": "eth0", "recipients": []},
+                     "network": {"domain": "example.com"}, "pki": {}}}
+    assert Settings(site, tmp_path / "dciab.yaml").tagged is False
+    site["spec"]["bootstrap"]["managementVLAN"] = "tagged"
+    assert Settings(site, tmp_path / "dciab.yaml").tagged is True
 
 
 def test_remove_keeps_registry_ports_it_cannot_close(tmp_path, monkeypatch):
