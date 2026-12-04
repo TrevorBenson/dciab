@@ -54,8 +54,12 @@ jobs:
         id: tag
         run: |
           set -euo pipefail
-          echo "tag=$(hack/lab/node-image-id.sh)" >> "$GITHUB_OUTPUT"
-          echo "k8s=$(python3 -c 'import yaml;print(yaml.safe_load(open("bundle.lock"))["kubernetes"]["version"])')" >> "$GITHUB_OUTPUT"
+          # Each value in a variable first: a failure inside $(...) as echo's argument is lost (#409).
+          tag="$(hack/lab/node-image-id.sh)"
+          k8s="$(python3 -c 'import yaml;print(yaml.safe_load(open("bundle.lock"))["kubernetes"]["version"])')"
+          [[ -n "$tag" && -n "$k8s" ]] || { echo "::error::no node image tag or Kubernetes version (tag '$tag', k8s '$k8s')"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "k8s=$k8s" >> "$GITHUB_OUTPUT"
           df -h /
       - name: Forget root's saved GHCR login
         # Before anything pulls as root (the build's base image): a login left by an earlier job
