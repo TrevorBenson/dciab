@@ -92,7 +92,7 @@ images:
   # runner), for the etcd snapshot and CAPI export CronJobs (docs/BACKUP.md). Built and
   # published by CI on main; pinned by digest once published. dciab mgmt's backups step
   # refuses an unpinned one.
-  backup: ghcr.io/trevorbenson/dciab-backup:8b7eed0a1365@sha256:6a74ac23fc02c987645948e19b2dcbeae48e6d9c55b6ec6b0628a60bc493074a
+  backup: ghcr.io/trevorbenson/dciab-backup:9143724a9c14@sha256:e6fd1f286113363cc5035a783137bf6fe87396c89ee2b2635d4662c22db3ec4d
 
 # Upstream registries nodes pull through the site registry (registry.<domain>/v2/<upstream>/).
 # dciab cluster-values passes them to the mirroredRegistries ClusterClass variable, which
