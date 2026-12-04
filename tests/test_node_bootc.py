@@ -152,7 +152,7 @@ def test_a_missing_or_unwritable_file_gets_a_message_not_a_traceback(tmp_path):
 
 
 def _packages():
-    """The packages the vm variant's one `dnf -y install` step installs."""
+    """The packages the recipe's one `dnf -y install` step installs: shared by both variants, vm and metal (metal adds drivers in a later step)."""
     text = (ROOT / "images" / "node-bootc" / "Containerfile").read_text()
     step = re.search(r"^RUN dnf -y install \\\n(.*?)^ && dnf clean all", text, re.S | re.M)
     assert step, "the Containerfile's package install step changed shape"

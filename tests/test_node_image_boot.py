@@ -18,7 +18,7 @@ def test_it_runs_on_the_lab_runner_and_never_for_a_pull_request():
     assert w["jobs"]["boot"]["runs-on"] == ["self-hosted", "dciab-lab"]
     assert set(w[True]) == {"push", "workflow_dispatch"}
     assert w[True]["push"]["branches"] == ["main"]
-    assert w["concurrency"] == {"group": "dciab-lab", "cancel-in-progress": False}
+    assert w["concurrency"] == {"group": "dciab-lab-build-${{ github.workflow }}", "cancel-in-progress": False}
     assert w["permissions"] == {"contents": "read"}
     text = WF.read_text()
     assert "secrets." not in text and "environment:" not in text

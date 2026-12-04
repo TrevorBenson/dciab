@@ -245,9 +245,10 @@ def test_lab_pve_writes_and_checks_lab_network_first():
         # No step before it runs a lab script (they all read LAB_NETWORK).
         assert not any("hack/lab/" in str(s.get("run", "")) for s in steps[:i]), w
     # Workflows that run hack/lab scripts without lab-pve read no lab address.
-    for w in ("lab-node-image.yml", "lab-runner-image.yml"):
+    # The build-only workflows (their own concurrency groups, tests/test_lab_runner.py) included.
+    for w in ("lab-node-image.yml", "lab-runner-image.yml", "node-image-boot.yml", "lab-appliance.yml"):
         text = (ROOT / ".github/workflows" / w).read_text()
-        for script in set(re.findall(r"hack/lab/[\w.-]+", text)):
+        for script in set(re.findall(r"hack/(?:lab|e2e)/[\w.-]+\.sh", text)):
             body = (ROOT / script).read_text()
             assert "lab_get" not in body and "LAB_NETWORK" not in body and "pve.sh" not in body, (w, script)
 
@@ -1337,7 +1338,7 @@ python3() { shift; echo "ARGS $* DOCKER_CONFIG=${DOCKER_CONFIG:-} $(cat "${DOCKE
 ''' + _functions("dciab_publish_cleanup", "dciab_publish") + f'PUB_WORK=""\ndciab_publish {arg.format(disk=disk)}\n'
     out = tmp_path / "out"
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
-                       env={**os.environ, "OUT": str(out)})
+                       env={**{k: v for k, v in os.environ.items() if k != "DOCKER_CONFIG"}, "OUT": str(out)})
     assert r.returncode == 1 and "DIE" not in r.stderr, r.stderr
     line = out.read_text().strip()
     work = re.search(r"--out (\S+)/payload", line)[1]

@@ -30,9 +30,12 @@ on:
 permissions:
   contents: read
 
-# One lab, one set of fixed addresses, shared with hand runs: the lab concurrency group.
+# Build-only: it runs on the runner VM alone (no Proxmox API, no lab address, no lab VM),
+# so it has a group of its own instead of dciab-lab. GitHub keeps one pending run per group
+# and a new one cancels it, so a push that starts several lab workflows in one group loses some
+# (the lab CI README). The single runner still runs one job at a time.
 concurrency:
-  group: dciab-lab
+  group: dciab-lab-build-${{ github.workflow }}
   cancel-in-progress: false
 
 jobs:

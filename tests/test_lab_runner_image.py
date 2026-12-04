@@ -28,7 +28,7 @@ def test_it_builds_on_the_lab_runner_and_never_runs_for_a_pull_request():
     assert set(triggers) == {"push", "workflow_dispatch"}
     assert triggers["push"]["branches"] == ["main"]
     assert "images/lab-runner/**" in triggers["push"]["paths"] and "images/node-bootc/**" in triggers["push"]["paths"]
-    assert w["concurrency"] == {"group": "dciab-lab", "cancel-in-progress": False}
+    assert w["concurrency"] == {"group": "dciab-lab-build-${{ github.workflow }}", "cancel-in-progress": False}
     # The runner image has its own python with PyYAML; setup-python is for Ubuntu runners.
     assert "setup-python" not in WF.read_text()
 
