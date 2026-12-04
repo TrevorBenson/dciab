@@ -40,5 +40,6 @@ def test_the_runner_image_carries_qemu_kvm():
 
 def test_the_boot_script_checks_what_a_proxmox_clone_needs():
     script = (ROOT / "hack/e2e/boot-node-image.sh").read_text()
-    for needle in ("Enforcing", "dciab-qemu-ga", "guest-exec", "cloud-init status --wait", "iscsiadm", "crio", "/usr/libexec/qemu-kvm"):
+    for needle in ("Enforcing", "dciab-qemu-ga", "guest-exec", "cloud-init status --wait", "iscsiadm", "crio", "/usr/libexec/qemu-kvm",
+                   "command -v bwrap"):
         assert needle in script, needle

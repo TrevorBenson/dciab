@@ -149,3 +149,31 @@ def test_a_missing_or_unwritable_file_gets_a_message_not_a_traceback(tmp_path):
     src.write_text(RHEL_FINAL)
     r = subprocess.run(["python3", str(NO_PKG), str(src), str(tmp_path / "no-dir" / "out.cfg")], capture_output=True, text=True)
     assert r.returncode != 0 and "can't write" in r.stderr and "Traceback" not in r.stderr
+
+
+def _packages():
+    """The packages the vm variant's one `dnf -y install` step installs."""
+    text = (ROOT / "images" / "node-bootc" / "Containerfile").read_text()
+    step = re.search(r"^RUN dnf -y install \\\n(.*?)^ && dnf clean all", text, re.S | re.M)
+    assert step, "the Containerfile's package install step changed shape"
+    return set(re.sub(r'"([a-z]+)-\$\{KUBERNETES_VERSION\}"', r"\1", step[1]).replace("\\", " ").split())
+
+
+@pytest.mark.parametrize("package", [
+    "cri-o", "kubelet", "kubeadm", "kubectl", "cloud-init", "qemu-guest-agent", "open-vm-tools",
+    "iscsi-initiator-utils", "nfs-utils", "cloud-utils-growpart", "xfsprogs",
+    # #266: `ostree admin finalize-staged` rebuilds the SELinux policy under /usr/bin/bwrap at
+    # shutdown; without it a staged bootc upgrade is dropped and the node boots its old image.
+    "bubblewrap",
+])
+def test_the_recipe_installs_what_nodes_need(package):
+    assert package in _packages()
+
+
+def test_the_boot_test_checks_bwrap_for_staged_updates():
+    boot = (ROOT / "hack" / "e2e" / "boot-node-image.sh").read_text()
+    assert "command -v bwrap" in boot and "test -x /usr/bin/bwrap" in boot
+    assert "sudo bwrap --ro-bind / / --dev /dev --proc /proc true" in boot
+    assert "ostree-finalize-staged.service" in boot
+    # Before the final "all checks passed".
+    assert boot.index("command -v bwrap") < boot.index("all checks passed")

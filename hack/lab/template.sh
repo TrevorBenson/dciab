@@ -4,6 +4,8 @@
 #   hack/lab/template.sh dciab DISK.qcow2           the product's step: lay DISK out as an archive payload
 #                                                   (build/archive.py nodes --local-disk), write a lab site
 #                                                   config, run `dciab templates` twice (the second must keep it)
+#   hack/lab/template.sh dciab --pinned             the same from the disk bundle.lock pins, pulled and checked
+#                                                   as the archive build does (build/archive.py nodes --require-built)
 #   hack/lab/template.sh publish DISK.qcow2 NAME    by hand: upload, create the VM, make it a template
 #   hack/lab/template.sh test NAME                  clone, grow, boot, check, reboot, delete; on a failure, print
 #                                                   the clone's cloud-init state before it is deleted
@@ -129,12 +131,21 @@ dciab_publish_cleanup() {
 }
 
 dciab_publish() {
-  local disk="${1:?disk}" cfg name sha found root
-  [[ -f "$disk" ]] || lab_die "no such file: $disk"
+  local disk="${1:?disk, or --pinned}" cfg name sha found root
+  [[ "$disk" == --pinned || -f "$disk" ]] || lab_die "no such file: $disk"
   root="$(cd "$HERE/../.." && pwd)"
   PUB_WORK="$(mktemp -d)"; local work="$PUB_WORK"; mkdir -p "$work/site"
   trap dciab_publish_cleanup EXIT
-  python3 "$root/build/archive.py" nodes --out "$work/payload" --local-disk "proxmox=$disk" >&2
+  if [[ "$disk" == --pinned ]]; then
+    # The published disk, as the full archive build takes it: pulled by digest and checked against
+    # bundle.lock's sha256. The packages are public, so oras pulls anonymously, from an empty
+    # config of its own: a saved GHCR login holds an expired token, refused even for a public
+    # package (#299).
+    mkdir -p "$work/docker"; echo '{}' > "$work/docker/config.json"
+    DOCKER_CONFIG="$work/docker" python3 "$root/build/archive.py" nodes --out "$work/payload" --require-built >&2
+  else
+    python3 "$root/build/archive.py" nodes --out "$work/payload" --local-disk "proxmox=$disk" >&2
+  fi
   sha="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["disks"][0]["sha256"])' \
     "$work/payload/nodes/nodes.yaml")"
   name="dciab-node-${sha:0:12}"
@@ -244,5 +255,5 @@ case "${1:-}" in
   publish) shift; publish "$@" ;;
   test) shift; test_template "$@" ;;
   delete) shift; delete_template "$@" ;;
-  *) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
