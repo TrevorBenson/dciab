@@ -45,13 +45,14 @@ Exit codes: `0` valid (warnings allowed), `1` not valid, `2` could not run. `--o
 - **Upstream DNS** (`network.upstreamResolvers`): an empty list is a warning unless `network.isolated: true` says the site has no DNS of its own; `isolated: true` with resolvers listed is a warning too.
 - **Secrets**: referenced files exist, aren't empty, and aren't readable by others; referenced environment variables are set.
 - **A bare site's Proxmox VE API** ([below](#before-the-hypervisors-are-installed)): `tlsFingerprint` is required unless `platform.proxmox.url` names a host `spec.hypervisors` installs; the CAPMOX token may be pending. `platform.proxmox.templateImport` (the token `dciab templates` uses) isn't CAPMOX's token.
-- **Day 0** (`spec.hypervisors`, `spec.time`):
+- **Day 0** (`spec.hypervisors`, `spec.time`, `spec.dhcp`):
   - The hypervisor type matches the platform, and host addresses fit the address plan.
   - MACs and BMCs are unique across all servers.
   - Proxmox hosts are in `platform.proxmox.nodes`. On a fresh install's local storage (`local`, `local-lvm`, `local-zfs`), only the template node may be listed. The hosts aren't clustered, and a clone can't leave that node.
   - The ESXi ISO matches `bundle.lock`.
   - With `time.servedBy: dciab`, `time.servers` (when given) is exactly the DNS service IPs. A site that serves its own clock gets a warning: it has one time source.
   - With `servedBy: site`, `time.servers` are the site's, and none is a DNS service IP.
+  - `spec.dhcp` needs `spec.hypervisors`, and its proxy mode isn't built yet. Ranges and reservations fit their scopes and clash with no address the config uses or with each other; scopes overlap nothing ([SERVICES.md](SERVICES.md#dhcp)).
 - **Providers** (`spec.storage`, `spec.identity`): [below](#providers).
 
 ## Providers

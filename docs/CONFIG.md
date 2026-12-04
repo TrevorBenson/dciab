@@ -29,6 +29,7 @@ How to read the tables:
 - [spec.identity](#specidentity)
 - [spec.baremetal](#specbaremetal)
 - [spec.hypervisors](#spechypervisors)
+- [spec.dhcp](#specdhcp)
 - [spec.workloadClusters](#specworkloadclusters)
 - [Shared blocks](#shared-blocks)
   - [rootDeviceHints](#rootdevicehints)
@@ -368,6 +369,29 @@ See also: [dciab hypervisors](HYPERVISORS.md), [ADR 0001: Day 0 hypervisors](adr
 | `spec.hypervisors.hosts[].bmc` | object: [bmc](#bmc) | required |  |  | the host's BMC, which dciab hypervisors drives over Redfish |
 | `spec.hypervisors.hosts[].bootMACAddress` | [macAddress](#types) | required |  |  | the MAC address of the management NIC |
 | `spec.hypervisors.hosts[].rootDeviceHints` | object: [rootDeviceHints](#rootdevicehints) | required |  | at least 1 entry | the disk the hypervisor is installed on |
+
+## spec.dhcp
+
+**Optional.** Day 0 DHCP that dciab services runs on the bootstrap host, for a site that needs DHCP and has none. Leave it out when the site runs its own DHCP or needs none: Redfish virtual media installs need none. Needs spec.hypervisors.
+
+See also: [dciab services](SERVICES.md), [ADR 0001, amendment 3](adr/0001-day0-hypervisors-and-services.md).
+
+| Key | Type | Required | Default | Allowed | Description |
+| --- | --- | --- | --- | --- | --- |
+| `spec.dhcp.mode` | string | required |  | `server`, `proxy` | server: DCiaB hands out addresses from scopes, and is the only DHCP server on those subnets. proxy (planned; validate refuses it for now): the site's DHCP keeps handing out addresses, and DCiaB answers only PXE clients, with boot options |
+| `spec.dhcp.scopes` | array of object | required when `mode: server` |  | at least 1 item | server: the subnets DCiaB serves, at least one; their subnets must not overlap |
+| `spec.dhcp.scopes[].subnet` | [cidr](#types) | required |  |  | the network this scope serves. network.nodes.cidr is served directly on spec.bootstrap.interface; any other subnet needs a DHCP relay on the site's router that forwards to spec.bootstrap.address |
+| `spec.dhcp.scopes[].range` | [ipRange](#types) | required |  |  | the addresses DHCP hands out, inside subnet. It must not hold any address the config already uses (the gateway, the bootstrap and DNS service addresses, hypervisor hosts, cluster VIPs, node ranges and pools) or any reservation |
+| `spec.dhcp.scopes[].router` | [ipv4](#types) | optional |  |  | optional: the default gateway clients get, inside subnet (default: network.nodes.gateway for the node network; required for any other subnet) |
+| `spec.dhcp.scopes[].dnsServers` | array of [ipv4](#types) | optional |  | at least 1 item; no duplicates | optional: the DNS servers clients get (default: network.dnsServiceIPs, the Day 0 DNS) |
+| `spec.dhcp.scopes[].domain` | [hostname](#types) | optional |  |  | optional: the DNS domain clients get (default: network.domain) |
+| `spec.dhcp.scopes[].leaseTime` | integer | optional | `3600` | 300 to 604800 | optional: how long a lease lasts, in seconds, 300-604800 (default: 3600) |
+| `spec.dhcp.reservations` | array of object | optional |  |  | server, optional: fixed addresses by MAC |
+| `spec.dhcp.reservations[].mac` | [macAddress](#types) | required |  |  | the client's MAC address, used by no other reservation |
+| `spec.dhcp.reservations[].name` | string | required |  | `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$` | the client's host name, without the domain. DHCP hands it to the client, and the Day 0 DNS answers &lt;name&gt;.&lt;network.domain&gt; (and the reverse name, inside the node network) |
+| `spec.dhcp.reservations[].address` | [ipv4](#types) | required |  |  | the address the client always gets: inside a scope's subnet, outside every range, and used by nothing else in the config. A hypervisor host's own address is allowed with that host's bootMACAddress |
+| `spec.dhcp.proxy` | object | required when `mode: proxy` |  |  | proxy (planned): where DCiaB answers PXE clients |
+| `spec.dhcp.proxy.subnets` | array of [cidr](#types) | required |  | at least 1 item; no duplicates | the subnets where DCiaB answers PXE clients beside the site's DHCP |
 
 ## spec.workloadClusters
 

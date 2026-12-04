@@ -87,6 +87,7 @@
         "identity": {"$ref": "#/$defs/identity", "description": "who administers the site and how people log in (ADR 0004; ADR 0008, decision 3; docs/IDENTITY.md)"},
         "baremetal": {"$ref": "#/$defs/baremetal", "description": "bare-metal servers that Metal3 provisions as nodes of metal3 workload clusters (planned). Set enabled: false when the site has none"},
         "hypervisors": {"$ref": "#/$defs/hypervisors", "description": "optional: hypervisors that dciab hypervisors installs on bare servers before seed. Leave it out when the hypervisors already exist"},
+        "dhcp": {"$ref": "#/$defs/dhcp", "description": "optional: Day 0 DHCP that dciab services runs on the bootstrap host, for a site that needs DHCP and has none. Leave it out when the site runs its own DHCP or needs none: Redfish virtual media installs need none. Needs spec.hypervisors"},
         "workloadClusters": {
           "type": "array",
           "items": {"$ref": "#/$defs/workloadCluster"},
@@ -1127,6 +1128,55 @@
         {"if": {"properties": {"type": {"const": "proxmox"}}, "required": ["type"]}, "then": {"required": ["installer"]}}
       ],
       "description": "optional; hypervisors DCiaB installs on bare servers before the seed step. Leave it out when the hypervisors already exist"
+    },
+    "dhcpScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subnet", "range"],
+      "properties": {
+        "subnet": {"$ref": "#/$defs/cidr", "description": "the network this scope serves. network.nodes.cidr is served directly on spec.bootstrap.interface; any other subnet needs a DHCP relay on the site's router that forwards to spec.bootstrap.address"},
+        "range": {"$ref": "#/$defs/ipRange", "description": "the addresses DHCP hands out, inside subnet. It must not hold any address the config already uses (the gateway, the bootstrap and DNS service addresses, hypervisor hosts, cluster VIPs, node ranges and pools) or any reservation"},
+        "router": {"$ref": "#/$defs/ipv4", "description": "optional: the default gateway clients get, inside subnet (default: network.nodes.gateway for the node network; required for any other subnet)"},
+        "dnsServers": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/ipv4"}, "description": "optional: the DNS servers clients get (default: network.dnsServiceIPs, the Day 0 DNS)"},
+        "domain": {"$ref": "#/$defs/hostname", "description": "optional: the DNS domain clients get (default: network.domain)"},
+        "leaseTime": {"type": "integer", "minimum": 300, "maximum": 604800, "default": 3600, "description": "optional: how long a lease lasts, in seconds, 300-604800 (default: 3600)"}
+      },
+      "description": "a DHCP scope: one subnet and the range of addresses DHCP hands out in it"
+    },
+    "dhcpReservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mac", "name", "address"],
+      "properties": {
+        "mac": {"$ref": "#/$defs/macAddress", "description": "the client's MAC address, used by no other reservation"},
+        "name": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", "description": "the client's host name, without the domain. DHCP hands it to the client, and the Day 0 DNS answers <name>.<network.domain> (and the reverse name, inside the node network)"},
+        "address": {"$ref": "#/$defs/ipv4", "description": "the address the client always gets: inside a scope's subnet, outside every range, and used by nothing else in the config. A hypervisor host's own address is allowed with that host's bootMACAddress"}
+      },
+      "description": "a fixed address for one client, by MAC"
+    },
+    "dhcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {"enum": ["server", "proxy"], "description": "server: DCiaB hands out addresses from scopes, and is the only DHCP server on those subnets. proxy (planned; validate refuses it for now): the site's DHCP keeps handing out addresses, and DCiaB answers only PXE clients, with boot options"},
+        "scopes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/dhcpScope"}, "description": "server: the subnets DCiaB serves, at least one; their subnets must not overlap"},
+        "reservations": {"type": "array", "items": {"$ref": "#/$defs/dhcpReservation"}, "description": "server, optional: fixed addresses by MAC"},
+        "proxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["subnets"],
+          "properties": {
+            "subnets": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/cidr"}, "description": "the subnets where DCiaB answers PXE clients beside the site's DHCP"}
+          },
+          "description": "proxy (planned): where DCiaB answers PXE clients"
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"mode": {"const": "server"}}, "required": ["mode"]}, "then": {"required": ["scopes"], "not": {"required": ["proxy"]}}},
+        {"if": {"properties": {"mode": {"const": "proxy"}}, "required": ["mode"]}, "then": {"required": ["proxy"], "not": {"anyOf": [{"required": ["scopes"]}, {"required": ["reservations"]}]}}}
+      ],
+      "description": "Day 0 DHCP on the bootstrap host (ADR 0001, amendment 3): Kea, in the dciab services pod, until the platform's DHCP or the site's takes over in r1beta"
     }
   }
 }

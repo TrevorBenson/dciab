@@ -163,13 +163,16 @@ hypervisors:
     isoSHA256: ""
     shipped: false
 
-# Day 0 services: DNS, NTP and HTTP on the bootstrap host, only until the platform's own
+# Day 0 services: DNS, NTP, HTTP and DHCP on the bootstrap host, only until the platform's own
 # services take over (docs/adr/0001-day0-hypervisors-and-services.md). Pinned by digest;
 # hack/check_image_digests.py checks them like the images above.
 day0:
   images:
     coredns: docker.io/coredns/coredns:1.14.6@sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea
     caddy: docker.io/library/caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
+    # ISC's own Kea DHCPv4 image (Kea 3.0, the long-term support release), only for sites
+    # with spec.dhcp (ADR 0001, amendment 3). Shipped in the archive like the images above.
+    kea: docker.cloudsmith.io/isc/docker/kea-dhcp4:3.0.5@sha256:333e1f0fed90d7b4f7caaed07123cda38bc9c0cc6ee24cf6276abd8b26f0df3e
     # Base of DCiaB's chrony image (images/day0-chrony/Containerfile). Used at build time only.
     chronyBase: docker.io/rockylinux/rockylinux:10-minimal@sha256:f819149e93579b96a7e2fb7286dae4756173de68aafcc78e7e659650c6867b7b
     # DCiaB's chrony image: built from images/day0-chrony and published by CI on main

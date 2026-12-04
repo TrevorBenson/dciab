@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-20
-- Amended by: [ADR 0010](0010-failure-domains.md) (decision 6: time settings move from `spec.bootstrap.ntp` and `network.ntpServers` to `spec.time`; production NTP runs on MGMT)
+- Amended by: [ADR 0010](0010-failure-domains.md) (decision 6: time settings move from `spec.bootstrap.ntp` and `network.ntpServers` to `spec.time`; production NTP runs on MGMT); amendment 3 below (Day 0 DHCP)
 
 ## Context
 
@@ -111,12 +111,25 @@ HTTP listens on `bootstrap.address`: only installers and BMCs use it, and it goe
 
 **Consequences.** The bootstrap kind cluster still doesn't survive a reboot; it is needed only until `dciab mgmt` moves Cluster API to MGMT.
 
+## Amendment 3 (2026-12-03): Day 0 DHCP with Kea
+
+**Context.** Day 0 provides each service a site needs and lacks ([ROADMAP](../ROADMAP.md)). Redfish virtual media needs no DHCP (decision 2), but PXE installs and BMCs that take their addresses over DHCP do. Issue #210 keeps Day 0 DHCP in `r1alpha`.
+
+**Decisions.**
+- `spec.dhcp` turns it on; it is off when absent, and needs `spec.hypervisors`, as Day 0 NTP does. `mode: server` hands out addresses from scopes (subnet, range, router, DNS servers, domain, lease time) and fixed addresses by MAC (reservations, each with a name the Day 0 DNS answers). The defaults come from the config: the node network's gateway, the DNS service IPs and `network.domain`.
+- The server is Kea, from ISC's own `kea-dhcp4` image, pinned by digest (`day0.images.kea`) and shipped in the archive like CoreDNS and Caddy. Kea, not dnsmasq: ISC publishes the image, so DCiaB builds and publishes nothing (there is no maintained official dnsmasq image, and an image DCiaB built would leave the archive and `dciab media` without it until a follow-up pin); and `r1beta`'s DHCP on MGMT is Kea, so the scopes, reservations and leases carry over to the same engine.
+- Kea runs in the services pod with host networking, on `spec.bootstrap.interface`, answering from `spec.bootstrap.address`. It reads the node network directly through a raw socket (`NET_RAW`); other subnets need a DHCP relay on the site's router. UDP 67 is opened and recorded like the other ports, so `--down` closes it. Leases persist in the state folder.
+- `validate` refuses a range or reservation that clashes with any address the config uses, overlapping scopes, and reservations that share a MAC, name or address.
+- **Proxy mode** means proxy DHCP as PXE defines it: the site's DHCP keeps handing out addresses, and DCiaB answers only PXE clients, with boot options (a boot server and a boot file per client architecture). Kea has no proxy mode; dnsmasq does. It is only useful with something to boot, so it comes with PXE as an install method: `mode: proxy` is in the schema, and `validate` refuses it until then (#402).
+
+**Consequences.** One more image in the archive (about 15 MB compressed). The pivot to Kea on MGMT, or to the site's DHCP, is `r1beta` work. A site whose BMCs sit on their own network gets DHCP there only through a relay, until the bootstrap host has a direct out-of-band interface.
+
 ## Not decided here (roadmap)
 
 - **vCenter deployment** on the first ESXi host, and creating its datacenter, cluster and networks. Until then, ESXi sites need an existing vCenter.
 - **Proxmox VE clustering** and shared storage across the installed hosts.
 - **PXE** as a second install method, for servers without licensed virtual media.
-- **Day 0 DHCP** on the bootstrap host, when a site needs it and has none (PXE installs, BMC addressing). DCiaB provides each Day 0 service when required and uses the site's own out of the box ([ROADMAP](../ROADMAP.md)).
-- **A direct out-of-band interface** on the bootstrap host, and DHCP for BMCs.
+- **Day 0 DHCP** on the bootstrap host: decided in amendment 3. Proxy DHCP waits for PXE (#402).
+- **A direct out-of-band interface** on the bootstrap host, which serves BMC networks DHCP without a relay.
 - **Joining hypervisors to a manager** (Proxmox Datacenter Manager, vCenter): Day 1, `r1beta` ([ROADMAP](../ROADMAP.md)).
 - **Separate NTP service addresses**, if sharing the DNS service addresses proves limiting.

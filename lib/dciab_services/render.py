@@ -11,6 +11,10 @@ must serve:
 - NTP (chrony): only with spec.time.servedBy dciab (the site has no NTP of its own). One
   chronyd per DNS service IP, because chrony binds to one IPv4 address only.
 - HTTP (Caddy): installer ISOs and per-host answer files, on spec.bootstrap.address:80.
+- DHCP (Kea): only with spec.dhcp (mode server). ISC's kea-dhcp4 on spec.bootstrap.interface,
+  answering from spec.bootstrap.address: the node network directly, other scopes through the
+  site's DHCP relays. Leases persist in <state>/services/kea-leases. Each reservation also gets
+  a DNS record (ADR 0001, amendment 3).
 
 A site without spec.hypervisors gets DNS only (dns_only): CoreDNS alone in the pod, so that
 registry.<network.domain> resolves during bootstrap. Its servers exist already, so there is
@@ -21,6 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
+import re
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import yaml
@@ -34,6 +41,13 @@ COREDNS_DIR = "/etc/coredns"
 CHRONY_CONF = "/etc/dciab/chrony.conf"
 CADDYFILE = "/etc/caddy/Caddyfile"
 HTTP_ROOT = "/srv"
+KEA_DIR = "/etc/kea"
+KEA_CONF = f"{KEA_DIR}/kea-dhcp4.conf"
+KEA_LEASES = "/var/lib/kea"
+# Under conf_dir: the leases Kea keeps between restarts (state, never rendered or removed).
+LEASES_DIR = "kea-leases"
+LEASE_TIME = 3600
+MAC = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
 
 
 class ServicesError(Exception):
@@ -70,6 +84,16 @@ def records(doc: dict) -> List[Tuple[str, str, bool]]:
                                 f"for DCiaB ({', '.join(RESERVED)})")
         seen.add(name)
         out.append((name, host["address"], True))
+    # A DHCP reservation's name, unless it is a hypervisor host's own (same name and address).
+    have = {(n, a) for n, a, _ in out}
+    for r in (dhcp(doc) or {}).get("reservations", []):
+        if (r["name"], r["address"]) in have:
+            continue
+        if r["name"] in seen:
+            raise ServicesError(f"spec.dhcp.reservations: the name '{r['name']}' is used twice or is reserved")
+        seen.add(r["name"])
+        # A hypervisor host's address reserved under another name keeps the host's PTR.
+        out.append((r["name"], r["address"], r["address"] not in {a for _, a, ptr in out if ptr}))
     return out
 
 
@@ -172,7 +196,99 @@ def ports(doc: dict) -> List[str]:
         out.append("80/tcp")
     if chrony_confs(doc):
         out.append("123/udp")
+    if dhcp(doc):
+        out.append("67/udp")   # relayed requests; Kea's raw socket sees the node network's broadcasts
     return out
+
+
+def dhcp(doc: dict) -> Optional[dict]:
+    """spec.dhcp in server mode, or None when DCiaB serves no DHCP. Like NTP, only in the full
+    services (validate refuses spec.dhcp without spec.hypervisors). Proxy mode isn't built
+    (validate refuses it too)."""
+    d = doc["spec"].get("dhcp")
+    if not d or dns_only(doc):
+        return None
+    if d["mode"] != "server":
+        raise ServicesError(f"spec.dhcp.mode {d['mode']} isn't built yet; use mode: server")
+    return d
+
+
+def interface_name(doc: dict, sysfs: str = "/sys/class/net") -> str:
+    """spec.bootstrap.interface as a NIC name: a MAC is looked up as services.sh's nic_name does
+    (the first NIC with it, by name). An unknown MAC stays as it is: preflight stops on it."""
+    want = doc["spec"]["bootstrap"]["interface"]
+    if not MAC.match(want):
+        return want
+    try:
+        for dev in sorted(Path(sysfs).iterdir()):
+            try:
+                if (dev / "address").read_text().strip().lower() == want.lower():
+                    return dev.name
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return want
+
+
+def subnet_id(cidr: str) -> int:
+    """A Kea subnet ID that stays with the subnet when scopes are reordered (leases name it)."""
+    return int(ipaddress.ip_network(cidr, strict=False).network_address) or 1
+
+
+def kea_conf(doc: dict, nic: str) -> str:
+    """kea-dhcp4's configuration: one subnet per scope, the reservations in their subnets."""
+    d = dhcp(doc)
+    if d is None:
+        raise ServicesError("spec.dhcp isn't set")
+    spec = doc["spec"]
+    net = spec["network"]
+    nodes = ipaddress.ip_network(net["nodes"]["cidr"], strict=False)
+    subnets = []
+    for sc in d["scopes"]:
+        n = ipaddress.ip_network(sc["subnet"], strict=False)
+        router = sc.get("router") or (net["nodes"]["gateway"] if n == nodes else None)
+        if router is None:
+            raise ServicesError(f"spec.dhcp.scopes: {sc['subnet']} has no router")
+        first, last = sc["range"].split("-")
+        options = [
+            {"name": "routers", "data": router},
+            {"name": "domain-name-servers", "data": ", ".join(sc.get("dnsServers") or net["dnsServiceIPs"])},
+            {"name": "domain-name", "data": (sc.get("domain") or net["domain"]).rstrip(".")},
+        ]
+        reservations = [{"hw-address": r["mac"].lower(), "ip-address": r["address"], "hostname": r["name"]}
+                        for r in d.get("reservations", [])
+                        if ipaddress.ip_address(r["address"]) in n]
+        subnets.append({
+            "id": subnet_id(sc["subnet"]),
+            "subnet": str(n),
+            "pools": [{"pool": f"{first} - {last}"}],
+            "valid-lifetime": sc.get("leaseTime", LEASE_TIME),
+            "option-data": options,
+            "reservations": reservations,
+        })
+    conf = {"Dhcp4": {
+        # Raw sockets: clients without an address yet are answered on the link. The address is
+        # the server identifier and where the site's relays forward. Kea retries while the
+        # interface or the address isn't there yet (a NIC that comes up late after a reboot).
+        "interfaces-config": {
+            "interfaces": [f"{nic}/{spec['bootstrap']['address']}"],
+            "dhcp-socket-type": "raw",
+            "service-sockets-require-all": True,
+            "service-sockets-max-retries": 1000000,
+            "service-sockets-retry-wait-time": 5000,
+        },
+        "lease-database": {"type": "memfile", "persist": True, "name": f"{KEA_LEASES}/kea-leases4.csv",
+                           "lfc-interval": 3600},
+        # The only DHCP server on these subnets: a client asking for an address it can't have
+        # (from another network or an old server) is told so at once.
+        "authoritative": True,
+        "calculate-tee-times": True,
+        "host-reservation-identifiers": ["hw-address"],
+        "subnet4": subnets,
+        "loggers": [{"name": "kea-dhcp4", "output-options": [{"output": "stdout"}], "severity": "INFO"}],
+    }}
+    return json.dumps(conf, indent=2) + "\n"
 
 
 def chrony_confs(doc: dict) -> Dict[str, str]:
@@ -263,6 +379,8 @@ def pod(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: str,
         volumes.append(host(f"chrony-{i}", f"{conf_dir}/chrony-{i}.conf", "File"))
     if not dns_only(doc):
         _add_caddy(containers, volumes, images, conf_dir, isos_dir, host_isos_dir)
+    if dhcp(doc):
+        _add_kea(containers, volumes, images, conf_dir)
     manifest = {
         "apiVersion": "v1",
         "kind": "Pod",
@@ -295,9 +413,30 @@ def _add_caddy(containers: list, volumes: list, images: Dict[str, str], conf_dir
                 host("host-isos", host_isos_dir, "Directory")]
 
 
+def _add_kea(containers: list, volumes: list, images: Dict[str, str], conf_dir: str) -> None:
+    """kea-dhcp4: NET_RAW for its raw socket (its binary carries that file capability, so it
+    won't even start without it). A restarted container keeps its old PID file, which Kea would
+    take for another kea-dhcp4 running, so it goes first."""
+    if not images.get("kea"):
+        raise ServicesError("bundle.lock has no day0.images.kea")
+    containers.append({
+        "name": "kea",
+        "image": images["kea"],
+        "command": ["/bin/sh", "-c", f"rm -f /run/kea/*.pid && exec /usr/sbin/kea-dhcp4 -c {KEA_CONF}"],
+        "securityContext": {"runAsUser": 0, "runAsGroup": 0, "capabilities": {"add": ["NET_RAW"]}},
+        "volumeMounts": [
+            {"name": "kea", "mountPath": KEA_DIR, "readOnly": True},
+            {"name": "kea-leases", "mountPath": KEA_LEASES},
+        ],
+    })
+    volumes += [{"name": "kea", "hostPath": {"path": f"{conf_dir}/kea", "type": "Directory"}},
+                {"name": "kea-leases", "hostPath": {"path": f"{conf_dir}/{LEASES_DIR}", "type": "DirectoryOrCreate"}}]
+
+
 def render(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: str,
-           isos_dir: str, host_isos_dir: str) -> Dict[str, str]:
-    """{path relative to conf_dir: content}: everything dciab services writes."""
+           isos_dir: str, host_isos_dir: str, nic: Optional[str] = None) -> Dict[str, str]:
+    """{path relative to conf_dir: content}: everything dciab services writes. nic: the
+    bootstrap NIC's name (default: spec.bootstrap.interface, a MAC looked up on this host)."""
     files = {"coredns/Corefile": corefile(doc)}
     for zname, text in zones(doc).items():
         files[f"coredns/zones/db.{zname}"] = text
@@ -305,6 +444,8 @@ def render(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: s
         files[f"chrony-{i}.conf"] = text
     if not dns_only(doc):
         files["Caddyfile"] = caddyfile(doc)
+    if dhcp(doc):
+        files["kea/kea-dhcp4.conf"] = kea_conf(doc, nic or interface_name(doc))
     files["pod.yaml"] = pod(doc, images, chrony, conf_dir, isos_dir, host_isos_dir)
     return files
 
@@ -328,5 +469,6 @@ def network(doc: dict) -> Dict[str, object]:
         "serviceIPs": list(net["dnsServiceIPs"]),
         "bootstrapAddress": spec["bootstrap"]["address"],
         "ntp": bool(chrony_confs(doc)),
+        "dhcp": bool(dhcp(doc)),
         "dnsOnly": dns_only(doc),
     }

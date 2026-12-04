@@ -58,6 +58,8 @@ Use the path under `secrets/` that `tokenSecret` names in place of `pve/token`. 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `ready` fails on DNS or NTP | Another server already binds those ports on every address (a local resolver, libvirt's dnsmasq, a chronyd that serves NTP), or firewalld blocks them | Stop or rebind the other server; check the firewalld zone of `spec.bootstrap.interface` ([SERVICES.md](SERVICES.md)) |
+| `ready` fails on DHCP | Kea didn't start: another DHCP server on the host holds UDP 67 on every address, or `kea-dhcp4.conf` was refused | Read `sudo podman logs dciab-services-kea`; stop the other server ([SERVICES.md](SERVICES.md#dhcp)) |
+| A client gets no lease, or another server's | Another DHCP server answers on the same network, or a scope outside the node network has no relay to `spec.bootstrap.address` | Turn off the other server for that network, or set a DHCP relay on the site's router ([SERVICES.md](SERVICES.md#dhcp)) |
 | DNS stopped answering while the host runs | NetworkManager reapplied the interface and dropped the DNS service IPs | `sudo systemctl restart dciab-services.service` ([SERVICES.md](SERVICES.md#after-a-reboot)) |
 | `--down` fails on a change it can't confirm | A podman or firewalld error, or a unit that won't stop | Fix the error and rerun `--down`; for a change you know is gone, `--down --forget '<line>'` ([SERVICES.md](SERVICES.md#what-it-adds-to-the-host-and-taking-it-away)) |
 

@@ -17,8 +17,9 @@ Actions:
           when served
   prune   only the last part of apply
 
-Sites without spec.hypervisors get DNS only (render.dns_only). With --payload, env also
-gives each image's name in the payload's OCI layout (IMAGE_LAYOUTS, same order as IMAGES).
+Sites without spec.hypervisors get DNS only (render.dns_only). With spec.dhcp the pod also runs
+Kea (render.dhcp); env's DHCP says so. With --payload, env also gives each image's name in the
+payload's OCI layout (IMAGE_LAYOUTS, same order as IMAGES).
 
 Exit codes: 0 done, 1 the config can't produce the services or a check failed, 2 could not run.
 """
@@ -114,11 +115,12 @@ def _inputs(root: Path, doc: dict):
 
 def pod_images(doc: dict, images: Dict[str, str]) -> List[str]:
     """The pinned images the step needs, chrony's among them when the site needs NTP (unless
-    DCIAB_CHRONY_IMAGE names a local one)."""
+    DCIAB_CHRONY_IMAGE names a local one), and Kea's with spec.dhcp."""
     if render.dns_only(doc):
         return [images["coredns"]]
     chrony = render.chrony_confs(doc) and not os.environ.get("DCIAB_CHRONY_IMAGE")
-    return [images["coredns"], images["caddy"]] + ([images["chrony"]] if chrony else [])
+    return [images["coredns"], images["caddy"]] + ([images["chrony"]] if chrony else []) \
+        + ([images["kea"]] if render.dhcp(doc) else [])
 
 
 def layout_names(payload: Path, refs: List[str]) -> List[str]:
@@ -134,6 +136,9 @@ def _files(doc: dict, root: Path, paths: Paths) -> Dict[str, str]:
 
 
 STAGE = ".staged"
+# Rendered files that come and go with the config (zones, chrony's and Kea's configs): one no
+# longer rendered is removed. Kea's leases (render.LEASES_DIR) are state and never match.
+RENDERED_PREFIXES = ("coredns/zones/", "chrony-", "kea/")
 
 
 def _write_file(p: Path, text: str) -> None:
@@ -163,7 +168,7 @@ def write(files: Dict[str, str], conf: Path) -> List[str]:
         changed.append(rel)
     for p in sorted(conf.rglob("*")):
         rel = p.relative_to(conf).as_posix()
-        if p.is_file() and rel not in files and (rel.startswith("coredns/zones/") or rel.startswith("chrony-")):
+        if p.is_file() and rel not in files and rel.startswith(RENDERED_PREFIXES):
             p.unlink()
             changed.append(f"{rel} (removed)")
     return changed
@@ -205,7 +210,7 @@ def apply_files(files: Dict[str, str], conf: Path) -> List[str]:
         rel = p.relative_to(conf).as_posix()
         if rel.startswith(STAGE + "/") or rel == STAGE:
             continue
-        if p.is_file() and rel not in files and (rel.startswith("coredns/zones/") or rel.startswith("chrony-")):
+        if p.is_file() and rel not in files and rel.startswith(RENDERED_PREFIXES):
             p.unlink()
             changed.append(f"{rel} (removed)")
     if staged_dir.exists():
@@ -323,6 +328,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "SERVICE_IPS": " ".join(net["serviceIPs"]),
             "BOOTSTRAP_ADDRESS": net["bootstrapAddress"],
             "NTP": "1" if net["ntp"] else "0",
+            "DHCP": "1" if net["dhcp"] else "0",
             "IMAGES": " ".join(refs),
             "IMAGE_LAYOUTS": " ".join(layouts),
             "CHRONY_IMAGE": chrony or "",

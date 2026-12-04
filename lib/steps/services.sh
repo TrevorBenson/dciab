@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dciab services: DNS, NTP and HTTP on the bootstrap host, for sites that start from bare
+# dciab services: DNS, NTP, HTTP and DHCP on the bootstrap host, for sites that start from bare
 # servers (docs/adr/0001-day0-hypervisors-and-services.md); DNS only for the others.
 #
 #   dciab services <config> [--state DIR] [--isos DIR] [--payload DIR] [--until STEP] [--print]
@@ -20,13 +20,13 @@
 #   --forget LINE   with --down: drop this line from that list without touching the host
 #   -h, --help      show this help
 #
-# CoreDNS, chrony (only with spec.time.servedBy: dciab) and Caddy run as one podman pod with host
-# networking. CoreDNS and chrony answer only on network.dnsServiceIPs, Caddy only on
-# spec.bootstrap.address. A config without spec.hypervisors (its servers exist already) gets
+# CoreDNS, chrony (only with spec.time.servedBy: dciab), Caddy and Kea (only with spec.dhcp) run as
+# one podman pod with host networking. CoreDNS and chrony answer only on network.dnsServiceIPs,
+# Caddy only on spec.bootstrap.address, Kea on spec.bootstrap.interface from spec.bootstrap.address. A config without spec.hypervisors (its servers exist already) gets
 # CoreDNS alone, so registry.<network.domain> resolves to the seed registry during bootstrap;
 # dciab seed runs this mode in its dns step. Steps, in order; each is safe to re-run:
 #   preflight   root, tools, the config is valid
-#   render      Corefile, zones, chrony.conf, Caddyfile and pod.yaml, staged under
+#   render      Corefile, zones, chrony.conf, Caddyfile, kea-dhcp4.conf and pod.yaml, staged under
 #               <state>/services/.staged (mode 600); the live files don't change yet
 #   address     network.dnsServiceIPs added to spec.bootstrap.interface
 #   firewall    firewalld ports for the pod, runtime and permanent, when firewalld runs; each
@@ -42,7 +42,7 @@
 #               stopped before this step (--until, a failure) leaves the previous config's
 #               files, units and addresses, which still match each other after a reboot
 #   ready       DNS (forward, reverse, registry.<domain>) and NTP on each service IP, HTTP on
-#               the bootstrap address
+#               the bootstrap address; with spec.dhcp, Kea started and still running
 #
 # The default state folder comes from lib/dciab_state.
 # DCIAB_CHRONY_IMAGE names a chrony image already in local storage instead of the pinned one
@@ -130,7 +130,7 @@ step() { step_done; echo; echo "== services: $1"; current="$1"; started=$SECONDS
 finish_if() { if [[ "$until" == "$1" ]]; then step_done; echo "dciab services: stopped after '$1' (--until)"; exit 0; fi; }
 
 # Read the plan: shell assignments from the helper, which validates the config.
-MODE="" INTERFACE="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" IMAGES=""
+MODE="" INTERFACE="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="" IMAGES=""
 IMAGE_LAYOUTS="" CHRONY_IMAGE="" CONF_DIR="" ISOS_DIR="" HOST_ISOS_DIR="" POD="" PORTS="" FINGERPRINT=""
 plan="$(helper env)" || exit $?
 eval "$plan"
@@ -204,6 +204,7 @@ if (( print )); then
   echo "  interface:   $INTERFACE ($(nic_name "$INTERFACE" || echo 'not found on this host'))"
   for ip in $SERVICE_IPS; do echo "  address:     $ip/$PREFIX (DNS$([[ "$NTP" == 1 ]] && echo ', NTP'))"; done
   dns_only || echo "  HTTP:        http://$BOOTSTRAP_ADDRESS:80 (ISOs from $ISOS_DIR, per-host ISOs from $HOST_ISOS_DIR)"
+  [[ "$DHCP" == 1 ]] && echo "  DHCP:        Kea on $INTERFACE from $BOOTSTRAP_ADDRESS (leases in $CONF_DIR/kea-leases)"
   echo "  images:      $IMAGES${payload:+ (from $payload)}"
   [[ "$NTP" == 1 ]] && echo "  chrony:      $CHRONY_IMAGE$chrony_local"
   if [[ $EUID -eq 0 ]] && command -v podman >/dev/null; then
@@ -216,7 +217,7 @@ if (( print )); then
 fi
 
 step preflight
-[[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 80 and 123 on the site network (try: sudo dciab services ...)"
+[[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 on the site network (try: sudo dciab services ...)"
 for tool in podman ip flock python3; do
   command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
@@ -235,6 +236,8 @@ finish_if preflight
 
 step render
 helper write
+# Kea's leases: state kept across restarts, under the folder the pod reads (mode 700).
+if [[ "$DHCP" == 1 ]]; then mkdir -p "$CONF_DIR/kea-leases" && chmod 700 "$CONF_DIR/kea-leases"; fi
 selinux_dirs=("$CONF_DIR")
 if ! dns_only; then
   mkdir -p "$ISOS_DIR" "$HOST_ISOS_DIR"
@@ -345,4 +348,18 @@ finish_if pod
 
 step ready
 helper check
+if [[ "$DHCP" == 1 ]]; then
+  # Kea isn't probed from this host (its raw socket answers the link, not the host itself):
+  # it must have started and still be running a few seconds later.
+  kea_up() {
+    # The log read whole first: grep -q closing a pipe early would fail it under pipefail.
+    [[ "$(podman container inspect "$POD-kea" --format '{{.State.Running}}' 2>/dev/null)" == true ]] \
+      && grep -q DHCP4_STARTED <<<"$(podman logs "$POD-kea" 2>&1)"
+  }
+  for _ in $(seq 1 30); do kea_up && break; sleep 1; done
+  if ! { kea_up && sleep 3 && kea_up; }; then
+    die "not ready: DHCP: Kea didn't start or keeps stopping (podman logs $POD-kea)"
+  fi
+  echo "ready: DHCP (Kea started on $nic)"
+fi
 step_done

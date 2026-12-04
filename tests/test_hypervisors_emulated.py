@@ -163,6 +163,7 @@ def test_run_writes_a_valid_site(tmp_path):
         config = lab.write_site(tmp_path / f"site-{mode}", "1234570")
         doc = yaml.safe_load(config.read_text())
         hv = doc["spec"]["hypervisors"]
+        assert "dhcp" not in doc["spec"]   # the emulator's network gets no Day 0 DHCP
         assert hv["managementVLAN"] == mode
         assert hv["bootMode"] == ("UEFI" if mode == "untagged" else "UEFISecureBoot")
         assert hv["hosts"][0]["bmc"]["address"].startswith("redfish-virtualmedia+https://10.30.0.21:8000/redfish/v1/Systems/")

@@ -1,10 +1,11 @@
-# `dciab services`: Day 0 DNS, NTP and HTTP on the bootstrap host
+# `dciab services`: Day 0 DNS, NTP, HTTP and DHCP on the bootstrap host
 
 Runs the pivot services decided in [ADR 0001](adr/0001-day0-hypervisors-and-services.md) as one podman pod with host networking:
 
 - **DNS (CoreDNS)** on `network.dnsServiceIPs`: authoritative for `network.domain` and the node network's reverse zones. Its records: `dns1` and `dns2` (the DNS service IPs), `bootstrap` and `registry` (`spec.bootstrap.address`), and every hypervisor host. Other names go to `network.upstreamResolvers` ([below](#forwarding-only-for-the-site)); with an empty list nothing is forwarded and those names are refused.
 - **NTP (chrony)**, only with `spec.time.servedBy: dciab`: one server per DNS service IP, syncing from `time.upstream`, or serving the local clock when `serveLocalClock` is true (an isolated site). It never sets the host clock. Its image is built from `images/day0-chrony` when the archive is built, pinned in `bundle.lock` (`day0.images.chrony`) and shipped in the archive; nothing is built at the site.
 - **HTTP (Caddy)** on `spec.bootstrap.address:80`: the installer ISOs under `/isos/` (from `--isos`), and each hypervisor's own ISO under `/host-isos/`, served to that host's BMC address only ([HYPERVISORS.md](HYPERVISORS.md)).
+- **DHCP (Kea)**, only with `spec.dhcp`: addresses for the node network and any relayed scope, from `spec.bootstrap.address` ([below](#dhcp)).
 
 A site without `spec.hypervisors` (its servers exist already) gets CoreDNS alone (DNS-only), which `dciab seed` runs for it in its `dns` step.
 
@@ -17,7 +18,7 @@ $ sudo ./dciab services dciab.yaml --state <state> --isos <work>/isos
 $ sudo ./dciab services dciab.yaml --down --state <state>                       # take it all away
 ```
 
-It runs as root. Steps: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. Each is safe to rerun, and a run with an unchanged config changes nothing. The last step checks, from the network's side, DNS both ways and `registry.<domain>`, NTP and HTTP.
+It runs as root. Steps: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. Each is safe to rerun, and a run with an unchanged config changes nothing. The last step checks, from the network's side, DNS both ways and `registry.<domain>`, NTP and HTTP. With `spec.dhcp` it also checks that Kea started and keeps running.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -43,6 +44,35 @@ When `network.upstreamResolvers` lists servers, CoreDNS forwards names outside t
 - `127.0.0.0/8`
 
 Queries for other names from anywhere else are refused (CoreDNS `acl`). Forwarded answers aren't cached, because CoreDNS consults its cache before `acl` and would hand a cached answer to anyone. The site's own zones answer anyone who can reach the addresses.
+
+## DHCP
+
+`spec.dhcp` turns on Day 0 DHCP, for a site that needs it and has none: PXE installs, or BMCs that get their addresses over DHCP. Redfish virtual media installs need none. Leave `spec.dhcp` out when the site runs its own DHCP. It needs `spec.hypervisors`, like the rest of the full services. [ADR 0001, amendment 3](adr/0001-day0-hypervisors-and-services.md#amendment-3-2026-12-03-day-0-dhcp-with-kea) records the design.
+
+```yaml
+dhcp:
+  mode: server
+  scopes:
+    - subnet: 10.30.110.0/24              # network.nodes.cidr
+      range: 10.30.110.100-10.30.110.149
+  reservations:
+    - {mac: "b8:ca:3a:02:00:01", name: console01, address: 10.30.110.60}
+```
+
+- **The server.** Kea (ISC's `kea-dhcp4` image, `bundle.lock` `day0.images.kea`) runs in the pod. It listens on `spec.bootstrap.interface` and answers from `spec.bootstrap.address`. The image ships in the archive, and `dciab media` preloads it with the other Day 0 images.
+- **Scopes.** Each scope is a subnet and the range Kea hands out in it. The node network (`network.nodes.cidr`) is served directly. Any other subnet needs a DHCP relay on the site's router that forwards to `spec.bootstrap.address`, and its own `router`. Clients get the scope's `router` (default: `network.nodes.gateway`), `dnsServers` (default: the DNS service IPs) and `domain` (default: `network.domain`). A lease lasts `leaseTime` seconds (default: 3600).
+- **Reservations.** A reservation gives one MAC a fixed address and a name. Kea hands the client its name, and the Day 0 DNS answers `<name>.<network.domain>` (and the reverse name, inside the node network).
+- **Leases** are kept in `<state>/services/kea-leases`, so a restart or a reboot hands each client the address it had. `--down` leaves them there.
+- **The firewall.** The `firewall` step opens UDP 67, for relayed requests. Kea reads the node network's broadcasts through a raw socket, so it needs `NET_RAW` in its container.
+- **One DHCP server per network.** DCiaB is authoritative on its scopes: it tells a client asking for an address from elsewhere to start over. Make sure no other DHCP server answers on those networks.
+
+`dciab validate` refuses a scope or reservation that clashes with the config:
+
+- a range outside its subnet, or holding an address another field uses (the gateway, the bootstrap and DNS service addresses, hypervisor hosts, cluster VIPs, node ranges and pools);
+- scope subnets that overlap each other, part of the node network, or a pod, service, storage or Metal3 network;
+- a reservation outside every scope's subnet, inside a range, on an address another field uses, or with a MAC, name or address another reservation has. A hypervisor host's own address is allowed, with that host's `bootMACAddress`.
+
+`mode: proxy` is in the schema but not built: there, the site's DHCP keeps handing out addresses and DCiaB would answer only PXE clients, with boot options. `validate` refuses it until PXE exists (#402). In `r1beta` the scopes and reservations move to Kea on MGMT, or to the site's DHCP ([ROADMAP.md](ROADMAP.md)).
 
 ## What it adds to the host, and taking it away
 

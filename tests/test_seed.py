@@ -982,7 +982,8 @@ def test_services_prints_elapsed_time_per_step():
     assert r.stdout.split("\n") == ["", "== services: a", "work", "== services: a done in 0s", "",
                                     "== services: b", "== services: b done in 0s",
                                     "dciab services: stopped after 'b' (--until)", ""]
-    assert step.rstrip().endswith("helper check\nstep_done")
+    # The ready step's checks (DNS, NTP, HTTP, then Kea's) end with its elapsed time.
+    assert "step ready\nhelper check\n" in step and step.rstrip().endswith("\nfi\nstep_done")
 
 
 # Lab run 46603595698: the second dciab seed failed on the lab runner's podman 5, where a --format

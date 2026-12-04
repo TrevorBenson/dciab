@@ -13,10 +13,19 @@ from conftest import ROOT, load_example
 from dciab_services import cli, probe, render
 
 IMAGES = {"coredns": "example/coredns@sha256:aa", "caddy": "example/caddy@sha256:bb",
-          "chronyBase": "example/rocky@sha256:cc", "chrony": "example/day0-chrony:4.6-x@sha256:dd"}
+          "chronyBase": "example/rocky@sha256:cc", "chrony": "example/day0-chrony:4.6-x@sha256:dd",
+          "kea": "example/kea-dhcp4:3.0@sha256:ee"}
 
 
 def bare():
+    """proxmox-bare without its DHCP block: the DNS, NTP and HTTP tests below predate it."""
+    doc = copy.deepcopy(load_example("proxmox-bare"))
+    doc["spec"].pop("dhcp")
+    return doc
+
+
+def with_dhcp():
+    """proxmox-bare as it ships, Day 0 DHCP included."""
     return copy.deepcopy(load_example("proxmox-bare"))
 
 
@@ -487,3 +496,137 @@ def test_print_gets_past_the_config_check_with_a_held_host(tmp_path, kind):
     assert "6 IN PTR pve01.dc3.example.com." in r.stdout
     v = subprocess.run([str(ROOT / "dciab"), "validate", str(cfg)], capture_output=True, text=True)
     assert v.returncode == 1                       # validate still refuses it
+
+
+# Day 0 DHCP (spec.dhcp, ADR 0001 amendment 3): Kea in the pod
+
+
+def kea(doc=None, nic="eth0"):
+    import json
+    return json.loads(render.kea_conf(doc or with_dhcp(), nic))["Dhcp4"]
+
+
+def test_dhcp_is_off_unless_spec_dhcp_is_set():
+    assert render.dhcp(bare()) is None
+    assert render.dhcp(with_dhcp())["mode"] == "server"
+    files = files_for(bare())
+    assert not any(f.startswith("kea") for f in files)
+    assert "67/udp" not in render.ports(bare())
+    assert render.network(bare())["dhcp"] is False
+    # DNS-only sites never run it (validate refuses spec.dhcp without spec.hypervisors).
+    doc = existing()
+    doc["spec"]["dhcp"] = with_dhcp()["spec"]["dhcp"]
+    assert render.dhcp(doc) is None
+
+
+def test_proxy_mode_is_refused_by_the_renderer_too():
+    doc = with_dhcp()
+    doc["spec"]["dhcp"] = {"mode": "proxy", "proxy": {"subnets": ["10.30.110.0/24"]}}
+    with pytest.raises(render.ServicesError, match="isn't built yet"):
+        render.dhcp(doc)
+
+
+def test_kea_serves_the_node_scope_with_the_config_defaults():
+    d = kea()
+    assert d["interfaces-config"]["interfaces"] == ["eth0/10.30.110.5"]
+    assert d["interfaces-config"]["dhcp-socket-type"] == "raw"
+    assert d["authoritative"] is True
+    assert d["lease-database"] == {"type": "memfile", "persist": True, "name": "/var/lib/kea/kea-leases4.csv",
+                                   "lfc-interval": 3600}
+    [subnet] = d["subnet4"]
+    assert subnet["subnet"] == "10.30.110.0/24"
+    assert subnet["pools"] == [{"pool": "10.30.110.100 - 10.30.110.149"}]
+    assert subnet["valid-lifetime"] == 3600
+    options = {o["name"]: o["data"] for o in subnet["option-data"]}
+    assert options == {"routers": "10.30.110.1", "domain-name-servers": "10.30.110.53, 10.30.110.54",
+                       "domain-name": "dc3.example.com"}
+    assert subnet["reservations"] == [{"hw-address": "b8:ca:3a:02:00:01", "ip-address": "10.30.110.60",
+                                       "hostname": "console01"}]
+
+
+def test_kea_scope_overrides_and_a_relayed_scope():
+    doc = with_dhcp()
+    d = doc["spec"]["dhcp"]
+    d["scopes"][0].update(dnsServers=["10.30.0.53"], domain="boot.example.com", leaseTime=600)
+    d["scopes"].append({"subnet": "10.30.0.0/24", "range": "10.30.0.100-10.30.0.199", "router": "10.30.0.1"})
+    d["reservations"].append({"mac": "B8:CA:3A:02:00:02", "name": "bmc-spare", "address": "10.30.0.50"})
+    node, remote = kea(doc)["subnet4"]
+    assert {o["name"]: o["data"] for o in node["option-data"]} == {
+        "routers": "10.30.110.1", "domain-name-servers": "10.30.0.53", "domain-name": "boot.example.com"}
+    assert node["valid-lifetime"] == 600
+    assert [r["hostname"] for r in node["reservations"]] == ["console01"]
+    assert {o["name"]: o["data"] for o in remote["option-data"]}["routers"] == "10.30.0.1"
+    assert remote["reservations"] == [{"hw-address": "b8:ca:3a:02:00:02", "ip-address": "10.30.0.50",
+                                       "hostname": "bmc-spare"}]
+    # Subnet IDs follow the subnet, not its place in the list: leases name them.
+    d["scopes"].reverse()
+    assert {s["subnet"]: s["id"] for s in kea(doc)["subnet4"]} == {
+        node["subnet"]: node["id"], remote["subnet"]: remote["id"]}
+
+
+def test_the_bootstrap_interface_mac_is_looked_up_like_services_sh_does(tmp_path):
+    for name, mac in (("eth0", "52:54:00:00:00:01"), ("eth1", "b8:ca:3a:00:00:05"), ("eth1.110", "b8:ca:3a:00:00:05")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "address").write_text(mac + "\n")
+    doc = with_dhcp()
+    assert render.interface_name(doc, str(tmp_path)) == "eth1"
+    doc["spec"]["bootstrap"]["interface"] = "B8:CA:3A:00:00:99"
+    assert render.interface_name(doc, str(tmp_path)) == "B8:CA:3A:00:00:99"   # preflight stops on it
+    doc["spec"]["bootstrap"]["interface"] = "ens3"
+    assert render.interface_name(doc, str(tmp_path)) == "ens3"
+
+
+def test_kea_joins_the_pod_with_net_raw_and_its_leases_dir():
+    files = render.render(with_dhcp(), IMAGES, "localhost/dciab/day0-chrony:x", "/state/services",
+                          "/state/isos", "/state/host-isos", nic="dciab0")
+    assert '"dciab0/10.30.110.5"' in files["kea/kea-dhcp4.conf"]
+    pod = yaml.safe_load(files["pod.yaml"])
+    [c] = [c for c in pod["spec"]["containers"] if c["name"] == "kea"]
+    assert c["image"] == IMAGES["kea"]
+    assert c["securityContext"]["capabilities"] == {"add": ["NET_RAW"]}
+    assert c["command"][-1] == "rm -f /run/kea/*.pid && exec /usr/sbin/kea-dhcp4 -c /etc/kea/kea-dhcp4.conf"
+    mounts = {m["name"]: m for m in c["volumeMounts"]}
+    assert mounts["kea"]["mountPath"] == "/etc/kea" and mounts["kea"]["readOnly"] is True
+    assert mounts["kea-leases"]["mountPath"] == "/var/lib/kea" and "readOnly" not in mounts["kea-leases"]
+    vols = {v["name"]: v["hostPath"] for v in pod["spec"]["volumes"]}
+    # Both image VOLUMEs (/etc/kea, /var/lib/kea) are covered, so podman makes no anonymous volume.
+    assert vols["kea"] == {"path": "/state/services/kea", "type": "Directory"}
+    assert vols["kea-leases"] == {"path": "/state/services/kea-leases", "type": "DirectoryOrCreate"}
+    assert render.ports(with_dhcp())[-1] == "67/udp"
+    assert cli.pod_images(with_dhcp(), IMAGES)[-1] == IMAGES["kea"]
+
+
+def test_a_reservation_gets_dns_records():
+    zones = render.zones(with_dhcp())
+    assert "console01 IN A 10.30.110.60" in zone_lines(zones["dc3.example.com"])
+    assert "60 IN PTR console01.dc3.example.com." in zone_lines(zones["110.30.10.in-addr.arpa"])
+    # A hypervisor host's own reservation adds nothing; under another name it adds no second PTR.
+    doc = with_dhcp()
+    doc["spec"]["dhcp"]["reservations"] = [
+        {"mac": "b8:ca:3a:01:03:01", "name": "pve01", "address": "10.30.110.6"},
+        {"mac": "b8:ca:3a:01:03:02", "name": "pve02-install", "address": "10.30.110.7"}]
+    zones = render.zones(doc)
+    forward = zone_lines(zones["dc3.example.com"])
+    assert forward.count("pve01 IN A 10.30.110.6") == 1 and "pve02-install IN A 10.30.110.7" in forward
+    assert [p for p in zone_lines(zones["110.30.10.in-addr.arpa"]) if p.startswith("7 ")] == [
+        "7 IN PTR pve02.dc3.example.com."]
+
+
+def test_dropped_dhcp_removes_keas_config_but_keeps_its_leases(tmp_path):
+    conf = tmp_path / "services"
+    cli.write(files_for(with_dhcp()), conf)
+    (conf / "kea-leases").mkdir()
+    (conf / "kea-leases" / "kea-leases4.csv").write_text("address,hwaddr\n")
+    changed = cli.write(files_for(bare()), conf)
+    assert "kea/kea-dhcp4.conf (removed)" in changed
+    assert (conf / "kea-leases" / "kea-leases4.csv").exists()
+
+
+def test_print_shows_the_dhcp_plan(tmp_path):
+    cfg = bare_site(tmp_path)
+    r = run(cfg, "--print")
+    assert r.returncode == 0, r.stderr
+    assert "DHCP:        Kea on b8:ca:3a:00:00:05 from 10.30.110.5" in r.stdout
+    assert "--- " + str(tmp_path / ".dciab/state/services/kea/kea-dhcp4.conf") in r.stdout
+    assert '"pool": "10.30.110.100 - 10.30.110.149"' in r.stdout
+    assert "console01 IN A 10.30.110.60" in r.stdout

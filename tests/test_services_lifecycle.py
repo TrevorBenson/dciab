@@ -510,8 +510,11 @@ def test_record_file_is_private(tmp_path, host):
 
 
 def test_wanted_ports_follow_the_config():
-    assert render.ports(bare()) == ["53/udp", "53/tcp", "80/tcp", "123/udp"]
-    no_ntp = bare()
+    assert render.ports(bare()) == ["53/udp", "53/tcp", "80/tcp", "123/udp", "67/udp"]   # the example has spec.dhcp
+    no_dhcp = bare()
+    del no_dhcp["spec"]["dhcp"]
+    assert render.ports(no_dhcp) == ["53/udp", "53/tcp", "80/tcp", "123/udp"]
+    no_ntp = no_dhcp
     no_ntp["spec"]["time"] = {"servedBy": "site", "servers": ["10.30.0.123"]}
     assert render.ports(no_ntp) == ["53/udp", "53/tcp", "80/tcp"]
     assert render.ports(load_example("proxmox")) == ["53/udp", "53/tcp"]

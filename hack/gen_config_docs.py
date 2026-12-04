@@ -54,6 +54,7 @@ SECTION_DOCS: Dict[str, List[Tuple[str, str]]] = {
                   ("adr/0010-failure-domains.md", "ADR 0010: failure domains")],
     "hypervisors": [("HYPERVISORS.md", "dciab hypervisors"),
                     ("adr/0001-day0-hypervisors-and-services.md", "ADR 0001: Day 0 hypervisors")],
+    "dhcp": [("SERVICES.md", "dciab services"), ("adr/0001-day0-hypervisors-and-services.md", "ADR 0001, amendment 3")],
     "workloadClusters": [("../charts/capi-cluster/README.md", "the capi-cluster chart"),
                          ("adr/0008-provider-pattern.md", "ADR 0008, decision 4: storage for workload clusters"),
                          ("VERSIONING.md", "Versioning: class revisions")],
