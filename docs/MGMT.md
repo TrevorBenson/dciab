@@ -9,13 +9,7 @@ $ sudo ./dciab mgmt dciab.yaml --state <state> --until values
 
 It runs as the state folder's owner (root, after `dciab seed`), with the payload's tools (clusterctl, kubectl, helm) first in PATH.
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--state DIR` | `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the appliance | The state folder `dciab seed` used ([STATE.md](STATE.md)) |
-| `--bootstrap-kubeconfig FILE` | `<state>/bootstrap.kubeconfig` | The bootstrap cluster `dciab seed` made |
-| `--trust-bundle FILE` | `<state>/pki/trust-bundle.pem` | What MGMT's nodes trust: the platform CA |
-| `--payload DIR` | the archive's `payload/` when it exists | Every chart and manifest comes from it instead of the internet |
-| `--until STEP` | | Stop after this step |
+Its options and their defaults: [CLI.md](CLI.md#dciab-mgmt). Give it the same `--state` as `dciab seed` ([STATE.md](STATE.md)): it finds the bootstrap cluster's kubeconfig and the platform CA's trust bundle there. With the archive's payload, every chart and manifest comes from it instead of the internet.
 
 Nodes get `DCIAB_NODE_WAIT_MINUTES` to register (default 20; 45 on vSphere, where each control plane node joins only after the cloud provider has initialized the one before).
 

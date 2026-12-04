@@ -8,7 +8,7 @@ $ sudo ./dciab hypervisors dciab.yaml                  # every host
 $ sudo ./dciab hypervisors dciab.yaml --host pve02 --until media
 ```
 
-Options: `--state DIR` (default `.dciab/state` next to the config, or `/var/lib/dciab/work/state` on the bootstrap appliance; the same folder `dciab services` uses), `--host NAME` (repeatable), `--reinstall NAME` (repeatable: wipe and reinstall that host even if it's installed), `--first-install NAME` (repeatable: install that host when nothing shows whether it holds an install; see [the reinstall guard](#the-reinstall-guard)), `--until STEP`, `--iso FILE` (the base installer ISO's file name in the ISOs folder; default the file name of the Proxmox VE ISO in `bundle.lock`), `--isos DIR` (the ISOs folder; default as for `dciab services`), `--timeout SECONDS` (per host, for `wait`; default 3600), `--attach-timeout SECONDS` (how long `media` waits for the CD slot to show the ISO; default 60; see [the attach check](#the-attach-check)), `--age-identity FILE` (an age identity for one of `spec.bootstrap.recipients`: `post` opens a generated root password with it, and the CAPMOX token's sealed copy to write it where `tokenSecret` points when that file is missing or stale).
+Its options and their defaults: [CLI.md](CLI.md#dciab-hypervisors). Use the same `--state` as `dciab services` ([STATE.md](STATE.md)). `--reinstall` and `--first-install` are explained in [the reinstall guard](#the-reinstall-guard), `--attach-timeout` in [the attach check](#the-attach-check).
 
 > [!WARNING]
 > Hosts this step installs aren't clustered yet, so they are one [failure domain](GLOSSARY.md#placement-and-recovery). Every MGMT, INFRA and workload VM runs on the template's host, and losing that host stops the platform. Say so in the config with `failureDomains.notHighlyAvailable.reason` ([ADR 0010](adr/0010-failure-domains.md), decision 7).
@@ -78,7 +78,7 @@ Rules `dciab validate` checks for `tagged`: `network.nodes.vlan` isn't 1 (VLAN 1
 
 ## The attach check
 
-A BMC can accept the request to attach an ISO and then fail to mount it, for example when it can't reach the bootstrap host's URL. So after attaching, `media` reads the CD slot until it shows the host's ISO, for up to `--attach-timeout` seconds (default 60). BMCs echo the image back in different forms, so the slot counts as showing the ISO when it is inserted and:
+A BMC can accept the request to attach an ISO and then fail to mount it, for example when it can't reach the bootstrap host's URL. So after attaching, `media` reads the CD slot until it shows the host's ISO, for up to `--attach-timeout` seconds ([CLI.md](CLI.md#dciab-hypervisors) has its default). BMCs echo the image back in different forms, so the slot counts as showing the ISO when it is inserted and:
 
 - its `Image` is the same URL, or the same after normalising: scheme and host in any case, credentials and a default port (80, 443) dropped, a trailing slash ignored; or
 - it names no usable URL, and its `ImageName` (or an `Image` that is only a file name, a path or a malformed URL) is the ISO's file name.

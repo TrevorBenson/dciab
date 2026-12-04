@@ -304,10 +304,64 @@ def test_state_help_is_the_same_everywhere():
 
 
 def test_long_usage_wraps_onto_one_form():
-    """A usage line that doesn't start with "dciab " continues the form before it."""
+    """A usage line that doesn't start with "dciab " continues the form before it. The page keeps
+    the wrapping (#385), the continuation under the form's first argument."""
     p = argparse.ArgumentParser(prog="dciab x", usage="dciab x <config> [--a A]\n         [--b B]\n"
                                                       "       dciab x <config> --c")
-    assert gen.from_parser(p).forms == ["dciab x <config> [--a A] [--b B]", "dciab x <config> --c"]
+    usage = gen.from_parser(p)
+    assert usage.forms == ["dciab x <config> [--a A] [--b B]", "dciab x <config> --c"]
+    assert usage.lines == ["dciab x <config> [--a A]", "        [--b B]", "dciab x <config> --c"]
+
+
+def _page_usage(name):
+    text = (ROOT / "docs" / "CLI.md").read_text(encoding="utf-8")
+    block = text.split(f"### `dciab {name}`", 1)[1].split("```text\n", 1)[1].split("\n```", 1)[0]
+    return block.splitlines()
+
+
+def test_page_keeps_long_usage_forms_wrapped():
+    """#385: the page prints a usage form wrapped as --help does, never joined into one long line;
+    joined again, its lines are the parser's forms."""
+    for cmd in COMMANDS:
+        lines = _page_usage(cmd.name)
+        assert lines == gen.usage_of(cmd).lines
+        joined = []
+        for ln in lines:
+            if ln.startswith("dciab "):
+                joined.append(ln)
+            else:
+                joined[-1] += " " + ln.strip()
+        assert joined == gen.usage_of(cmd).forms
+    assert len(_page_usage("hypervisors")) > 1
+    assert max(len(ln) for c in COMMANDS for ln in _page_usage(c.name)) <= 120
+
+
+def test_whole_number_defaults_are_ints():
+    """#385: a whole-number default is written as one, so --help and the page both show 3600, not
+    3600.0 (argparse prints the default as str() gives it; the page takes it from the same value)."""
+    for cmd, a in _parser_actions():
+        if isinstance(a.default, float):
+            assert not a.default.is_integer(), \
+                f"dciab {cmd.name} {a.option_strings}: write the default {a.default} as {int(a.default)}"
+    page = (ROOT / "docs" / "CLI.md").read_text(encoding="utf-8")
+    assert not re.search(r"\(default: `\d+\.0`\)", page)
+
+
+STEP_PAGES = {c.name: c.page[0] for c in gen.STEPS}
+
+
+@pytest.mark.parametrize("name", sorted(STEP_PAGES))
+def test_step_pages_link_to_the_reference_instead_of_repeating_it(name):
+    """#383: a step's own page links to its CLI.md section for the options and their defaults,
+    and repeats neither an options table nor a usage form, which nothing would keep in sync."""
+    page = ROOT / "docs" / STEP_PAGES[name]
+    text = page.read_text(encoding="utf-8")
+    assert f"CLI.md#dciab-{name}" in text, f"{page.name}: link the options to CLI.md#dciab-{name}"
+    assert not re.search(r"^\| Option \|", text, re.M), f"{page.name}: options table; link CLI.md instead"
+    assert not re.search(r"^Options: `", text, re.M), f"{page.name}: options list; link CLI.md instead"
+    for ln in text.splitlines():
+        if re.match(r"^\$ (sudo )?\./dciab ", ln):
+            assert not re.search(r"\[--[\w-]+", ln), f"{page.name}: a usage form in an example: {ln!r}"
 
 
 if __name__ == "__main__":

@@ -448,3 +448,68 @@ def test_no_retry_waits_past_the_deadline(budget, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError) as exc:
         cid.skopeo_raw(DEBIAN, run=run, sleep=slept.append)
     assert slept == [] and len(run.calls) == 1 and not isinstance(exc.value, cid.DeadlinePassed)
+
+
+BIB = "quay.io/centos-bootc/bootc-image-builder"
+BOOTC_BASE = "ghcr.io/o/dciab-rocky-bootc-base"
+
+
+def test_node_image_inputs_are_covered_and_pinned_by_digest():
+    """#391: the bootc base and bootc-image-builder are in the gate, pinned by digest."""
+    images = cid.pinned_images(LOCK)
+    for path in cid.NODE_IMAGE_INPUTS:
+        assert path in images, path
+    assert re.search(r"@sha256:[0-9a-f]{64}$", images["nodeImages.bootc.bootcImageBuilder"])
+    base = images["nodeImages.bootc.baseImage"]
+    assert base == "" or re.search(r"@sha256:[0-9a-f]{64}$", base)
+    # The bootc base is DCiaB's own build with no upstream tag (digest only, no DRIFT_TAGS entry:
+    # left out of --drift); bootc-image-builder follows quay.io's latest.
+    assert "nodeImages.bootc.baseImage" not in cid.DRIFT_TAGS
+    assert cid.DRIFT_TAGS == {"nodeImages.bootc.bootcImageBuilder": "latest"}
+
+
+def test_gate_checks_the_node_image_inputs(monkeypatch, tmp_path, capsys):
+    lock = {"images": {}, "nodeImages": {"bootc": {"baseImage": f"{BOOTC_BASE}@{OLD}",
+                                                   "bootcImageBuilder": f"{BIB}@{OLD}"}}}
+    _lock(tmp_path, monkeypatch, lock)
+    fake = FakeRegistry({"__digests__": [OLD]})
+    monkeypatch.setattr(cid, "registry_digest", fake)
+    assert cid.main([]) == 0
+    assert f"{BIB}@{OLD}" in fake.asked and f"{BOOTC_BASE}@{OLD}" in fake.asked
+    out = capsys.readouterr().out
+    assert f"nodeImages.bootc.bootcImageBuilder: {BIB}@{OLD} ok" in out
+    # A digest quay.io no longer serves fails, as for any other pin.
+    monkeypatch.setattr(cid, "registry_digest", FakeRegistry({"__digests__": []}))
+    assert cid.main([]) == 1
+    assert "nodeImages.bootc.bootcImageBuilder" in capsys.readouterr().out
+
+
+def test_gate_an_empty_bootc_base_is_fine_an_unpinned_builder_is_not(monkeypatch, tmp_path, capsys):
+    """An empty baseImage means build.sh builds the base from the recipe; bootc-image-builder must
+    always be pinned."""
+    lock = {"images": {}, "nodeImages": {"bootc": {"baseImage": "", "bootcImageBuilder": f"{BIB}@{OLD}"}}}
+    _lock(tmp_path, monkeypatch, lock)
+    monkeypatch.setattr(cid, "registry_digest", FakeRegistry({"__digests__": [OLD]}))
+    assert cid.main([]) == 0
+    assert "nodeImages.bootc.baseImage: empty" in capsys.readouterr().out
+    lock["nodeImages"]["bootc"]["bootcImageBuilder"] = ""
+    _lock(tmp_path, monkeypatch, lock)
+    assert cid.main([]) == 1
+    assert "nodeImages.bootc.bootcImageBuilder: not pinned" in capsys.readouterr().out
+    lock["nodeImages"]["bootc"]["bootcImageBuilder"] = f"{BIB}:latest"
+    _lock(tmp_path, monkeypatch, lock)
+    monkeypatch.setattr(cid, "registry_digest", FakeRegistry({f"{BIB}:latest": NEW}))
+    assert cid.main([]) == 1
+    assert f"{BIB}:latest is not pinned; use {BIB}:latest@{NEW}" in capsys.readouterr().out
+
+
+def test_drift_follows_bootc_image_builder_latest_and_skips_the_own_base(monkeypatch, tmp_path):
+    lock = {"images": {}, "nodeImages": {"bootc": {"baseImage": f"{BOOTC_BASE}@{OLD}",
+                                                   "bootcImageBuilder": f"{BIB}@{OLD}"}}}
+    _lock(tmp_path, monkeypatch, lock)
+    fake = FakeRegistry({f"{BIB}:latest": NEW})
+    monkeypatch.setattr(cid, "registry_digest", fake)
+    report = tmp_path / "drift.md"
+    assert cid.main(["--drift", "--report", str(report)]) == 0
+    assert fake.asked == [f"{BIB}:latest"]                               # never the bootc base
+    assert f"| `nodeImages.bootc.bootcImageBuilder` | `{BIB}:latest` | `{OLD}` | `{NEW}` |" in report.read_text()

@@ -42,7 +42,7 @@ Steps, per host, in order; each is safe to re-run:
            the sealed copy when it is missing or stale (post.TokenHome)
 
 --until STEP stops after STEP. --print shows the plan and the answer files with the password
-hash masked, and changes nothing; it needs no root, except once the state folder exists: it
+hash masked, and changes nothing; it needs no root, except once the state folder is root-only: it
 reads the install records there. <state> defaults as for dciab services: .dciab/state next to
 the config, or /var/lib/dciab/work/state on the bootstrap appliance. Exit codes: 0 done, 1 a step
 failed (or the config doesn't parse or isn't valid), 2 could not run (bad arguments, an unreadable
@@ -572,9 +572,9 @@ def parser() -> argparse.ArgumentParser:
                     help="installer ISO file name in the ISOs folder (default: the bundle.lock file name)")
     ap.add_argument("--isos", metavar="DIR", help="the installer ISOs folder (default: spec.bootstrap.workDisk.path/isos, "
                                                    "else <state>/isos)")
-    ap.add_argument("--timeout", type=float, default=3600.0, metavar="SECONDS",
+    ap.add_argument("--timeout", type=float, default=3600, metavar="SECONDS",
                     help="seconds to wait for each host's install (default: %(default)s)")
-    ap.add_argument("--attach-timeout", type=_positive_seconds, default=60.0, metavar="SECONDS",
+    ap.add_argument("--attach-timeout", type=_positive_seconds, default=60, metavar="SECONDS",
                     help="seconds to wait for a BMC's CD slot to show the installer ISO after attaching it "
                          "(default: %(default)s); when it never does, the ISO is ejected and nothing is reset")
     ap.add_argument("--reinstall", action="append", default=[], metavar="NAME",
@@ -614,6 +614,29 @@ def _has_hypervisors(config: Path) -> bool:
         return False
 
 
+def root_only_state(config: Path, state: Optional[Path]) -> Optional[str]:
+    """For a --print run without root: the state folder (--state, else the default), as an
+    absolute path, when the config has spec.hypervisors and that folder can't be read. Such a
+    site's validation reads the install records there and fails closed, so a run would say the
+    config "is not valid" (#387, #400). None when there is nothing to refuse: no
+    spec.hypervisors (no records are read), or no state folder yet (nothing has run).
+    dciab hypervisors and dciab templates both ask it."""
+    if not _has_hypervisors(config):
+        return None
+    from dciab_state import find_state
+    where = state if state is not None else find_state(config)
+    try:
+        st = os.stat(where)
+    except (FileNotFoundError, NotADirectoryError):
+        return None                        # nothing has run yet: no records to read
+    except PermissionError:
+        pass                               # a parent can't be searched: it may be there, unreadable
+    else:
+        if not (stat.S_ISDIR(st.st_mode) and not os.access(where, os.R_OK | os.X_OK)):
+            return None
+    return os.path.abspath(where)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -633,23 +656,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     root = Path(args.root).resolve()
     config = config_path(args.config)
-    if args.print_only and os.geteuid() != 0 and _has_hypervisors(config):
+    if args.print_only and os.geteuid() != 0:
         # --print needs no root unless the state folder is root-only: then the install records
         # (which validation and the plan both read, failing closed) can't be read, and the plan
         # would be refused or wrong. Say so up front (#387). A config without spec.hypervisors
         # reads no records: it gets its "nothing to do" below.
-        from dciab_state import find_state
-        where = Path(args.state) if args.state else find_state(config)
-        try:
-            st = os.stat(where)
-        except (FileNotFoundError, NotADirectoryError):
-            unreadable = False             # nothing has run yet: no records to read
-        except PermissionError:
-            unreadable = True              # a parent can't be searched: it may be there, unreadable
-        else:
-            unreadable = stat.S_ISDIR(st.st_mode) and not os.access(where, os.R_OK | os.X_OK)
-        if unreadable:
-            print(f"dciab hypervisors: can't read {os.path.abspath(where)}: permission denied. --print needs "
+        where = root_only_state(config, Path(args.state) if args.state else None)
+        if where:
+            print(f"dciab hypervisors: can't read {where}: permission denied. --print needs "
                   "no root unless the state folder is root-only, as it is here (try: sudo dciab hypervisors "
                   "--print ...)", file=sys.stderr)
             return 2

@@ -58,7 +58,11 @@ WantedBy=multi-user.target
 
 
 class SeedError(Exception):
-    pass
+    """A step failed: dciab seed exits `code`, 1 unless it could not run (2, docs/CLI.md)."""
+
+    def __init__(self, message: str = "", code: int = 1):
+        super().__init__(message)
+        self.code = code
 
 
 class Settings:
