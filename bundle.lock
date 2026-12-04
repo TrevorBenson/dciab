@@ -124,9 +124,9 @@ nodeImages:
   # build/archive.py nodes copies every pinned disk into the payload and checks its sha256.
   # Empty = not published yet (a full archive refuses a missing Proxmox disk: --require-built).
   published:
-    image: ""
+    image: "ghcr.io/trevorbenson/dciab-node:v1.36.6-3e4c963f@sha256:0bd7fd8940d4bb42140a1f139d952d3030ce3440a5924cf1bb48cefaa5c1ffe2"
     disks:
-      proxmox: {ref: "", file: disk.qcow2, sha256: ""}   # imported as the Proxmox VE node template
+      proxmox: {ref: "ghcr.io/trevorbenson/dciab-node-disk:v1.36.6-3e4c963f-proxmox@sha256:35d584728c59a9371359f7fb4a8238c714724a3f2024876fcc2c719c3adef1be", file: disk.qcow2, sha256: "9b0c6008dc7406c16da6c70116b2bcef43fead4043cd9d2831e917c332ea11d4"}   # imported as the Proxmox VE node template
       vsphere: {ref: "", file: disk.vmdk, sha256: ""}    # not built yet (vSphere lane)
       metal3: {ref: "", file: disk.raw, sha256: ""}      # not built yet (Metal3, r1beta)
 
