@@ -629,10 +629,16 @@ def claimed_addresses(spec: dict) -> Tuple[List[Tuple[Path, str]], List[str]]:
 
 
 def probe_interface(spec: dict) -> Optional[str]:
-    """The interface on the node network: the bootstrap NIC, or its VLAN interface when tagged."""
+    """The interface on the node network: the bootstrap NIC, or with a tagged management VLAN its
+    VLAN interface. That is the one interface that holds spec.bootstrap.address, as dciab services
+    finds it (#412), else vlan<network.nodes.vlan>, the name the bootstrap appliance gives it
+    (dciab_bootstrap_host.setup), before the address is there. Without either, the NIC itself."""
     iface = probes.find_interface(spec["bootstrap"]["interface"])
     if iface and spec["bootstrap"].get("managementVLAN") == "tagged":
-        sub = probes.find_interface(f"{iface}.{spec['network']['nodes']['vlan']}")
+        holders = probes.address_interfaces(spec["bootstrap"]["address"])
+        if len(holders) == 1:
+            return holders[0]
+        sub = probes.find_interface(f"vlan{spec['network']['nodes']['vlan']}")
         if sub:
             return sub
     return iface

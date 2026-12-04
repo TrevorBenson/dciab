@@ -22,28 +22,33 @@
 #
 # CoreDNS, chrony (only with spec.time.servedBy: dciab), Caddy and Kea (only with spec.dhcp) run as
 # one podman pod with host networking. CoreDNS and chrony answer only on network.dnsServiceIPs,
-# Caddy only on spec.bootstrap.address, Kea on the interface that holds spec.bootstrap.address
-# (with a tagged management VLAN, the VLAN interface), from that address. A config without
-# spec.hypervisors (its servers exist already) gets CoreDNS alone, so registry.<network.domain>
-# resolves to the seed registry during bootstrap; dciab seed runs this mode in its dns step.
+# Caddy only on spec.bootstrap.address, Kea on the interface that holds spec.bootstrap.address,
+# from that address. The bootstrap interface below is spec.bootstrap.interface, or with
+# spec.bootstrap.managementVLAN: tagged the interface that holds spec.bootstrap.address (the VLAN
+# interface: vlan<id> on the bootstrap appliance). A config without spec.hypervisors (its
+# servers exist already) gets CoreDNS alone, so registry.<network.domain> resolves to the seed
+# registry during bootstrap; dciab seed runs this mode in its dns step.
 # Steps, in order; each is safe to re-run:
-#   preflight   root, tools, the config is valid; with spec.dhcp, one interface holds
-#               spec.bootstrap.address (a warning when another process holds UDP 67)
+#   preflight   root, tools, the config is valid; the bootstrap interface holds
+#               spec.bootstrap.address (with spec.dhcp or a tagged management VLAN, exactly one
+#               interface does; a warning when another process holds UDP 67)
 #   render      Corefile, zones, chrony.conf, Caddyfile, kea-dhcp4.conf and pod.yaml, staged under
 #               <state>/services/.staged (mode 600); the live files don't change yet
-#   address     network.dnsServiceIPs added to spec.bootstrap.interface
-#   firewall    firewalld ports for the pod, runtime and permanent, when firewalld runs; each
-#               scope is recorded only when this step opened it
+#   address     network.dnsServiceIPs added to the bootstrap interface
+#   firewall    firewalld ports for the pod in the bootstrap interface's zone, runtime and
+#               permanent, when firewalld runs; each scope is recorded only when this step
+#               opened it
 #   images      the pinned images present: loaded from the payload's OCI layout when there is
 #               one, else pulled. DCiaB's chrony image is one of them (day0.images.chrony,
 #               built and published by CI); it is never built here
 #   pod         the staged files move into place and the units are written together, then
 #               recorded addresses and ports this config no longer wants are removed (a changed
-#               config); the pod runs as a systemd service (Quadlet dciab-services.kube, after
-#               dciab-services-addresses.service), so it and its addresses come back after a
-#               reboot; restarted only when something changed or it isn't running. A run
-#               stopped before this step (--until, a failure) leaves the previous config's
-#               files, units and addresses, which still match each other after a reboot
+#               config, or another bootstrap interface or zone); the pod runs as a systemd
+#               service (Quadlet dciab-services.kube, after dciab-services-addresses.service),
+#               so it and its addresses come back after a reboot; restarted only when
+#               something changed or it isn't running. A run stopped before this step
+#               (--until, a failure) leaves the previous config's files, units and addresses,
+#               which still match each other after a reboot
 #   ready       DNS (forward, reverse, registry.<domain>) and NTP on each service IP, HTTP on
 #               the bootstrap address; with spec.dhcp, Kea holds UDP 67 on the bootstrap address
 #               (ss) and still does a few seconds later
@@ -136,7 +141,7 @@ step() { step_done; echo; echo "== services: $1"; current="$1"; started=$SECONDS
 finish_if() { if [[ "$until" == "$1" ]]; then step_done; echo "dciab services: stopped after '$1' (--until)"; exit 0; fi; }
 
 # Read the plan: shell assignments from the helper, which validates the config.
-MODE="" INTERFACE="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="" IMAGES=""
+MODE="" INTERFACE="" TAGGED="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="" IMAGES=""
 IMAGE_LAYOUTS="" CHRONY_IMAGE="" CONF_DIR="" ISOS_DIR="" HOST_ISOS_DIR="" POD="" PORTS="" FINGERPRINT=""
 plan="$(helper env)" || exit $?
 eval "$plan"
@@ -146,9 +151,12 @@ addr_nics() {
   ip -o -4 addr show 2>/dev/null \
     | awk -v a="$1" '{split($4, c, "/"); if (c[1] == a) {sub(/@.*/, "", $2); print $2}}' | sort -u
 }
+# With spec.dhcp or a tagged management VLAN, the services go where the address is (#412).
 dhcp_nics=""
-if [[ "$DHCP" == 1 ]]; then
+if [[ "$DHCP" == 1 || "$TAGGED" == 1 ]]; then
   dhcp_nics="$(addr_nics "$BOOTSTRAP_ADDRESS")"
+fi
+if [[ "$DHCP" == 1 ]]; then
   if [[ -n "$dhcp_nics" && "$dhcp_nics" != *$'\n'* ]]; then
     dhcp_nic="$dhcp_nics"
     # Kea's file names it, so the fingerprint again (the config's notes were shown already).
@@ -174,6 +182,20 @@ nic_name() {   # spec.bootstrap.interface is a NIC name or its MAC
     return 1
   fi
   [[ -e "/sys/class/net/$want" ]] && echo "$want"
+}
+# With a tagged management VLAN: the one interface ($2, addr_nics' lines) that holds
+# spec.bootstrap.address, which the bootstrap interface ($1, the parent NIC) carries tagged.
+tagged_nic() {
+  local parent="$1" holders="$2"
+  if [[ -z "$holders" ]]; then
+    echo "dciab services: no interface on this host holds spec.bootstrap.address $BOOTSTRAP_ADDRESS; with spec.bootstrap.managementVLAN: tagged it goes on the VLAN interface on $parent; configure the bootstrap host's network first" >&2
+    return 1
+  fi
+  if [[ "$holders" == *$'\n'* ]]; then
+    echo "dciab services: spec.bootstrap.address $BOOTSTRAP_ADDRESS is on more than one interface ($(tr '\n' ' ' <<<"$holders" | sed 's/ $//')); the services need exactly one" >&2
+    return 1
+  fi
+  echo "$holders"
 }
 has_addr() { ip -o -4 addr show dev "$1" | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$2"; }
 # The ip/prefix entries on a NIC that carry this IP (any prefix), one per line.
@@ -254,6 +276,10 @@ if (( print )); then
   echo "dciab services plan (--print: nothing is changed)"
   dns_only && echo "  mode:        DNS only (the config has no spec.hypervisors)"
   echo "  interface:   $INTERFACE ($(nic_name "$INTERFACE" || echo 'not found on this host'))"
+  if [[ "$TAGGED" == 1 ]]; then
+    one="$dhcp_nics"; [[ "$one" == *$'\n'* ]] && one=""
+    echo "  services on: ${one:-the interface that holds $BOOTSTRAP_ADDRESS (not exactly one here)} (tagged management VLAN)"
+  fi
   for ip in $SERVICE_IPS; do echo "  address:     $ip/$PREFIX (DNS$([[ "$NTP" == 1 ]] && echo ', NTP'))"; done
   dns_only || echo "  HTTP:        http://$BOOTSTRAP_ADDRESS:80 (ISOs from $ISOS_DIR, per-host ISOs from $HOST_ISOS_DIR)"
   [[ "$DHCP" == 1 ]] && echo "  DHCP:        Kea from $BOOTSTRAP_ADDRESS on ${dhcp_nic:-the interface that holds it (not exactly one here)} (leases in $CONF_DIR/kea-leases)"
@@ -274,13 +300,18 @@ for tool in podman ip flock python3; do
   command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
 nic="$(nic_name "$INTERFACE")" || die "no network interface matches spec.bootstrap.interface ($INTERFACE)"
+if [[ "$TAGGED" == 1 ]]; then
+  # The VLAN interface on $nic holds the address (vlan<id> on the bootstrap appliance): the
+  # service IPs, the firewalld zone and Kea all go there.
+  nic="$(tagged_nic "$nic" "$dhcp_nics")" || exit 1
+fi
 if [[ "$DHCP" == 1 ]]; then
   command -v ss >/dev/null || die "ss is not on PATH (iproute2): the ready step checks Kea's socket with it"
   # Kea listens where the address is, and refuses to start on an interface without it.
   [[ -n "$dhcp_nics" ]] || die "no interface on this host holds spec.bootstrap.address $BOOTSTRAP_ADDRESS; configure the bootstrap host's network first"
   [[ -n "$dhcp_nic" ]] || die "spec.bootstrap.address $BOOTSTRAP_ADDRESS is on more than one interface ($(tr '\n' ' ' <<<"$dhcp_nics")); Kea needs exactly one"
-  if [[ "$dhcp_nic" != "$nic" ]]; then
-    echo "dciab services: warning: spec.bootstrap.address is on $dhcp_nic, not $nic; Kea listens on $dhcp_nic, the DNS service IPs still go on $nic (#412)" >&2
+  if [[ "$dhcp_nic" != "$nic" ]]; then   # untagged only: a tagged site's $nic is $dhcp_nic
+    echo "dciab services: warning: spec.bootstrap.address is on $dhcp_nic, not $nic; Kea listens on $dhcp_nic, the DNS service IPs still go on $nic" >&2
   fi
   others="$(ss -H -ulnp 'sport = :67' 2>/dev/null | python3 -m dciab_services.probe dhcp-others || true)"
   if [[ -n "$others" ]]; then
@@ -315,7 +346,7 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then
 fi
 finish_if render
 
-firewalld_zone() {   # the bootstrap NIC's zone, or nothing when firewalld isn't running
+firewalld_zone() {   # the bootstrap interface's zone, or nothing when firewalld isn't running
   if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     firewall-cmd --get-zone-of-interface="$1" 2>/dev/null || firewall-cmd --get-default-zone
   fi

@@ -623,6 +623,51 @@ def test_kea_listens_on_the_interface_that_holds_the_bootstrap_address(tmp_path)
     assert "Kea needs exactly one" in step
 
 
+def _tagged_nic(tmp_path, holders):
+    script = "BOOTSTRAP_ADDRESS=10.30.110.5\n" + _step_funcs("tagged_nic") + 'tagged_nic eth1 "$HOLDERS"\n'
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin", "HOLDERS": holders})
+
+
+def test_a_tagged_site_puts_its_services_where_the_bootstrap_address_is(tmp_path):
+    """With spec.bootstrap.managementVLAN: tagged the address is on vlan<id>, not on the NIC that
+    spec.bootstrap.interface names: the DNS service IPs, the firewalld zone the ports open in
+    and the units all use the interface that holds it (#412)."""
+    r = _tagged_nic(tmp_path, "vlan110")
+    assert r.returncode == 0 and r.stdout == "vlan110\n", r.stderr
+    r = _tagged_nic(tmp_path, "")
+    assert r.returncode == 1 and "no interface on this host holds spec.bootstrap.address 10.30.110.5" in r.stderr
+    assert "the VLAN interface on eth1" in r.stderr
+    r = _tagged_nic(tmp_path, "eth3\nvlan110")
+    assert r.returncode == 1 and "more than one interface (eth3 vlan110)" in r.stderr
+    step = (ROOT / "lib" / "steps" / "services.sh").read_text()
+    # The preflight picks it before anything uses $nic: the zone, the address step, apply's
+    # --nic (units and prune) all follow.
+    pick = step.index('nic="$(tagged_nic "$nic" "$dhcp_nics")"')
+    for use in ('zone="$(firewalld_zone "$nic")"', 'add_service_ips "$nic"', 'apply=(--nic "$nic" --zone "$zone")'):
+        assert step.index(use) > pick, use
+    assert 'if [[ "$DHCP" == 1 || "$TAGGED" == 1 ]]; then' in step
+    # #410's stopgap warning is gone for tagged sites: Kea and the services share the interface.
+    assert "Kea listens on $dhcp_nic, the DNS service IPs still go on $nic (#412)" not in step
+    assert render.network(with_dhcp())["tagged"] is False
+
+
+def test_print_shows_where_a_tagged_site_puts_its_services(tmp_path):
+    cfg = bare_site(tmp_path)
+    doc = yaml.safe_load(cfg.read_text())
+    doc["spec"]["bootstrap"]["managementVLAN"] = "tagged"
+    cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
+    fake = _fake(tmp_path, "ip", f"cat <<'EOF'\n{IP_TAGGED}EOF\n")
+    r = run(cfg, "--print", env_extra={"PATH": f"{fake}:{os.environ['PATH']}"})
+    assert r.returncode == 0, r.stderr
+    assert "services on: vlan110 (tagged management VLAN)" in r.stdout
+    assert "DHCP:        Kea from 10.30.110.5 on vlan110 " in r.stdout
+    # Untagged: no such line, as before.
+    r = run(bare_site(tmp_path / "u"), "--print", env_extra={"PATH": f"{fake}:{os.environ['PATH']}"})
+    assert r.returncode == 0, r.stderr
+    assert "services on:" not in r.stdout
+
+
 def test_kea_retries_sockets_every_5_seconds():
     """Kea retries a socket it can't open every 5 s instead of exiting: without retries the pod's
     restart policy restarted it about 15 times a second while the cause lasted (#410 verification).
