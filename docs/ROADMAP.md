@@ -30,8 +30,8 @@ Moving clusters between platforms (vSphere to Proxmox VE or back) joins `r1` onl
 - [x] `capi-cluster` chart
 - [x] `dciab cluster-values`: capi-cluster values for MGMT, INFRA and workload clusters, generated from the site config
 - [x] ClusterClass end-to-end test: CAPI and all providers on kind, one Cluster per class, generated objects verified (no infrastructure)
-- [ ] Archive build pipeline (`build/README.md` in the source repository; not shipped in the archive): image inventory, image pull, charts, providers, binaries, checksums, SBOMs, packaging and signing (`dciab verify-archive`) done; node disks (`archive.py nodes`) built, pending the first published pin
-- [ ] A release workflow that tags `v`+`VERSION` (`vN.0.0-alpha.M`, `vN.0.0-beta.M`, `vN.0.0`) and creates the GitHub release named `rNalphaM`, `rNbetaM` or `rN` ([VERSIONING.md](VERSIONING.md), [RELEASING.md](RELEASING.md)). Dispatch only, dry run by default. Built; first dry run on `main` pending (it needs the published Proxmox VE node disk pinned); no release cut yet
+- [x] Archive build pipeline (`build/README.md` in the source repository; not shipped in the archive): image inventory, image pull, charts, providers, binaries, checksums, SBOMs, packaging and signing (`dciab verify-archive`), and the node disks (`archive.py nodes`) from their published pins
+- [x] A release workflow that tags `v`+`VERSION` (`vN.0.0-alpha.M`, `vN.0.0-beta.M`, `vN.0.0`) and creates the GitHub release named `rNalphaM`, `rNbetaM` or `rN` ([VERSIONING.md](VERSIONING.md), [RELEASING.md](RELEASING.md)). Dispatch only, dry run by default. Built, and its dry run on `main` builds, signs and verifies the full archive; no release cut yet
 
 ### Node images and the first cluster
 
@@ -79,7 +79,7 @@ Decided in [ADR 0001](adr/0001-day0-hypervisors-and-services.md).
 - [x] `dciab status`: read-only report of the Day 0 pod (full, or DNS-only from seed, with its DNS answer checked), the platform CA and registry certificate, the seed registry, the bootstrap cluster and where MGMT's Cluster lives
 - [x] `dciab seed`: platform CA (generated with its key age-encrypted, or imported), read-only Zot loaded from the payload, kind pulling through it, providers and ClusterClasses from the payload, DNS for `registry.<domain>`; `--remove` undoes it on the host ([SEED.md](SEED.md))
 - [x] Minimal INFRA for Day 0: none. Neither Day 0 nor the pivot needs an INFRA service: MGMT may depend only on the site and the bootstrap host (ADR 0008, decision 2), which keeps serving its images and DNS (and time, unless the site serves it) until `r1beta` ([MGMT.md](MGMT.md#what-mgmt-needs-from-infra-nothing))
-- [ ] `dciab mgmt`: builds MGMT, installs Cilium and the providers, and moves Cluster API into MGMT; picks up `dciab seed`'s kubeconfig and trust bundle and runs offline from the payload (CI runs seed then mgmt up to the Cluster; not yet proven on real infrastructure). On vSphere, the cloud provider (CPI) is installed before Cilium (`addons/vsphere-cpi`, the `cpi` step)
+- [x] `dciab mgmt`: builds MGMT, installs Cilium and the providers, and moves Cluster API into MGMT; picks up `dciab seed`'s kubeconfig and trust bundle and runs offline from the payload (CI runs seed then mgmt up to the Cluster; and the lab CI runs it end to end on Proxmox VE). On vSphere, the cloud provider (CPI) is installed before Cilium (`addons/vsphere-cpi`, the `cpi` step)
 
 ### vSphere lane (best-effort in `r1alpha`, required in `r1beta`)
 
