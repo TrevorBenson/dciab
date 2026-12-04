@@ -120,7 +120,7 @@ EMULATED = "This branch's chrony and proxmox-auto-install-assistant images (root
     # The tag script succeeds, so the step reaches k8s; python -c fails: no kubernetes.version.
     ("lab-node-image.yml", "image", "Tag", 'echo "k8s=$k8s" >> "$GITHUB_OUTPUT"', [], ["hack/lab/node-image-id.sh"], NO_K8S),
 ], ids=["pve-assistant", "day0-chrony", "charts-crds", "charts-helm", "redfish", "emulated-chrony",
-        "emulated-assistant", "node-image-tag", "node-image-k8s", "runner-image-tag"])
+        "emulated-assistant", "node-image-tag", "runner-image-tag", "node-image-k8s"])
 def test_a_failed_command_fails_the_step_and_writes_nothing(tmp_path, workflow, job, name, out, fail, ok, lock):
     run = _step(workflow, job, name)["run"]
     assert out in run
@@ -166,3 +166,18 @@ def test_the_pve_assistant_tag_is_written_when_the_build_prints_one(tmp_path):
                        env={**os.environ, "GITHUB_OUTPUT": str(target)})
     assert r.returncode == 0, r.stderr
     assert target.read_text() == "tag=localhost/dciab/pve-assistant:x\n"
+
+
+def test_runner_image_tag_step_refuses_an_empty_tag(tmp_path):
+    """The tag script exiting 0 with no output fails the step and writes nothing (#415)."""
+    run = _step("lab-runner-image.yml", "image", "Tag")["run"]
+    work = tmp_path / "work"
+    fake = work / "hack/lab/runner-image-id.sh"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    out = tmp_path / "out"
+    out.write_text("")
+    r = subprocess.run(["bash", "-e", "-c", run], cwd=work, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(out)})
+    assert r.returncode != 0 and out.read_text() == ""

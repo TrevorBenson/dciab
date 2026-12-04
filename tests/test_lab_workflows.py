@@ -1140,7 +1140,9 @@ def test_runner_image_build_and_publish_wait_on_the_skip():
     assert steps[names.index("Publish (main only; each tag once)")]["if"] == f"{skip} && github.ref == 'refs/heads/main'"
     # Every step that runs something before the skip is decided is quick: no build, no sudo but the logout.
     for step in steps[:names.index("Already published?")]:
-        assert "build.sh" not in step.get("run", ""), step.get("name")
+        run = step.get("run", "")
+        assert "build.sh" not in run, step.get("name")
+        assert "sudo" not in run or step.get("name") == "Forget root's saved GHCR login", step.get("name")
 
 
 @pytest.mark.parametrize("skopeo,oras,expect", [
