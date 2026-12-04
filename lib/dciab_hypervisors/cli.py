@@ -42,7 +42,7 @@ Steps, per host, in order; each is safe to re-run:
            the sealed copy when it is missing or stale (post.TokenHome)
 
 --until STEP stops after STEP. --print shows the plan and the answer files with the password
-hash masked, and changes nothing; it needs no root, except once the state folder exists: it
+hash masked, and changes nothing; it needs no root, except once the state folder is root-only: it
 reads the install records there. <state> defaults as for dciab services: .dciab/state next to
 the config, or /var/lib/dciab/work/state on the bootstrap appliance. Exit codes: 0 done, 1 a step
 failed (or the config doesn't parse or isn't valid), 2 could not run (bad arguments, an unreadable

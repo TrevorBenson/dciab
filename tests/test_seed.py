@@ -1141,7 +1141,7 @@ def test_preflight_maps_an_unreadable_config_to_exit_2(tmp_path, monkeypatch, ca
                                        stderr="dciab validate: cannot read x.yaml: Permission denied\n")
     with pytest.raises(plan.SeedError) as exc:
         cli.step_preflight(ROOT, tmp_path / "x.yaml", payload)
-    assert exc.value.code == 2 and "cannot read the config" in str(exc.value)
+    assert exc.value.code == 2 and "dciab validate could not run" in str(exc.value)
     assert "not valid" not in str(exc.value)
     assert "Permission denied" in capsys.readouterr().err          # validate's own message is shown
 
@@ -1166,12 +1166,12 @@ def test_seed_exits_with_the_preflight_code_before_reading_the_config(tmp_path, 
     monkeypatch.setattr(cli, "load_settings", unreadable)
 
     def preflight(*a):
-        raise plan.SeedError("cannot read the config x (dciab validate exited 2; see above)", code=2)
+        raise plan.SeedError("dciab validate could not run on x (exit 2; its message is above)", code=2)
     monkeypatch.setattr(cli, "step_preflight", preflight)
     cfg = tmp_path / "dciab.yaml"
     cfg.write_text("spec: {}\n")
     assert cli.main([str(cfg), "--root", str(tmp_path), "--state", str(tmp_path / "s")]) == 2
-    assert "dciab seed: cannot read the config" in capsys.readouterr().err
+    assert "dciab seed: dciab validate could not run" in capsys.readouterr().err
     monkeypatch.setattr(cli, "step_preflight", lambda *a: (_ for _ in ()).throw(plan.SeedError("not valid")))
     assert cli.main([str(cfg), "--root", str(tmp_path), "--state", str(tmp_path / "s")]) == 1
 

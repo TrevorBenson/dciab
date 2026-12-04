@@ -35,7 +35,7 @@ even then, it stays while a kind cluster dciab-bootstrap, a dciab-registry conta
 dciab-services pod is still on the host, recorded or not.
 
 Exit codes: 0 done, 1 a step failed (including a config that doesn't parse or isn't valid), 2 could
-not run (including a config dciab validate can't read).
+not run (including when dciab validate can't run).
 """
 
 from __future__ import annotations
@@ -177,7 +177,7 @@ def step_preflight(root: Path, config: Path, payload: Path, state: Optional[Path
     # As dciab validate's own codes (docs/CLI.md, Exit codes): 2 is "could not run", an
     # unreadable config; 1 is a config that doesn't parse or isn't valid.
     if result.returncode == 2:
-        raise SeedError(f"cannot read the config {config} (dciab validate exited 2; see above)", code=2)
+        raise SeedError(f"dciab validate could not run on {config} (exit 2; its message is above)", code=2)
     if result.returncode != 0:
         raise SeedError("the config is not valid; fix it first (dciab validate)")
     say("preflight: ok")
