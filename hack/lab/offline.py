@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""The lab's offline proof (#418): the nftables ruleset that cuts DCiaB's own egress, and the
-verdict on what it refused. hack/lab/offline.sh runs both; this file only builds and reads.
+"""The offline proof (#418): the nftables ruleset that cuts DCiaB's own egress, and the verdict
+on what it refused. hack/lab/offline.sh runs both; this file only builds and reads.
 
   offline.py rules --network FILE --uplink DEV [--uplink DEV...] [--pve-url URL] [--resolver IP...]
+  offline.py rules --local [--allow ADDR...] [--exempt-cgroup PATH...] --uplink DEV [--uplink DEV...]
       The ruleset, on stdout, for `nft -f -`: table inet dciab_offline, deleted and added in one
       transaction (so loading it twice is the same as once). On the uplink only (the interfaces
       the default routes use), it refuses
@@ -18,9 +19,14 @@ verdict on what it refused. hack/lab/offline.sh runs both; this file only builds
       on connections made from outside (ct direction reply: sshd and the services pod listen as
       root). An allowlist element as broad as the internet (wider than /8 or /16, or holding
       0.0.0.0 or ::) is refused: it would let anything through.
+      --local (a GitHub-hosted runner, no lab): no LAB_NETWORK and no resolvers; the allowlist is
+      only the --allow addresses, ranges or CIDRs, plus link-local, multicast and broadcast. The
+      job's own test networks (bridges, veths, namespaces) never leave by the uplink, so they
+      need no entry. --exempt-cgroup spares root's sockets in a cgroup (a path under
+      /sys/fs/cgroup, such as azure.slice): the hosted platform's own agents, never DCiaB's.
       Each refused packet counts in the named counter `refused`, and the first ones a second go
       to the kernel log with the prefix "dciab-offline: " (with the sending socket's UID).
-  offline.py report --counter FILE --log FILE [--no-names]
+  offline.py report --counter FILE --log FILE [--no-names] [--local]
       FILE: `nft -j list counter inet dciab_offline refused` and the kernel log's
       dciab-offline: lines since the cut. Exits 0 when nothing was refused; otherwise names each
       destination ("offline: <address> port <n>/<proto> (<name>) was reached for ...") and exits 1.
@@ -156,6 +162,21 @@ def allowlist(network, pve_url="", resolvers=(), resolve=None):
     return {k: list(v) for k, v in out.items()}
 
 
+def local_allowlist(allowed=()):
+    """{"lab4", "lab6", "dns4", "dns6"} -> ordered nft elements, from --allow alone (--local)."""
+    out = {k: OrderedDict() for k in ("lab4", "lab6", "dns4", "dns6")}
+    for text in allowed:
+        found = _addr(str(text))
+        if not found:
+            raise SystemExit(f"offline: --allow {text}: not an address, range or CIDR")
+        why = _too_broad(found[1])
+        if why:
+            raise SystemExit(f"offline: --allow {found[1]}, but {why}: "
+                             "that is the internet, not the job's own networks, so the cut would prove nothing")
+        out[f"lab{found[0]}"][found[1]] = None
+    return {k: list(v) for k, v in out.items()}
+
+
 def _resolve(host, where="PVE_URL"):
     try:
         return sorted({i[4][0] for i in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)})
@@ -170,7 +191,15 @@ def _set(name, kind, elements):
     return f"\tset {name} {{\n{body}\t}}\n"
 
 
-def ruleset(allow, uplinks):
+def _exempt(path):
+    """An nft rule that lets root's sockets in cgroup PATH (and below it) through, or exits."""
+    path = path.strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_.@:-]+(/[A-Za-z0-9_.@:-]+)*", path) or ".." in path.split("/"):
+        raise SystemExit(f"offline: --exempt-cgroup {path!r} isn't a plain cgroup path")
+    return f'\t\tsocket cgroupv2 level {len(path.split("/"))} "{path}" return\n'
+
+
+def ruleset(allow, uplinks, exempt_cgroups=()):
     if not uplinks:
         raise SystemExit("offline: no uplink (no default route): nothing to cut")
     for dev in uplinks:
@@ -203,7 +232,8 @@ def ruleset(allow, uplinks):
         f"\t\tcounter name {COUNTER}\n"
         "\t\treject with icmpx type admin-prohibited\n"
         "\t}\n"
-        "\tchain output {\n" + hook.format("output", devs, "meta skuid 0 ") + "\t}\n"
+        "\tchain output {\n" + hook.format("output", devs, "meta skuid 0 ").replace(
+            "\t\toifname", "".join(_exempt(c) for c in exempt_cgroups) + "\t\toifname", 1) + "\t}\n"
         "\tchain forward {\n" + hook.format("forward", devs, "") + "\t}\n"
         "}\n"
     )
@@ -239,8 +269,9 @@ def _name(ip):
     return parts[1] if r.returncode == 0 and len(parts) > 1 else ""
 
 
-def report(counter_json, log_text, names=True):
-    """(exit code, lines to print)."""
+def report(counter_json, log_text, names=True, local=False):
+    """(exit code, lines to print). local: the cut was --local (a hosted runner, no lab)."""
+    outside = "the job's own networks" if local else "the lab"
     try:
         doc = json.loads(counter_json)
         packets = next(o["counter"]["packets"] for o in doc["nftables"] if "counter" in o)
@@ -248,9 +279,9 @@ def report(counter_json, log_text, names=True):
         return 1, [f"offline: can't read the {COUNTER} counter of table inet {TABLE}: "
                    "the cut may be gone, so nothing is proven"]
     if packets == 0:
-        return 0, ["offline: nothing outside the lab was reached for from the host's root processes "
+        return 0, [f"offline: nothing outside {outside} was reached for from the host's root processes "
                    "or its containers since the cut (0 packets refused)"]
-    lines = [f"offline: {packets} packet(s) to destinations outside the lab were refused since the cut"]
+    lines = [f"offline: {packets} packet(s) to destinations outside {outside} were refused since the cut"]
     found = refusals(log_text)
     for (dst, port, where), n in found.items():
         name = _name(dst) if names else ""
@@ -266,7 +297,12 @@ def main(argv):
     p = argparse.ArgumentParser(prog="offline.py", description=__doc__.strip().splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("rules")
-    r.add_argument("--network", required=True, help="the LAB_NETWORK file")
+    mode = r.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--network", help="the LAB_NETWORK file")
+    mode.add_argument("--local", action="store_true", help="no lab: allow only --allow (a hosted runner)")
+    r.add_argument("--allow", action="append", default=[], help="with --local: an address, range or CIDR to allow")
+    r.add_argument("--exempt-cgroup", action="append", default=[],
+                   help="with --local: a cgroup (path under /sys/fs/cgroup) whose root sockets aren't cut")
     r.add_argument("--uplink", action="append", default=[], help="an interface a default route uses")
     r.add_argument("--pve-url", default="", help="PVE_URL: its host is allowed (resolved first if a name)")
     r.add_argument("--resolver", action="append", default=[], help="a DNS server the host uses (port 53 only)")
@@ -274,8 +310,16 @@ def main(argv):
     rp.add_argument("--counter", required=True)
     rp.add_argument("--log", required=True)
     rp.add_argument("--no-names", action="store_true", help="don't look up the destinations' names")
+    rp.add_argument("--local", action="store_true", help="the cut was --local: word it for the job's own networks")
     a = p.parse_args(argv)
+    if a.cmd == "rules" and a.local:
+        if a.pve_url or a.resolver:
+            p.error("--local takes no --pve-url or --resolver")
+        print(ruleset(local_allowlist(a.allow), a.uplink, a.exempt_cgroup), end="")
+        return 0
     if a.cmd == "rules":
+        if a.allow or a.exempt_cgroup:
+            p.error("--allow and --exempt-cgroup go with --local; the lab's allowlist is LAB_NETWORK")
         with open(a.network) as f:
             network = yaml.safe_load(f)
         resolvers = []
@@ -289,7 +333,7 @@ def main(argv):
         counter = f.read()
     with open(a.log) as f:
         log = f.read()
-    rc, lines = report(counter, log, names=not a.no_names)
+    rc, lines = report(counter, log, names=not a.no_names, local=a.local)
     for line in lines:
         print(line)
     return rc

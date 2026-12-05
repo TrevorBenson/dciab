@@ -2167,18 +2167,70 @@ echo "curl: (7) Failed to connect to 1.1.1.1 port 443" >&2; exit 7
 fi
 ''',
     "getent": "exit 2\n",
+    # Writing a PID to a cgroup.procs moves it, as the kernel does: out of every other cgroup,
+    # and its /proc/PID/cgroup follows. FAKE_TEE_FAIL: the write fails for that PID;
+    # FAKE_TEE_STICKY: it "succeeds" but the PID stays where it was too.
+    "tee": r'''target="${*: -1}"
+[[ "$target" == */cgroup.procs ]] || exec /usr/bin/tee "$@"
+pid="$(cat)"
+[[ "$pid" != "${FAKE_TEE_FAIL:-}" ]] || { echo "tee: write error: No such process" >&2; exit 1; }
+if [[ "$pid" != "${FAKE_TEE_STICKY:-}" ]]; then
+  find "$OFFLINE_CGROUP_ROOT" -name cgroup.procs ! -path "$target" -exec sed -i "/^$pid\$/d" {} +
+fi
+echo "$pid" >> "$target"
+rel="${target#"$OFFLINE_CGROUP_ROOT"/}"
+[[ ! -d "$OFFLINE_PROC/$pid" ]] || echo "0::/${rel%/cgroup.procs}" > "$OFFLINE_PROC/$pid/cgroup"
+''',
+    # ps -eo user=,comm=: the Actions runner's processes (cut --local checks they aren't root).
+    # ps -eo pid=,comm=: Runner.Worker's PID (cut --local moves it to a cgroup of its own).
+    "ps": r'''case "$*" in
+  *pid=*) printf "%s" "${FAKE_PS_PIDS-$'1 systemd\n1902 provjobd\n1967 Runner.Worker\n'}";;
+  *) printf "%s" "${FAKE_PS-$'root systemd\nrunner Runner.Listener\nrunner Runner.Worker\n'}";;
+esac
+''',
 }
 
 
-def _offline_sh(tmp_path, cmd, **env):
+# The hosted runner's hosted-compute-agent.service, as ubuntu-24.04 runs it (a services job's
+# log), plus what the job's steps leave there: pid -> (ppid, comm, exe). GitHub's agent runs
+# from a randomly named, deleted copy, and comm is cut to 15 characters.
+AGENT_CGROUP = "system.slice/hosted-compute-agent.service"
+FAKE_PROCS = {
+    "1900": ("1", "hosted-compute-", "/opt/hca/hosted-compute-agent"),   # the service's main process
+    "1901": ("1900", "sudo", "/usr/bin/sudo"),
+    "1902": ("1901", "provjobd4153135", "/tmp/provjobd4153135479 (deleted)"),   # GitHub's agent (root)
+    "1950": ("1902", "Runner.Listener", "/home/runner/actions-runner/cached/2.338.2/bin/Runner.Listener"),
+    "1967": ("1950", "Runner.Worker", "/home/runner/actions-runner/bin/Runner.Worker"),
+    "2100": ("1967", "bash", "/usr/bin/bash"),                            # this step's shell
+    "2200": ("1", "sushy-emulator", "/usr/bin/python3.12"),               # setup.sh's nohup, orphaned
+}
+
+
+def _fake_procs(tmp_path, procs=FAKE_PROCS):
+    for pid, (ppid, comm, exe) in procs.items():
+        d = tmp_path / "proc" / pid
+        d.mkdir(parents=True)
+        (d / "status").write_text(f"Name:\t{comm}\nPPid:\t{ppid}\n")
+        (d / "comm").write_text(comm + "\n")
+        (d / "exe").symlink_to(exe)
+        (d / "cgroup").write_text(f"0::/{AGENT_CGROUP}\n")
+    cg = tmp_path / "cg" / AGENT_CGROUP
+    cg.mkdir(parents=True, exist_ok=True)
+    (cg / "cgroup.procs").write_text("".join(f"{p}\n" for p in procs))
+
+
+def _offline_sh(tmp_path, cmd, *args, **env):
     bin_dir = tmp_path / "bin"
     if not bin_dir.exists():
         bin_dir.mkdir()
         for name, body in FAKE_OFFLINE_BIN.items():
             (bin_dir / name).write_text("#!/usr/bin/env bash\n" + body)
             (bin_dir / name).chmod(0o755)
-    return subprocess.run([str(ROOT / "hack/lab/offline.sh"), cmd], capture_output=True, text=True, cwd=ROOT,
+    if not (tmp_path / "proc").exists():
+        _fake_procs(tmp_path)
+    return subprocess.run([str(ROOT / "hack/lab/offline.sh"), cmd, *args], capture_output=True, text=True, cwd=ROOT,
                           env={"PATH": f"{bin_dir}:/usr/bin:/bin", "LAB_NETWORK": LAB_NETWORK, "RUNNER_TEMP": str(tmp_path),
+                               "OFFLINE_PROC": str(tmp_path / "proc"), "OFFLINE_CGROUP_ROOT": str(tmp_path / "cg"),
                                "FAKE_LOG": str(tmp_path / "log"), "FAKE_DIR": str(tmp_path),
                                "PVE_URL": "https://198.51.100.11:8006", "FAKE_COUNTER": COUNTER % 0, "FAKE_KLOG": "",
                                "FAKE_COUNTER_TPL": COUNTER.replace("%d", "%s"),
@@ -2206,6 +2258,7 @@ def test_offline_sh_cuts_arms_the_expiry_and_checks(tmp_path):
     assert (tmp_path / "dciab-offline.since").read_text().strip().isdigit()
     r = _offline_sh(tmp_path, "check")
     assert r.returncode == 0 and "0 packets refused" in r.stdout, r.stderr
+    assert "nothing outside the lab was reached" in r.stdout
     r = _offline_sh(tmp_path, "check", FAKE_COUNTER=COUNTER % 3, FAKE_KLOG=KLOG)
     assert r.returncode == 1
     assert "offline: 140.82.112.6 port 443/tcp was reached for from the host, uid 0" in r.stdout
@@ -2274,3 +2327,268 @@ def test_dciab_mgmt_never_asks_github_for_a_clusterctl_release():
     text = (ROOT / "lib/steps/mgmt.sh").read_text()
     assert "\nexport CLUSTERCTL_DISABLE_VERSIONCHECK=true\n" in text
     assert text.index("export CLUSTERCTL_DISABLE_VERSIONCHECK") < text.index("clusterctl version")
+
+
+# --- #418 on hosted runners: offline.sh cut --local in the services and hypervisors jobs ----------
+
+def test_offline_lab_invocation_is_unchanged():
+    # The lab passes no flags: its allowlist is LAB_NETWORK, never --local or --allow.
+    runs = [s.get("run", "") for s in load("lab-mgmt.yml")["jobs"]["mgmt"]["steps"]]
+    assert [r for r in runs if "offline.sh cut" in r] == ["hack/lab/offline.sh cut"]
+
+
+def test_offline_local_allowlist_is_only_what_is_allowed():
+    off = _offline()
+    rules = off.ruleset(off.local_allowlist(["168.63.129.16", "10.30.0.0/16", "fd00::/64"]), ["eth0"])
+    lab4 = rules[rules.index("set lab4"):rules.index("set lab6")]
+    assert "elements = { 168.63.129.16, 10.30.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 }" in lab4
+    assert "fd00::/64" in rules[rules.index("set lab6"):rules.index("set dns4")]
+    # No resolvers: DNS has no way out either.
+    for name in ("dns4", "dns6"):
+        block = rules[rules.index(f"set {name}"):]
+        assert block.split("}", 1)[0].count("elements") == 0
+    assert 'oifname { "eth0" } meta skuid 0 jump egress' in rules
+    # Nothing allowed is fine: the job's own networks never leave by the uplink.
+    assert off.local_allowlist([]) == {"lab4": [], "lab6": [], "dns4": [], "dns6": []}
+    for bad, why in [("0.0.0.0/0", "holds 0.0.0.0"), ("10.0.0.0/7", "wider than /8"), ("::/0", "holds ::"),
+                     ("github.com", "not an address")]:
+        with pytest.raises(SystemExit, match=why):
+            off.local_allowlist([bad])
+
+
+def test_offline_py_modes_dont_mix(tmp_path, capsys):
+    off = _offline()
+    assert off.main(["rules", "--local", "--allow", "192.0.2.7", "--uplink", "eth0"]) == 0
+    assert "192.0.2.7" in capsys.readouterr().out
+    for argv in (["rules", "--local", "--network", LAB_NETWORK, "--uplink", "eth0"],
+                 ["rules", "--uplink", "eth0"],
+                 ["rules", "--network", LAB_NETWORK, "--allow", "192.0.2.7", "--uplink", "eth0"],
+                 ["rules", "--network", LAB_NETWORK, "--exempt-cgroup", "azure.slice", "--uplink", "eth0"],
+                 ["rules", "--local", "--resolver", "192.0.2.53", "--uplink", "eth0"],
+                 ["rules", "--local", "--pve-url", "https://192.0.2.9:8006", "--uplink", "eth0"]):
+        with pytest.raises(SystemExit) as e:
+            off.main(argv)
+        assert e.value.code == 2, argv
+
+
+def test_offline_sh_cut_local_needs_no_lab_and_checks_the_runner_isnt_root(tmp_path):
+    (tmp_path / "cg" / "azure.slice").mkdir(parents=True)
+    r = _offline_sh(tmp_path, "cut", "--local", "--allow", "192.0.2.7", "--exempt-cgroup", "azure.slice",
+                    "--exempt-cgroup", "nosuch.slice", LAB_NETWORK="", PVE_URL="")
+    assert r.returncode == 0, r.stderr
+    assert "the Actions runner runs as runner, not root" in r.stdout
+    assert "except to the job's own networks (uplink: ens18)" in r.stdout
+    # The job (Runner.Worker, and the script itself for its canary) moves to a cgroup of its own;
+    # the one it leaves (the platform's agent, provjobd) and --exempt-cgroup aren't cut.
+    procs = (tmp_path / "cg" / "dciab-offline-job" / "cgroup.procs").read_text().split()
+    # Runner.Worker, then the script (its own PID), then the job's and earlier steps' leftovers:
+    # this step's shell and the orphaned sushy-emulator.
+    assert procs[0] == "1967" and procs[2:] == ["2100", "2200"] and len(procs) == 4
+    assert "offline: moving job 2100 " in r.stdout and " bash /usr/bin/bash to dciab-offline-job" in r.stdout
+    assert "offline: moving leftover 2200 " in r.stdout and " sushy-emulator /usr/bin/python3.12 to" in r.stdout
+    # Only the platform's stays exempt, each logged: the agent, the service above it, its listener.
+    assert (tmp_path / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == ["1900", "1901", "1902", "1950"]
+    for pid, comm in [("1900", "hosted-compute-"), ("1901", "sudo"), ("1902", "provjobd4153135"),
+                      ("1950", "Runner.Listener")]:
+        assert f"stays exempt in {AGENT_CGROUP} (the platform's): {pid} " in r.stdout and comm in r.stdout
+    assert (tmp_path / "dciab-offline.cgroup").read_text().strip() == "system.slice/hosted-compute-agent.service"
+    assert "root's sockets in system.slice/hosted-compute-agent.service (the platform's) aren't cut" in r.stdout
+    # A runner without that agent: nothing to exempt (nft can't name a cgroup that isn't there).
+    assert "no cgroup nosuch.slice on this host: nothing to exempt" in r.stdout
+    loaded = (tmp_path / "loaded.nft").read_text()
+    assert "192.0.2.7" in loaded and "198.51.100.0/24" not in loaded
+    out = loaded[loaded.index("chain output"):loaded.index("chain forward")].splitlines()
+    assert out[2:5] == ['\t\tsocket cgroupv2 level 1 "azure.slice" return',
+                        '\t\tsocket cgroupv2 level 2 "system.slice/hosted-compute-agent.service" return',
+                        '\t\toifname { "ens18" } meta skuid 0 jump egress']
+    log = (tmp_path / "log").read_text()
+    assert log.index("systemd-run") < log.index("nft -f -") < log.index("curl ") < log.index("nft reset counter")
+    r = _offline_sh(tmp_path, "check")
+    assert r.returncode == 0 and "0 packets refused" in r.stdout, r.stderr
+    assert "nothing outside the job's own networks was reached" in r.stdout
+    r = _offline_sh(tmp_path, "check", FAKE_COUNTER=COUNTER % 3, FAKE_KLOG=KLOG)
+    assert r.returncode == 1 and "destinations outside the job's own networks were refused" in r.stdout
+    # Again, with the job moved already: the cgroup it came from is still the one exempted.
+    (tmp_path / "proc" / "1967" / "cgroup").write_text("0::/dciab-offline-job\n")
+    r = _offline_sh(tmp_path, "cut", "--local")
+    assert r.returncode == 0, r.stderr
+    assert 'level 2 "system.slice/hosted-compute-agent.service" return' in (tmp_path / "loaded.nft").read_text()
+
+
+@pytest.mark.parametrize("args, env, why", [
+    (["--local"], {"FAKE_PS": "root Runner.Listener\nroot Runner.Worker\n"}, "the Actions runner runs as root"),
+    (["--local"], {"FAKE_PS": "root systemd\n"}, "can't find the Actions runner's processes"),
+    (["--local"], {"FAKE_PS_PIDS": "1 systemd\n"}, "want one Runner.Worker process, found: none"),
+    (["--local", "--exempt-cgroup", "../x"], {}, "isn't a plain cgroup path"),
+    (["--exempt-cgroup", "azure.slice"], {}, "go with --local"),
+    (["--allow", "192.0.2.7"], {}, "go with --local"),
+    (["--local", "--allow"], {}, "--allow takes an address"),
+    (["--remote"], {}, "unknown argument --remote"),
+    (["--local", "--allow", "0.0.0.0/0"], {}, "holds 0.0.0.0"),
+])
+def test_offline_sh_cut_local_refuses(tmp_path, args, env, why):
+    r = _offline_sh(tmp_path, "cut", *args, **env)
+    assert r.returncode != 0 and why in r.stderr, r.stderr
+    assert not (tmp_path / "loaded.nft").exists() and not (tmp_path / "dciab-offline.since").exists()
+
+
+def test_offline_sh_cut_local_identifies_the_agent_by_its_executable_too(tmp_path):
+    procs = dict(FAKE_PROCS, **{"1902": ("1901", "agent-main", "/tmp/provjobd4153135479 (deleted)")})
+    _fake_procs(tmp_path, procs)
+    r = _offline_sh(tmp_path, "cut", "--local", LAB_NETWORK="", PVE_URL="")
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == ["1900", "1901", "1902", "1950"]
+    # Neither name nor executable: nothing in the cgroup is the platform's, so all of it moves.
+    other = tmp_path / "other"
+    other.mkdir()
+    _fake_procs(other, dict(FAKE_PROCS, **{"1902": ("1901", "agent-main", "/opt/x/agent")}))
+    r = _offline_sh(other, "cut", "--local", LAB_NETWORK="", PVE_URL="")
+    assert r.returncode == 0, r.stderr
+    assert (other / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == []
+    assert "moving leftover 1902 " in r.stdout
+
+
+@pytest.mark.parametrize("env, why", [
+    # A leftover that won't move (and hasn't exited) fails, named.
+    ({"FAKE_TEE_FAIL": "2200"}, "can't move sushy-emulator (2200) to dciab-offline-job"),
+    # Anything not the platform's still in the exempt cgroup after the moves fails, each named.
+    ({"FAKE_TEE_STICKY": "2200"}, "1 process(es) in system.slice/hosted-compute-agent.service aren't the platform's"),
+])
+def test_offline_sh_cut_local_fails_when_dciab_would_stay_exempt(tmp_path, env, why):
+    r = _offline_sh(tmp_path, "cut", "--local", LAB_NETWORK="", PVE_URL="", **env)
+    assert r.returncode == 1 and why in r.stderr, r.stderr
+    if "FAKE_TEE_STICKY" in env:
+        assert "not the platform's, but still in system.slice/hosted-compute-agent.service: 2200 " in r.stderr
+        assert "sushy-emulator /usr/bin/python3.12" in r.stderr
+    assert not (tmp_path / "loaded.nft").exists() and not (tmp_path / "dciab-offline.since").exists()
+
+
+def test_offline_sh_cut_local_checks_its_arguments_before_moving_anything(tmp_path):
+    r = _offline_sh(tmp_path, "cut", "--local", "--allow", "0.0.0.0/0", LAB_NETWORK="", PVE_URL="")
+    assert r.returncode != 0 and "holds 0.0.0.0" in r.stderr
+    assert not (tmp_path / "cg" / "dciab-offline-job").exists()
+    assert (tmp_path / "proc" / "1967" / "cgroup").read_text() == f"0::/{AGENT_CGROUP}\n"
+
+
+def test_offline_lab_ruleset_is_byte_identical_to_before_local_mode():
+    # The lab's table for the fixture, as hack/lab/offline.py made it before --local existed
+    # (#418, PR #425): the hosted-runner mode must never change what the lab loads.
+    off = _offline()
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    rules = off.ruleset(off.allowlist(n, "https://198.51.100.11:8006", ["192.0.2.53"]), ["ens18"])
+    assert rules == (ROOT / "tests" / "fixtures" / "lab-offline.nft").read_text()
+    # And through the CLI, as offline.sh calls it.
+    r = subprocess.run([sys.executable, str(ROOT / "hack/lab/offline.py"), "rules", "--network", LAB_NETWORK,
+                        "--uplink", "ens18", "--pve-url", "https://198.51.100.11:8006", "--resolver", "192.0.2.53"],
+                       capture_output=True, text=True, check=True)
+    assert r.stdout == rules
+
+
+def test_quiet_runner_logs_the_timers_and_stops_what_reaches_out(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text('#!/usr/bin/env bash\nexec "$@"\n')
+    # An image without snapd: its units aren't found and are skipped; the rest stop.
+    (bin_dir / "systemctl").write_text(
+        '#!/usr/bin/env bash\necho "systemctl $*" >> "$FAKE_LOG"\n'
+        'if [[ "$1" == show ]]; then [[ "$*" == *snapd* ]] && echo not-found || echo loaded; exit 0; fi\n'
+        '[[ "$*" != *"stop ${FAIL_UNIT:-none}"* ]] || { echo "Job failed" >&2; exit 1; }\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_LOG": str(tmp_path / "log")}
+    r = subprocess.run([str(ROOT / "hack/ci/quiet-runner.sh")], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    log = (tmp_path / "log").read_text().splitlines()
+    assert log[0] == "systemctl list-timers --all --no-pager"
+    stops = [l.split()[-1] for l in log if l.startswith("systemctl stop ")]
+    want = ["apt-daily.timer", "apt-daily-upgrade.timer", "motd-news.timer", "ua-timer.timer", "esm-cache.timer",
+            "apt-daily.service", "apt-daily-upgrade.service", "motd-news.service", "ua-timer.service",
+            "esm-cache.service"]
+    assert stops == want   # timers before their services; snapd's units skipped as not found
+    assert "stopped apt-daily.service" in r.stdout and "snapd.socket isn't on this image" in r.stdout
+    # An installed unit that won't stop fails the step before the cut.
+    (tmp_path / "log").unlink()
+    r = subprocess.run([str(ROOT / "hack/ci/quiet-runner.sh")], capture_output=True, text=True,
+                       env={**env, "FAIL_UNIT": "apt-daily.service"})
+    assert r.returncode == 1 and "can't stop apt-daily.service: Job failed" in r.stderr
+    assert "hack/ci/quiet-runner.sh" in shellchecked()
+
+
+def _hosted_offline_steps(steps):
+    runs = [s.get("run", "") for s in steps]
+    cut = runs.index("hack/lab/offline.sh cut --local --exempt-cgroup azure.slice")
+    check = runs.index("hack/lab/offline.sh check")
+    restore = len(runs) - 1 - runs[::-1].index("hack/lab/offline.sh restore")
+    assert cut < check < restore
+    assert steps[check]["if"] == "${{ !cancelled() }}"
+    assert steps[check]["env"]["EARLIER_FAILED"] == "${{ job.status == 'failure' && '1' || '' }}"
+    assert steps[restore]["if"] == "always()" and restore == check + 1
+    assert all(steps[i]["name"].startswith("Offline: ") for i in (cut, check, restore))
+    # The image's own root timers and snapd (socket-activated) are logged and stopped before the cut.
+    assert "hack/ci/quiet-runner.sh" in runs[:cut]
+    # While the cut is on, nothing fetches: no action (it may download) and no download command.
+    fetch = re.compile(r"apt-get|pip |curl -fsSL|podman pull|build\.sh|day0-images|setup\.sh|oras |quiet-runner")
+    for s in steps[cut + 1:restore]:
+        assert "uses" not in s, s
+        assert not fetch.search(s.get("run", "")), s["name"]
+    return runs, cut, restore
+
+
+def test_hosted_services_job_runs_offline_after_its_payload():
+    steps = load("ci.yml")["jobs"]["services"]["steps"]
+    runs, cut, restore = _hosted_offline_steps(steps)
+    # The payload's equivalent comes first: the chrony build and the pod's pinned images.
+    assert runs.index("hack/ci/day0-images.sh coredns caddy kea") == cut - 1
+    assert any("images/day0-chrony/build.sh" in r for r in runs[:cut])
+    assert any("nftables" in r for r in runs[:cut])
+    # Every dciab services run is under the cut, and nothing after the restore needs the internet.
+    for i, r in enumerate(runs):
+        if "./dciab services" in r:
+            assert cut < i < restore, steps[i]["name"]
+    assert all(s.get("if") == "failure()" for s in steps[restore + 1:])
+    # The forwarding check's upstream is on the node network, not the internet.
+    text = (WF / "ci.yml").read_text()
+    assert '"upstreamResolvers"] = ["10.30.110.1"]' in text and "8.8.8.8" not in text
+    # A node-network client is forwarded for: CoreDNS answers, and not with a refusal.
+    step = next(s for s in steps if s.get("name", "").startswith("A changed config (new DNS service IP"))["run"]
+    assert "dig +time=10 +tries=1 -b 10.30.110.5 @10.30.110.53 example.org" in step
+    assert "grep -qE 'status: (SERVFAIL|NOERROR)'" in step
+
+
+def test_hosted_hypervisors_job_runs_offline_after_the_iso_and_emulator():
+    wf = load("hypervisors-emulated.yml")
+    steps = wf["jobs"]["emulated"]["steps"]
+    runs, cut, restore = _hosted_offline_steps(steps)
+    names = [s.get("name", "") for s in steps]
+    before = [names.index("Download and check the ISO"), names.index("Emulated server, switch and BMC"),
+              next(i for i, r in enumerate(runs) if "images/pve-assistant/build.sh" in r),
+              runs.index("hack/ci/day0-images.sh coredns caddy")]
+    assert max(before) == cut - 1
+    assert cut < names.index("Scenarios") < restore
+    # Report, diagnostics and the artifact upload come after the restore.
+    assert restore < names.index("Report") and restore < names.index("Diagnostics")
+    assert restore < next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    t = wf.get(True, wf.get("on"))
+    for event in ("pull_request", "push"):
+        assert {"hack/lab/offline.*", "hack/ci/day0-images.sh", "hack/ci/quiet-runner.sh"} <= set(t[event]["paths"])
+
+
+def test_day0_images_pulls_only_pinned_images(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text('#!/usr/bin/env bash\nexec "$@"\n')
+    (bin_dir / "podman").write_text('#!/usr/bin/env bash\necho "podman $*" >> "$FAKE_LOG"\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_LOG": str(tmp_path / "log")}
+    script = str(ROOT / "hack/ci/day0-images.sh")
+    r = subprocess.run([script, "coredns", "kea"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    images = yaml.safe_load((ROOT / "bundle.lock").read_text())["day0"]["images"]
+    log = (tmp_path / "log").read_text().splitlines()
+    assert log == [f"podman pull -q {images['coredns']}", f"podman image exists {images['coredns']}",
+                   f"podman pull -q {images['kea']}", f"podman image exists {images['kea']}"]
+    r = subprocess.run([script, "nosuch"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0 and "day0.images.nosuch isn't pinned by digest" in r.stderr
+    assert subprocess.run([script], capture_output=True, text=True, env=env).returncode == 2
+    assert "hack/ci/day0-images.sh" in shellchecked()

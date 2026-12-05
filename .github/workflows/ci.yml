@@ -948,7 +948,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y -q python3-yaml python3-jsonschema dnsutils firewalld busybox-static
+          sudo apt-get install -y -q python3-yaml python3-jsonschema dnsutils firewalld busybox-static nftables
           sudo systemctl disable --now firewalld
       - name: This branch's chrony image (job day0-chrony publishes it on main)
         run: |
@@ -960,6 +960,18 @@ jobs:
           echo "DCIAB_CHRONY_IMAGE=$img" >> "$GITHUB_ENV"
       - name: firewalld runs, as on the bootstrap host
         run: sudo systemctl enable --now firewalld && sudo firewall-cmd --state
+      # The image's own root timers (apt, motd-news, Ubuntu Pro) and snapd reach the internet on
+      # their own schedule: logged, then stopped (not exempt) before the cut. No step uses them.
+      - name: The runner's own timers and snapd stopped (they reach the internet as root)
+        run: hack/ci/quiet-runner.sh
+      # What the archive's payload holds at a site: the pod's pinned images, in root's storage.
+      - name: The pod's images (bundle.lock day0.images), as the payload would load them
+        run: hack/ci/day0-images.sh coredns caddy kea
+      # #418: from here on, root's processes and the containers reach nothing off this runner;
+      # the runner user (GitHub) is untouched. hack/lab/README.md, "The offline proof".
+      - name: "Offline: cut egress to everything but the job's own networks"
+        # azure.slice: the Azure VM agent (waagent), which talks to the platform as root.
+        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice
       - name: Site, and the node network as a bridge with a client namespace on it
         run: |
           set -euo pipefail
@@ -1163,7 +1175,9 @@ jobs:
           import yaml
           d = yaml.safe_load(open("/tmp/site/dciab.yaml"))
           d["spec"]["network"]["dnsServiceIPs"][1] = "10.30.110.55"
-          d["spec"]["network"]["upstreamResolvers"] = ["8.8.8.8"]
+          # The site's resolver, on the node network (nothing answers there, and the runner is
+          # offline): this checks who may forward, not the answer.
+          d["spec"]["network"]["upstreamResolvers"] = ["10.30.110.1"]
           d["spec"]["network"]["isolated"] = False
           yaml.safe_dump(d, open("/tmp/site/dciab.yaml", "w"), sort_keys=False)
           PY
@@ -1175,8 +1189,12 @@ jobs:
           test "$(dig +short @10.30.110.55 registry.dc3.example.com)" = 10.30.110.5
           # Forwarding: from the node network it is tried, from anywhere else refused.
           sudo ip addr add 192.0.2.10/32 dev dciab0
-          if dig +time=5 -b 10.30.110.5 @10.30.110.53 example.org | grep -q 'status: REFUSED'; then
-            echo "::error::a node-network client was refused forwarding"; exit 1
+          # CoreDNS answered, and didn't refuse: SERVFAIL (it tried 10.30.110.1, which doesn't
+          # answer) or NOERROR. No answer at all fails too. +time=10 outlasts CoreDNS's own
+          # 5-second forward deadline.
+          fwd="$(dig +time=10 +tries=1 -b 10.30.110.5 @10.30.110.53 example.org || true)"
+          if ! grep -qE 'status: (SERVFAIL|NOERROR)' <<<"$fwd"; then
+            echo "$fwd"; echo "::error::a node-network client wasn't forwarded for (refused, or no answer)"; exit 1
           fi
           dig -b 192.0.2.10 @10.30.110.53 example.org | grep -q 'status: REFUSED'
           test "$(dig +short -b 192.0.2.10 @10.30.110.53 registry.dc3.example.com)" = 10.30.110.5   # the zone answers anyone
@@ -1299,6 +1317,16 @@ jobs:
               fi
             done
           done
+      # Also after a failed step: a hidden internet dependency usually fails a step first, and
+      # this names it.
+      - name: "Offline: dciab services and its pod reached nothing off this runner"
+        if: ${{ !cancelled() }}
+        env:
+          EARLIER_FAILED: ${{ job.status == 'failure' && '1' || '' }}
+        run: hack/lab/offline.sh check
+      - name: "Offline: restore egress"
+        if: always()
+        run: hack/lab/offline.sh restore
       - name: Pod logs
         if: failure()
         run: |
