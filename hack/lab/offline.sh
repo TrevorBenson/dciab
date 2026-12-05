@@ -117,12 +117,16 @@ describe() {
   user="$(stat -c %U "$PROC/$1" 2>/dev/null || echo '?')"
   echo "$1 $user $(comm_of "$1") $(exe_of "$1")"
 }
+# GitHub's agent runs from a randomly named copy (/tmp/provjobd<digits>, deleted once started,
+# comm cut to 15 characters: provjobd4153135), so by prefix.
 is_platform_agent() {
-  [[ "$(comm_of "$1")" == provjobd || "$(exe_of "$1")" == */provjobd ]]
+  local exe
+  exe="$(exe_of "$1")"
+  [[ "$(comm_of "$1")" == provjobd* || "${exe##*/}" == provjobd* ]]
 }
 
 # platform, job or leftover, for a process in the cgroup the job left. The platform's: GitHub's
-# agent (provjobd, by comm or executable), the processes in that cgroup it runs under, and what
+# agent (provjobd*, by comm or executable), the processes in that cgroup it runs under, and what
 # it started (the Actions runner's listener) that isn't the job's. The job's: Runner.Worker's
 # descendants (this step's own shell). A leftover: anything else, which can only have come from
 # an earlier step (the cgroup is inherited from the parent) and outlived it, reparented away

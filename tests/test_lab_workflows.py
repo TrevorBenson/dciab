@@ -2191,13 +2191,15 @@ esac
 }
 
 
-# The hosted runner's hosted-compute-agent.service, as a probe found it, plus what the job's
-# steps leave there: pid -> (ppid, comm, exe).
+# The hosted runner's hosted-compute-agent.service, as ubuntu-24.04 runs it (a services job's
+# log), plus what the job's steps leave there: pid -> (ppid, comm, exe). GitHub's agent runs
+# from a randomly named, deleted copy, and comm is cut to 15 characters.
 AGENT_CGROUP = "system.slice/hosted-compute-agent.service"
 FAKE_PROCS = {
-    "1901": ("1", "hosted-compute", "/opt/hca/hosted-compute-agent"),   # the service's main process
-    "1902": ("1901", "provjobd", "/opt/hca/provjobd"),                    # GitHub's agent (root)
-    "1950": ("1902", "Runner.Listener", "/home/runner/actions-runner/bin/Runner.Listener"),
+    "1900": ("1", "hosted-compute-", "/opt/hca/hosted-compute-agent"),   # the service's main process
+    "1901": ("1900", "sudo", "/usr/bin/sudo"),
+    "1902": ("1901", "provjobd4153135", "/tmp/provjobd4153135479 (deleted)"),   # GitHub's agent (root)
+    "1950": ("1902", "Runner.Listener", "/home/runner/actions-runner/cached/2.338.2/bin/Runner.Listener"),
     "1967": ("1950", "Runner.Worker", "/home/runner/actions-runner/bin/Runner.Worker"),
     "2100": ("1967", "bash", "/usr/bin/bash"),                            # this step's shell
     "2200": ("1", "sushy-emulator", "/usr/bin/python3.12"),               # setup.sh's nohup, orphaned
@@ -2385,8 +2387,9 @@ def test_offline_sh_cut_local_needs_no_lab_and_checks_the_runner_isnt_root(tmp_p
     assert "offline: moving job 2100 " in r.stdout and " bash /usr/bin/bash to dciab-offline-job" in r.stdout
     assert "offline: moving leftover 2200 " in r.stdout and " sushy-emulator /usr/bin/python3.12 to" in r.stdout
     # Only the platform's stays exempt, each logged: the agent, the service above it, its listener.
-    assert (tmp_path / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == ["1901", "1902", "1950"]
-    for pid, comm in [("1901", "hosted-compute"), ("1902", "provjobd"), ("1950", "Runner.Listener")]:
+    assert (tmp_path / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == ["1900", "1901", "1902", "1950"]
+    for pid, comm in [("1900", "hosted-compute-"), ("1901", "sudo"), ("1902", "provjobd4153135"),
+                      ("1950", "Runner.Listener")]:
         assert f"stays exempt in {AGENT_CGROUP} (the platform's): {pid} " in r.stdout and comm in r.stdout
     assert (tmp_path / "dciab-offline.cgroup").read_text().strip() == "system.slice/hosted-compute-agent.service"
     assert "root's sockets in system.slice/hosted-compute-agent.service (the platform's) aren't cut" in r.stdout
@@ -2430,11 +2433,19 @@ def test_offline_sh_cut_local_refuses(tmp_path, args, env, why):
 
 
 def test_offline_sh_cut_local_identifies_the_agent_by_its_executable_too(tmp_path):
-    procs = dict(FAKE_PROCS, **{"1902": ("1901", "agent-main", "/opt/hca/provjobd")})
+    procs = dict(FAKE_PROCS, **{"1902": ("1901", "agent-main", "/tmp/provjobd4153135479 (deleted)")})
     _fake_procs(tmp_path, procs)
     r = _offline_sh(tmp_path, "cut", "--local", LAB_NETWORK="", PVE_URL="")
     assert r.returncode == 0, r.stderr
-    assert (tmp_path / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == ["1901", "1902", "1950"]
+    assert (tmp_path / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == ["1900", "1901", "1902", "1950"]
+    # Neither name nor executable: nothing in the cgroup is the platform's, so all of it moves.
+    other = tmp_path / "other"
+    other.mkdir()
+    _fake_procs(other, dict(FAKE_PROCS, **{"1902": ("1901", "agent-main", "/opt/x/agent")}))
+    r = _offline_sh(other, "cut", "--local", LAB_NETWORK="", PVE_URL="")
+    assert r.returncode == 0, r.stderr
+    assert (other / "cg" / AGENT_CGROUP / "cgroup.procs").read_text().split() == []
+    assert "moving leftover 1902 " in r.stdout
 
 
 @pytest.mark.parametrize("env, why", [
