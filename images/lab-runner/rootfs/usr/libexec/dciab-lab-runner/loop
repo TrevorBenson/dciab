@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # dciab-lab-runner loop (run by dciab-lab-runner.service, as root): one job per runner.
 #
-# At start, once per boot, it records the VM's network baseline: its IPv4 addresses and
-# links. Then each round:
+# At start, once per boot, it records the VM's baseline: its IPv4 addresses, its links, its
+# network namespaces and a copy of the permanent firewalld config (/etc/firewalld). Then each
+# round:
 #   1. Cleans up after the last job, and stops the round if any required step fails (the
 #      next round retries; a runner never registers on a VM that isn't clean):
 #      - kills the runner user's processes
@@ -13,9 +14,18 @@
 #        the containers lets systemd start them again and the check below never passes
 #      - removes root's containers, pods, volumes and networks (kind nodes, the seed
 #        registry, test pods), and checks none are left
-#      - reloads firewalld (drops runtime-only ports)
+#      - deletes the offline proof's nftables table (inet dciab_offline) if a job left it,
+#        then stops its expiry timer (hack/lab/README.md, "The offline proof")
+#      - puts back the permanent firewalld config recorded at boot (drops ports a job added
+#        with --permanent), then reloads firewalld (drops runtime-only ports)
 #      - removes IPv4 addresses and dummy links that weren't there at boot (dciab seed adds
 #        its DNS service addresses to the host NIC)
+#      - removes network namespaces, and virtual links (bridges, veths, VLANs...), that
+#        weren't there at boot. Links and namespaces that existed at boot are never touched
+#      The offline table, the firewalld config, the namespaces and the other links are best
+#      effort: a failure there is logged and the round goes on, so the runner still registers.
+#      Only /etc/firewalld is put back: a zone a job set in a NetworkManager profile, and a
+#      firewalld.conf change that takes a firewalld restart (not a reload), aren't undone.
 #      - empties /tmp and /var/tmp (except systemd's private directories), /root/.kube and
 #        /root/.dciab
 #      - replaces the runner directory and the runner user's home with fresh copies
@@ -38,7 +48,9 @@
 # (repository Administration: write), owned by root, mode 0600 or 0400.
 #
 # The VM's own addresses must be static (cloud-init or NetworkManager), so the baseline
-# holds: an IPv4 address that appears after boot is treated as a job's and removed.
+# holds: an IPv4 address that appears after boot is treated as a job's and removed. Likewise
+# a virtual link or namespace made after boot is a job's, and so is a change to /etc/firewalld:
+# an operator who changes the firewall on a running runner makes it permanent and reboots.
 set -euo pipefail
 export LC_ALL=C   # comm needs the same collation as sort
 
@@ -47,6 +59,9 @@ STATE=/var/lib/dciab-lab-runner
 RUN=/run/dciab-lab-runner
 RUNNER_USER=dciab-runner
 SRC=/usr/lib/dciab-lab-runner/actions-runner
+FIREWALLD_DIR=/etc/firewalld
+OFFLINE_TABLE=dciab_offline        # hack/lab/offline.sh
+OFFLINE_TIMER=dciab-offline-expire
 QUADLET_DIR=/etc/containers/systemd
 UNIT_DIR=/etc/systemd/system
 HOOK=/usr/libexec/dciab-lab-runner/job-started.sh
@@ -70,6 +85,12 @@ token_file="$(conf DCIAB_LAB_TOKEN_FILE)"; token_file="${token_file:-/etc/dciab-
 # "<ifname> <address>/<prefix>" for every global IPv4 address; "<ifname>" for every dummy link.
 addrs() { ip -j -4 addr show | jq -r '.[] | .ifname as $i | .addr_info[] | select(.scope == "global") | "\($i) \(.local)/\(.prefixlen)"' | sort; }
 dummies() { ip -j link show type dummy | jq -r '.[].ifname' | sort; }
+# "<ifname>" for every virtual link (one with a kind: bridge, veth, vlan, ...). Physical NICs
+# and lo have none (a NIC in a bridge has only info_slave_kind), so they are never listed,
+# whatever the baseline says.
+virtual_links() { ip -d -j link show | jq -r '.[] | select(.linkinfo.info_kind? // "" | length > 0) | .ifname' | sort; }
+# "<name>" for every named network namespace.
+netns() { ip netns list | awk '{print $1}' | sort; }
 
 baseline() {
   install -d -m 0700 "$RUN"
@@ -77,6 +98,115 @@ baseline() {
     addrs > "$RUN/addrs"; dummies > "$RUN/dummies"
     log "network baseline: $(paste -sd, "$RUN/addrs")"
   fi
+  # Each part on its own, so a missing record doesn't stop the others. (A new image takes a
+  # reboot to run, so /run starts empty and every part is recorded fresh.)
+  if [[ ! -f "$RUN/links" ]]; then
+    if virtual_links > "$RUN/links.new" && mv "$RUN/links.new" "$RUN/links"; then
+      log "virtual links at boot: $(paste -sd, "$RUN/links")"
+    else
+      log "can't record the links at boot; links won't be cleaned up" >&2; rm -f "$RUN/links.new"
+    fi
+  fi
+  if [[ ! -f "$RUN/netns" ]]; then
+    if netns > "$RUN/netns.new" && mv "$RUN/netns.new" "$RUN/netns"; then :; else
+      log "can't record the network namespaces at boot; they won't be cleaned up" >&2; rm -f "$RUN/netns.new"
+    fi
+  fi
+  if [[ -d "$FIREWALLD_DIR" && ! -d "$RUN/firewalld" ]]; then
+    rm -rf "$RUN/firewalld.new"
+    if cp -a "$FIREWALLD_DIR" "$RUN/firewalld.new" && mv "$RUN/firewalld.new" "$RUN/firewalld"; then :; else
+      log "can't copy $FIREWALLD_DIR; permanent firewalld changes won't be undone" >&2; rm -rf "$RUN/firewalld.new"
+    fi
+  fi
+}
+
+# The best-effort steps below log what fails and return 0: what they remove doesn't stop the
+# next job (or, for the offline table, mint fails anyway while it stays), so they never keep
+# the runner from registering.
+
+# The offline proof's table. Its timer is stopped only once the table is gone: it's the backstop.
+# Only nft's "No such file or directory" means there's no table; any other error (nft missing,
+# no permission) leaves the timer armed.
+remove_offline_table() {
+  local err
+  if err="$(nft list table inet "$OFFLINE_TABLE" 2>&1 >/dev/null)"; then
+    log "removing nftables table inet $OFFLINE_TABLE (left by a job)"
+    if ! nft delete table inet "$OFFLINE_TABLE"; then
+      log "can't delete table inet $OFFLINE_TABLE; its timer stays armed" >&2; return 0
+    fi
+  elif [[ "$err" != *"No such file or directory"* ]]; then
+    log "can't list table inet $OFFLINE_TABLE (${err:-no message}); its timer stays armed" >&2; return 0
+  fi
+  systemctl stop "$OFFLINE_TIMER.timer" >/dev/null 2>&1 || true   # usually not loaded
+  systemctl reset-failed "$OFFLINE_TIMER.timer" "$OFFLINE_TIMER.service" >/dev/null 2>&1 || true
+  return 0
+}
+
+# Puts back /etc/firewalld as it was at boot, when a job changed it (firewall-cmd --permanent).
+# A whole copy is in place at every moment but the short window between the two moves; the
+# caller's reload applies it. -T on cp and mv, and a clean start, so a leftover directory can
+# never end up nested (as /etc/firewalld/firewalld).
+restore_firewalld() {
+  local snap="$RUN/firewalld" dir="$FIREWALLD_DIR"
+  [[ -d "$snap" ]] || return 0
+  diff -r -q --no-dereference "$snap" "$dir" >/dev/null 2>&1 && return 0
+  log "restoring $dir to its state at boot (a job changed the permanent firewall config)"
+  if ! rm -rf "$dir.dciab-new" "$dir.dciab-old"; then
+    log "can't remove a leftover $dir.dciab-new or $dir.dciab-old; leaving $dir as it is" >&2; return 0
+  fi
+  if ! cp -aT "$snap" "$dir.dciab-new"; then
+    log "can't copy the boot-time firewalld config; leaving $dir as it is" >&2
+    rm -rf "$dir.dciab-new" || true; return 0
+  fi
+  if [[ -e "$dir" ]] && ! mv -T "$dir" "$dir.dciab-old"; then
+    log "can't move $dir aside; leaving it as it is" >&2
+    rm -rf "$dir.dciab-new" || true; return 0
+  fi
+  if ! mv -T "$dir.dciab-new" "$dir"; then
+    log "can't put the boot-time firewalld config in place; putting the job's back" >&2
+    rm -rf "$dir.dciab-new" || true
+    [[ ! -e "$dir.dciab-old" ]] || mv -T "$dir.dciab-old" "$dir" || log "$dir is missing; $dir.dciab-old has the job's config" >&2
+    return 0
+  fi
+  restorecon -RF "$dir" || log "can't restore the SELinux labels of $dir" >&2
+  rm -rf "$dir.dciab-old" || log "can't remove $dir.dciab-old" >&2
+  return 0
+}
+
+# Network namespaces, then virtual links, that weren't there at boot. Deleting a namespace or
+# one end of a veth can take other links with it, so each link is looked up before deletion,
+# and checked after it. The kernel's fallback tunnel devices are skipped: a tunnel module makes
+# one when it loads (after boot, say, when a job loads ipip), and it can't be deleted.
+remove_job_links() {
+  local name now
+  local fallback=" tunl0 sit0 gre0 gretap0 erspan0 ip6tnl0 ip_vti0 ip6_vti0 ip6gre0 ip6erspan0 "
+  if [[ -f "$RUN/netns" ]]; then
+    if now="$(netns)"; then
+      while read -r name; do
+        [[ -n "$name" ]] || continue
+        log "removing network namespace $name (added after boot)"
+        ip netns del "$name" || log "can't remove network namespace $name" >&2
+      done < <(comm -13 "$RUN/netns" <(printf '%s\n' "$now" | sed '/^$/d'))
+    else
+      log "can't list network namespaces" >&2
+    fi
+  fi
+  if [[ -f "$RUN/links" ]]; then
+    if now="$(virtual_links)"; then
+      while read -r name; do
+        [[ -n "$name" && "$fallback" != *" $name "* ]] || continue
+        ip link show dev "$name" >/dev/null 2>&1 || continue   # gone with its peer or parent
+        if ip link del dev "$name" && ! ip link show dev "$name" >/dev/null 2>&1; then
+          log "removed link $name (added after boot)"
+        else
+          log "can't remove link $name (added after boot)" >&2
+        fi
+      done < <(comm -13 "$RUN/links" <(printf '%s\n' "$now" | sed '/^$/d'))
+    else
+      log "can't list links" >&2
+    fi
+  fi
+  return 0
 }
 
 # The systemd units a job installed under /etc, by file: every Quadlet file, and every
@@ -132,6 +262,9 @@ cleanup() {
   left_pods="$(podman pod ps --quiet)" || return 1
   [[ -z "$left_containers" && -z "$left_pods" ]] \
     || { log "containers or pods are left after cleanup" >&2; return 1; }
+  # After the podman steps: the offline cut holds until none of the job's containers is left.
+  remove_offline_table
+  restore_firewalld   # before the reload, which applies it
   if systemctl -q is-active firewalld; then firewall-cmd --quiet --reload || return 1; fi
   while read -r ifname addr; do
     [[ -n "$ifname" ]] || continue
@@ -143,6 +276,7 @@ cleanup() {
     log "removing dummy link $ifname (added after boot)"
     ip link del "$ifname" || return 1
   done < <(comm -13 "$RUN/dummies" <(dummies))
+  remove_job_links
   find /tmp /var/tmp -xdev -mindepth 1 -maxdepth 1 ! -name 'systemd-private-*' -exec rm -rf {} + || return 1
   rm -rf "${STATE:?}/runner" "${STATE:?}/home" /root/.kube /root/.dciab || return 1
   cp -a "$SRC" "$STATE/runner" || return 1

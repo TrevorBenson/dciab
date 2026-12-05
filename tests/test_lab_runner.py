@@ -274,6 +274,304 @@ def test_loop_removes_network_state_added_after_boot():
     assert "export LC_ALL=C" in text
 
 
+
+# #422: a job killed mid-run leaves bridges, veths, namespaces, permanent firewalld changes or the
+# offline proof's nftables table. Cleanup removes what wasn't there at boot, best effort.
+FAKE_IP = r"""#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["FAKE"]
+def read(n):
+    p = os.path.join(d, n)
+    return [l.split() for l in open(p).read().splitlines() if l.strip()] if os.path.exists(p) else []
+def write(n, rows):
+    open(os.path.join(d, n), "w").write("".join(" ".join(r) + "\n" for r in rows))
+def fails(what):
+    return what in [r[0] for r in read("fail")]
+a = sys.argv[1:]
+open(os.path.join(d, "ip.log"), "a").write(" ".join(a) + "\n")
+links = read("links")   # name kind [peer]; kind "-" is a physical NIC or lo, "slave:K" a NIC in a K
+def info(kind):
+    if kind == "-": return {}
+    if kind.startswith("slave:"): return {"linkinfo": {"info_slave_kind": kind[6:]}}
+    return {"linkinfo": {"info_kind": kind}}
+def show(rows):
+    print(json.dumps([{"ifname": r[0], **info(r[1])} for r in rows]))
+if a == ["-j", "-4", "addr", "show"]:
+    print("[]")
+elif a == ["-j", "link", "show", "type", "dummy"]:
+    show([r for r in links if r[1] == "dummy"])
+elif a == ["-d", "-j", "link", "show"]:
+    if fails("list-links"): sys.exit(1)
+    show(links)
+elif a[:3] == ["link", "show", "dev"]:
+    sys.exit(0 if any(r[0] == a[3] for r in links) else 1)
+elif a[:2] == ["link", "del"]:
+    name = a[-1]
+    if fails(name) or not any(r[0] == name for r in links): sys.exit(1)
+    if name in ("tunl0", "sit0"): sys.exit("RTNETLINK answers: Operation not supported")   # the kernel's own
+    if name in [r[0] for r in read("stuck")]: sys.exit(0)   # says yes, stays
+    gone = {name} | {r[2] for r in links if r[0] == name and len(r) > 2}
+    write("links", [r for r in links if r[0] not in gone])
+elif a == ["netns", "list"]:
+    if fails("list-netns"): sys.exit(1)
+    for r in read("netns"): print(r[0] + " (id: 0)")
+elif a[:2] == ["netns", "del"]:
+    if fails(a[2]): sys.exit(1)
+    write("netns", [r for r in read("netns") if r[0] != a[2]])
+else:
+    sys.exit(f"fake ip: unexpected {a}")
+"""
+FAKE_NFT = r"""#!/usr/bin/env bash
+echo "nft $*" >>"$FAKE/calls.log"
+case "$*" in
+  "list table inet dciab_offline")
+    if grep -qx nft-list "$FAKE/fail" 2>/dev/null; then echo "Error: Operation not permitted" >&2; exit 1; fi
+    [[ -e "$FAKE/table" ]] || { echo "Error: No such file or directory; did you mean table 'filter'?" >&2; exit 1; } ;;
+  "delete table inet dciab_offline") ! grep -qx nft "$FAKE/fail" 2>/dev/null && rm "$FAKE/table" ;;
+  *) exit 2 ;;
+esac
+"""
+FAKE_LOGGED = r"""#!/usr/bin/env bash
+echo "$(basename "$0") $*" >>"$FAKE/calls.log"
+case "$(basename "$0") $*" in
+  "pkill "*) exit 1 ;;       # no processes
+  "podman ps "*|"podman pod ps "*) ;;
+esac
+"""
+
+
+def _cleanup_harness(tmp_path):
+    """Fakes for ip, nft, systemctl, firewall-cmd, podman and pkill, and a bash preamble that
+    loads the loop's own functions with every path under TMP_PATH."""
+    fake, bin_ = tmp_path / "fake", tmp_path / "fakebin"
+    fake.mkdir(); bin_.mkdir()
+    for name, body in [("ip", FAKE_IP), ("nft", FAKE_NFT)] + [(n, FAKE_LOGGED) for n in
+                                                              ("systemctl", "firewall-cmd", "podman", "pkill",
+                                                               "restorecon")]:
+        (bin_ / name).write_text(body); (bin_ / name).chmod(0o755)
+    (fake / "links").write_text("lo -\neth0 -\npodman0 bridge\nbr-boot bridge\n")
+    (fake / "netns").write_text("boot-ns\n")
+    fw = tmp_path / "etc-firewalld"
+    (fw / "zones").mkdir(parents=True)
+    (fw / "firewalld.conf").write_text("DefaultZone=public\n")
+    (fw / "zones" / "public.xml").write_text("<zone><service name='ssh'/></zone>\n")
+    src = tmp_path / "src"; src.mkdir(); (src / "run.sh").write_text("")
+    pre = f"""set -euo pipefail
+export LC_ALL=C FAKE={fake} PATH={bin_}:$PATH
+T={tmp_path}
+RUN=$T/run STATE=$T/state SRC={src} RUNNER_USER=nobody FIREWALLD_DIR={fw}
+QUADLET_DIR=$T/q UNIT_DIR=$T/u OFFLINE_TABLE=dciab_offline OFFLINE_TIMER=dciab-offline-expire
+command mkdir -p "$STATE"
+log() {{ echo "LOG $*"; }}
+# What cleanup does outside the network, kept off the host.
+find() {{ if [[ "$1" == /tmp ]]; then echo "find $*" >>"$FAKE/calls.log"; else command find "$@"; fi; }}
+rm() {{ local a keep=(); for a; do [[ "$a" == -* || "$a" == "$T"/* ]] && keep+=("$a"); done; command rm "${{keep[@]}}"; }}
+chown() {{ :; }}
+install() {{ command mkdir -p "${{@: -1}}"; }}
+""" + _loop_functions("addrs", "dummies", "virtual_links", "netns", "baseline", "remove_offline_table",
+                      "restore_firewalld", "remove_job_links", "cleanup") + """
+remove_job_units() { echo "units" >>"$FAKE/calls.log"; }
+"""
+    return fake, fw, pre
+
+
+def _job_leaves_state(fake, fw):
+    with open(fake / "links", "a") as f:
+        f.write("kind bridge\nveth-a veth veth-b\nveth-b veth veth-a\nvlan110 vlan\n")
+    (fake / "netns").write_text("boot-ns\njob-ns\nnetns-1234\n")
+    (fake / "table").write_text("")
+    (fw / "zones" / "public.xml").write_text("<zone><service name='ssh'/><port port='5000' protocol='tcp'/></zone>\n")
+    (fw / "zones" / "job.xml").write_text("<zone/>\n")
+    (fw / "zones" / "public.xml.old").write_text("<zone/>\n")
+
+
+def _run(pre, body):
+    return subprocess.run(["bash", "-c", pre + body], capture_output=True, text=True)
+
+
+def test_cleanup_removes_links_namespaces_firewalld_changes_and_the_offline_table_made_after_boot(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    r = _run(pre, "baseline\n")
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "run/links").read_text() == "br-boot\npodman0\n"   # no lo, no NIC: not virtual
+    _job_leaves_state(fake, fw)
+    r = _run(pre, 'if cleanup; then echo "cleanup ok"; else echo "cleanup failed"; fi\n')
+    assert r.returncode == 0 and "cleanup ok" in r.stdout, r.stdout + r.stderr
+    assert (fake / "links").read_text().split("\n")[:-1] == ["lo -", "eth0 -", "podman0 bridge", "br-boot bridge"]
+    assert (fake / "netns").read_text() == "boot-ns\n"
+    assert not (fake / "table").exists()
+    assert (fw / "zones" / "public.xml").read_text() == "<zone><service name='ssh'/></zone>\n"
+    assert sorted(p.name for p in (fw / "zones").iterdir()) == ["public.xml"]
+    assert not list(tmp_path.glob("etc-firewalld.dciab-*"))
+    calls = (fake / "calls.log").read_text().splitlines()
+    assert calls.index("nft delete table inet dciab_offline") < calls.index("systemctl stop dciab-offline-expire.timer")
+    assert "firewall-cmd --quiet --reload" in calls
+    assert f"restorecon -RF {fw}" in calls
+    ip = (fake / "ip.log").read_text().splitlines()
+    assert not any(c.startswith("link del") and c.split()[-1] in ("lo", "eth0", "podman0", "br-boot") for c in ip)
+    assert "netns del boot-ns" not in ip
+    # veth-b went with veth-a: looked up, not deleted twice.
+    assert sum(c.startswith("link del dev veth-") for c in ip) == 1
+    # A second round has nothing to do.
+    (fake / "calls.log").unlink(); (fake / "ip.log").unlink()
+    r = _run(pre, "cleanup\n")
+    assert r.returncode == 0, r.stderr
+    assert "removing" not in r.stdout and "restoring" not in r.stdout
+    assert not any("del" in c for c in (fake / "ip.log").read_text().splitlines())
+
+
+def test_cleanup_restores_firewalld_before_it_reloads(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    assert _run(pre, "baseline\n").returncode == 0
+    _job_leaves_state(fake, fw)
+    # The reload must see the boot-time config.
+    with open(tmp_path / "fakebin/firewall-cmd", "a") as f:
+        f.write(f'grep -q port= {fw}/zones/public.xml && echo "reloaded the job config" >>"$FAKE/calls.log"; exit 0\n')
+    r = _run(pre, "cleanup\n")
+    assert r.returncode == 0, r.stderr
+    assert "reloaded the job config" not in (fake / "calls.log").read_text()
+    clean = cleanup_body()
+    assert clean.index("restore_firewalld") < clean.index("firewall-cmd --quiet --reload")
+
+
+def test_network_cleanup_failures_are_logged_and_the_round_goes_on(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    assert _run(pre, "baseline\n").returncode == 0
+    _job_leaves_state(fake, fw)
+    (fake / "fail").write_text("nft\nkind\njob-ns\n")
+    failing_cp = 'cp() { [[ "$*" != *firewalld* ]] || return 1; command cp "$@"; }\n'
+    r = _run(pre, failing_cp + 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout, r.stdout + r.stderr
+    for msg in ("can't delete table inet dciab_offline", "can't remove link kind", "can't remove network namespace job-ns",
+                "can't copy the boot-time firewalld config"):
+        assert msg in r.stderr, msg
+    calls = (fake / "calls.log").read_text()
+    assert "systemctl stop dciab-offline-expire.timer" not in calls   # the timer is the backstop
+    assert "firewall-cmd --quiet --reload" in calls
+    # The rest still went.
+    assert [line.split()[0] for line in (fake / "links").read_text().splitlines()] == ["lo", "eth0", "podman0", "br-boot", "kind"]
+    assert (fake / "netns").read_text() == "boot-ns\njob-ns\n"
+    assert (fw / "zones" / "job.xml").exists() and not list(tmp_path.glob("etc-firewalld.dciab-*"))
+    # Nothing to compare against: listing fails, or no baseline was recorded.
+    (fake / "fail").write_text("list-links\nlist-netns\n")
+    r = _run(pre, 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout and "can't list links" in r.stderr and "can't list network namespaces" in r.stderr
+    (fake / "fail").unlink()
+    for f in ("links", "netns"):
+        (tmp_path / "run" / f).unlink()
+    import shutil
+    shutil.rmtree(tmp_path / "run" / "firewalld")
+    r = _run(pre, 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout and "removed link" not in r.stdout and (fake / "netns").read_text() == "boot-ns\njob-ns\n"
+
+
+def test_cleanup_never_touches_a_nic_in_a_jobs_bridge_or_the_kernels_tunnels(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    assert _run(pre, "baseline\n").returncode == 0
+    # A job bridged a physical NIC (only info_slave_kind), loaded ipip and sit (the kernel's fallback
+    # devices, which can't be deleted), and left a link that ip says it deletes but that stays.
+    with open(fake / "links", "a") as f:
+        f.write("eth1 slave:bridge\njobbr bridge\ntunl0 ipip\nsit0 sit\nstuck0 vxlan\n")
+    (fake / "stuck").write_text("stuck0\n")
+    r = _run(pre, 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout, r.stdout + r.stderr
+    assert [line.split()[0] for line in (fake / "links").read_text().splitlines()] == \
+        ["lo", "eth0", "podman0", "br-boot", "eth1", "tunl0", "sit0", "stuck0"]
+    ip = (fake / "ip.log").read_text().splitlines()
+    assert not any(c.startswith("link del") and c.split()[-1] in ("eth1", "tunl0", "sit0") for c in ip), ip
+    assert "removed link jobbr (added after boot)" in r.stdout
+    assert r.stderr.count("can't remove link stuck0") == 1 and "removed link stuck0" not in r.stdout
+    assert "eth1" not in (tmp_path / "run/links").read_text()
+
+
+def test_offline_table_errors_other_than_no_table_keep_the_timer(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    assert _run(pre, "baseline\n").returncode == 0
+    (fake / "table").write_text("")
+    (fake / "fail").write_text("nft-list\n")
+    r = _run(pre, 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout, r.stdout + r.stderr
+    assert "can't list table inet dciab_offline (Error: Operation not permitted)" in r.stderr
+    calls = (fake / "calls.log").read_text()
+    assert "systemctl stop dciab-offline-expire.timer" not in calls and (fake / "table").exists()
+    # No table: nft says "No such file or directory", and the timer is stopped.
+    (fake / "fail").unlink(); (fake / "table").unlink(); (fake / "calls.log").unlink()
+    r = _run(pre, "cleanup\n")
+    assert r.returncode == 0 and "can't list table" not in r.stderr, r.stderr
+    assert "systemctl stop dciab-offline-expire.timer" in (fake / "calls.log").read_text()
+
+
+def _fw_files(fw):
+    return sorted(str(p.relative_to(fw)) for p in fw.rglob("*"))
+
+
+def test_firewalld_restored_when_a_job_removed_it(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    assert _run(pre, "baseline\n").returncode == 0
+    boot = _fw_files(fw)
+    import shutil
+    shutil.rmtree(fw)
+    r = _run(pre, 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout, r.stdout + r.stderr
+    assert _fw_files(fw) == boot and not list(tmp_path.glob("etc-firewalld.dciab-*"))
+    assert f"restorecon -RF {fw}" in (fake / "calls.log").read_text()
+
+
+def test_firewalld_rollback_puts_the_jobs_config_back(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    assert _run(pre, "baseline\n").returncode == 0
+    _job_leaves_state(fake, fw)
+    job = _fw_files(fw)
+    failing_mv = 'mv() { [[ "${2:-}" != *.dciab-new ]] || return 1; command mv "$@"; }\n'
+    r = _run(pre, failing_mv + 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout, r.stdout + r.stderr
+    assert "can't put the boot-time firewalld config in place; putting the job's back" in r.stderr
+    assert _fw_files(fw) == job and (fw / "zones" / "job.xml").exists()
+    assert not list(tmp_path.glob("etc-firewalld.dciab-*"))
+    assert "restorecon" not in (fake / "calls.log").read_text()
+
+
+def test_firewalld_leftover_copies_never_nest(tmp_path):
+    fake, fw, pre = _cleanup_harness(tmp_path)
+    assert _run(pre, "baseline\n").returncode == 0
+    boot = _fw_files(fw)
+    _job_leaves_state(fake, fw)
+    # A round killed mid-swap left both copies.
+    for left in ("etc-firewalld.dciab-new", "etc-firewalld.dciab-old"):
+        (tmp_path / left / "zones").mkdir(parents=True)
+        (tmp_path / left / "zones" / "stale.xml").write_text("<zone/>\n")
+    r = _run(pre, 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout, r.stdout + r.stderr
+    assert _fw_files(fw) == boot and not (fw / "etc-firewalld.dciab-new").exists()
+    assert not list(tmp_path.glob("etc-firewalld.dciab-*"))
+    # A leftover that can't be removed: the job's config stays as it is, nothing nests.
+    _job_leaves_state(fake, fw)
+    job = _fw_files(fw)
+    (tmp_path / "etc-firewalld.dciab-new" / "zones").mkdir(parents=True)
+    failing_rm = ('rm() { [[ "$*" != *dciab-new* ]] || return 1; local a keep=(); '
+                  'for a; do [[ "$a" == -* || "$a" == "$T"/* ]] && keep+=("$a"); done; command rm "${keep[@]}"; }\n')
+    r = _run(pre, failing_rm + 'if cleanup; then echo "cleanup ok"; fi\n')
+    assert "cleanup ok" in r.stdout, r.stdout + r.stderr
+    assert "can't remove a leftover" in r.stderr
+    assert _fw_files(fw) == job and not any("dciab" in f or f.startswith("etc-firewalld") for f in job)
+
+
+def test_best_effort_steps_never_fail_the_round():
+    clean = cleanup_body()
+    for step in ("remove_offline_table", "restore_firewalld", "remove_job_links"):
+        line = next(line for line in clean.splitlines() if line.strip().startswith(step))
+        assert "return 1" not in line, line
+    funcs = _loop_functions("remove_offline_table", "restore_firewalld", "remove_job_links")
+    assert "return 1" not in funcs and "exit" not in funcs
+    for name in ("remove_offline_table", "restore_firewalld", "remove_job_links"):
+        body = _loop_functions(name)
+        assert body.rstrip().endswith("return 0\n}"), name
+    text = LOOP.read_text()
+    assert "nftables" in (HERE / "Containerfile").read_text() and "diffutils" in (HERE / "Containerfile").read_text()
+    assert "FIREWALLD_DIR=/etc/firewalld" in text and "OFFLINE_TABLE=dciab_offline" in text
+    assert "TABLE=dciab_offline" in (ROOT / "hack/lab/offline.sh").read_text()
+    assert "TIMER=dciab-offline-expire" in (ROOT / "hack/lab/offline.sh").read_text()
+
 def test_image_wires_up_the_service_user_and_sudoers():
     cf = (HERE / "Containerfile").read_text()
     enable = next(line for line in cf.splitlines() if "systemctl enable" in line)
@@ -374,7 +672,8 @@ def test_smoke_leaves_state_that_the_next_run_checks():
     steps = {s.get("name"): s for s in wf["jobs"]["smoke"]["steps"]}
     check, leave = steps["Nothing left from an earlier job"]["run"], steps["Leave state for the next run to check"]["run"]
     for marker in ("/tmp/dciab-smoke-root", "/var/tmp/dciab-smoke-root", "dciab-smoke0", "192.0.2.1/32", "$HOME/.dciab-smoke",
-                   "dciab-smoke-unit.container", "dciab-smoke-unit.service"):
+                   "dciab-smoke-unit.container", "dciab-smoke-unit.service", "dciab-smoke-br0", "dciab-smoke-v0",
+                   "65431/tcp"):
         assert marker in leave and marker.replace(".", "\\.") in check or marker in check, marker
     assert steps["Always runs (refused jobs must never get here)"]["if"] == "always()"
     assert "$PAUSE_IMAGE" in leave
@@ -382,6 +681,11 @@ def test_smoke_leaves_state_that_the_next_run_checks():
     assert leave.index("grep -q '^remove_job_units()' /usr/libexec/dciab-lab-runner/loop") \
         < leave.index("dciab-smoke-unit.container")
     assert "\nremove_job_units() {" in LOOP.read_text()
+    # Links, a namespace and a firewalld port only where the loop removes them (#422).
+    assert leave.index("grep -q '^remove_job_links()' /usr/libexec/dciab-lab-runner/loop") \
+        < leave.index("dciab-smoke-br0")
+    assert "ip netns add dciab-smoke" in leave and "ip netns list | grep -qw dciab-smoke" in check
+    assert "\nremove_job_links() {" in LOOP.read_text()
 
 
 def test_runner_unit_is_not_ordered_after_cloud_final_from_multi_user():

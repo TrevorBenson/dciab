@@ -3,8 +3,9 @@ name: lab runner smoke test
 # Runs only on the self-hosted lab runner (images/lab-runner), only when dispatched by hand.
 # It touches no infrastructure: it checks the VM's OS, tools and rootful podman, runs a kind
 # cluster, and checks that nothing is left from an earlier job. It deliberately leaves state
-# behind (a root-owned file, a dummy link with an address, a container) for the next run to
-# check that the runner's cleanup removed it.
+# behind (a root-owned file, a dummy link with an address, a container, a Quadlet unit, a bridge,
+# a veth pair, a network namespace and a permanent firewalld port) for the next run to check
+# that the runner's cleanup removed it.
 #
 # Every lab workflow: runs-on [self-hosted, dciab-lab], the dciab-lab concurrency group
 # (one lab, one set of fixed addresses, shared with hand runs; build-only workflows that
@@ -48,6 +49,13 @@ jobs:
           [[ -z "$(sudo podman ps -aq)" ]] || left+=("containers: $(sudo podman ps -a --format '{{.Names}}' | paste -sd,)")
           [[ ! -e /etc/containers/systemd/dciab-smoke-unit.container ]] || left+=("unit file dciab-smoke-unit.container")
           systemctl is-active --quiet dciab-smoke-unit.service && left+=("unit dciab-smoke-unit.service running")
+          ip link show dciab-smoke-br0 >/dev/null 2>&1 && left+=("link dciab-smoke-br0")
+          ip link show dciab-smoke-v0 >/dev/null 2>&1 && left+=("link dciab-smoke-v0")
+          ip netns list | grep -qw dciab-smoke && left+=("network namespace dciab-smoke")
+          if systemctl is-active --quiet firewalld \
+             && sudo firewall-cmd --permanent --query-port=65431/tcp >/dev/null 2>&1; then
+            left+=("permanent firewalld port 65431/tcp")
+          fi
           if (( ${#left[@]} )); then
             printf 'left from an earlier job (the runner cleanup missed it): %s\n' "${left[@]}" >&2
             exit 1
@@ -98,6 +106,20 @@ jobs:
             sudo systemctl start dciab-smoke-unit.service
           else
             echo "::notice::this runner's loop doesn't remove job units yet (an older image): no unit left for the next run"
+          fi
+          # A bridge, a veth pair, a namespace and a permanent firewalld port (#422). Only where the
+          # loop removes them; an older loop would leave them for every later job.
+          if grep -q '^remove_job_links()' /usr/libexec/dciab-lab-runner/loop; then
+            sudo ip link add dciab-smoke-br0 type bridge
+            sudo ip netns add dciab-smoke
+            sudo ip link add dciab-smoke-v0 type veth peer name dciab-smoke-v1
+            sudo ip link set dciab-smoke-v1 netns dciab-smoke
+            sudo ip link set dciab-smoke-v0 master dciab-smoke-br0
+            if systemctl is-active --quiet firewalld; then
+              sudo firewall-cmd --quiet --permanent --add-port=65431/tcp
+            fi
+          else
+            echo "::notice::this runner's loop doesn't remove links, namespaces or firewalld changes yet (an older image)"
           fi
       # A refused job (job-started hook) must never reach this step, even though it runs
       # after failures. Task 0011 checks that.
