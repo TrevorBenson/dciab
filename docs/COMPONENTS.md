@@ -60,6 +60,7 @@ What a DCiaB site runs, grouped by capability, and where each piece runs. Versio
 | Infrastructure as code: authoring | Terramate: stacks, orchestration and change detection | Repos, CI | Proposed ([ADR 0006](adr/0006-iac-path.md)) |
 | Infrastructure as code: pre-merge testing | Terratest | Forgejo Actions | Proposed ([ADR 0006](adr/0006-iac-path.md)) |
 | Infrastructure as code: plan, policy, apply and state | Terrakube (runs, approvals, state), with OPA policies as the gate between plan and apply | INFRA | Proposed ([ADR 0006](adr/0006-iac-path.md)) |
+| Tenant self-service API | Crossplane: namespaced requests for tenants, clusters and VMs on Proxmox VE or vSphere, composed across MGMT, INFRA and the services' APIs; providers pinned and built by DCiaB | INFRA | Proposed ([ADR 0011](adr/0011-tenant-self-service-with-crossplane.md)) |
 | Enterprise policy enforcement (bare metal and VMs) | OpenVox Server and OpenVoxDB, with an external node classifier (ENC): configuration compliance, and who may reach and own each system (SSH keys and SSO access) | INFRA | Planned |
 | Ansible automation for tenants (a service offering) | AWX, installed and upgraded by the AWX Operator from its Helm chart (`awx-operator`), for tenants who provision their own systems and applications with Ansible; database on CloudNativePG; login through Authentik | INFRA | Planned |
 
@@ -113,6 +114,7 @@ These need a decision (an ADR or a spike) before the proposed components join th
 - **Suricata placement.** Suricata's AF_PACKET IPS mode needs two dedicated interfaces per sensor. So a per-node DaemonSet is passive detection (IDS), and prevention (IPS) needs inline sensors where traffic converges: dedicated nodes or appliances with two NICs. Decide where those sit.
 - **IaC run platform.** Terrakube takes on plan, apply, state and the OPA gate. It must work with Forgejo (webhooks and status checks), Authentik (login), CloudNativePG (its database) and S3 (state), and OpenBao (provider credentials). [ADR 0006](adr/0006-iac-path.md) describes the path; a spike on the Forgejo integration settles it.
 - **Object storage and COSI.** SeaweedFS gives the site an S3 endpoint. Decide which services use it (Longhorn and CloudNativePG backups, OpenSearch snapshots, Terrakube state, registry storage), and which backups must also leave the site, since a copy on the same hardware is not a disaster-recovery copy. COSI's API is still `v1alpha1`, so pin the controller and driver together and treat bucket requests as alpha.
+- **Tenant self-service.** Crossplane composes each tenant's clusters, VMs and service objects, and Terraform keeps the shared foundations, each object with one owner. [ADR 0011](adr/0011-tenant-self-service-with-crossplane.md) proposes it for `r2`; three spikes settle it: an offline install and restore, a tenant cluster built with Crossplane and with Helm, and DCiaB-built providers.
 - **Workload identity.** Decide where SPIFFE/SPIRE IDs are consumed and how the trust domain relates to the platform CA. [ADR 0004](adr/0004-identity-and-sso.md) proposes one trust domain per site, nested SPIRE with its root on INFRA under an OpenBao intermediate of the platform CA, and OpenBao workload login as the first consumer.
 
 ## How the components work together
@@ -121,3 +123,4 @@ These need a decision (an ADR or a spike) before the proposed components join th
 - [ADR 0005](adr/0005-secrets.md): secrets. OpenBao, External Secrets Operator, the PKI under the platform CA, and how bootstrap secrets move into OpenBao.
 - [ADR 0006](adr/0006-iac-path.md): the IaC path. OpenTofu and Terramate, Terratest in Forgejo Actions, Terrakube with OPA for plan, policy, apply and state.
 - [ADR 0007](adr/0007-detection-to-response.md): detection to response. Sensors, OpenSearch Security Analytics, the SOAR and the guardrails on its actions.
+- [ADR 0011](adr/0011-tenant-self-service-with-crossplane.md): tenant self-service. Crossplane on INFRA composes what tenants ask for, Argo CD delivers their requests, and Terraform keeps the shared foundations.
