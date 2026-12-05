@@ -2381,7 +2381,7 @@ def test_offline_sh_cut_local_refuses(tmp_path, args, env, why):
 
 def _hosted_offline_steps(steps):
     runs = [s.get("run", "") for s in steps]
-    cut = runs.index("hack/lab/offline.sh cut --local --exempt-cgroup azure.slice --exempt-cgroup system.slice/snapd.service")
+    cut = runs.index("hack/lab/offline.sh cut --local --exempt-cgroup azure.slice")
     check = runs.index("hack/lab/offline.sh check")
     restore = len(runs) - 1 - runs[::-1].index("hack/lab/offline.sh restore")
     assert cut < check < restore
@@ -2389,6 +2389,8 @@ def _hosted_offline_steps(steps):
     assert steps[check]["env"]["EARLIER_FAILED"] == "${{ job.status == 'failure' && '1' || '' }}"
     assert steps[restore]["if"] == "always()" and restore == check + 1
     assert all(steps[i]["name"].startswith("Offline: ") for i in (cut, check, restore))
+    # snapd (socket-activated, reaches the snap store as root) is stopped before the cut.
+    assert any(r == "sudo systemctl stop snapd.socket snapd.service" for r in runs[:cut])
     # While the cut is on, nothing fetches: no action (it may download) and no download command.
     fetch = re.compile(r"apt-get|pip |curl -fsSL|podman pull|build\.sh|day0-images|setup\.sh|oras ")
     for s in steps[cut + 1:restore]:

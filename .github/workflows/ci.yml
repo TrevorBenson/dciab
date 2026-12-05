@@ -960,15 +960,18 @@ jobs:
           echo "DCIAB_CHRONY_IMAGE=$img" >> "$GITHUB_ENV"
       - name: firewalld runs, as on the bootstrap host
         run: sudo systemctl enable --now firewalld && sudo firewall-cmd --state
+      # Ubuntu's snapd checks the snap store as root on its own schedule, and it is socket-activated,
+      # so it may not be running (or in a cgroup to exempt) at the cut. No step uses snap.
+      - name: The runner's snapd stopped (it reaches api.snapcraft.io as root)
+        run: sudo systemctl stop snapd.socket snapd.service
       # What the archive's payload holds at a site: the pod's pinned images, in root's storage.
       - name: The pod's images (bundle.lock day0.images), as the payload would load them
         run: hack/ci/day0-images.sh coredns caddy kea
       # #418: from here on, root's processes and the containers reach nothing off this runner;
       # the runner user (GitHub) is untouched. hack/lab/README.md, "The offline proof".
       - name: "Offline: cut egress to everything but the job's own networks"
-        # The runner's own root daemons, never DCiaB's: azure.slice is the Azure VM agent (waagent),
-        # snapd.service Ubuntu's snap refresh check (api.snapcraft.io).
-        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice --exempt-cgroup system.slice/snapd.service
+        # azure.slice: the Azure VM agent (waagent), which talks to the platform as root.
+        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice
       - name: Site, and the node network as a bridge with a client namespace on it
         run: |
           set -euo pipefail
