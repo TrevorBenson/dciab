@@ -162,6 +162,7 @@ Candidates for `r2` and later. Nothing here is scheduled until that release's ro
 - Moving clusters between platforms (vSphere to Proxmox VE or back), unless a simple, low-cost way gets it into `r1`
 - Platform services proposed in ADRs 0004–0007: workload identity with SPIFFE/SPIRE ([ADR 0004](adr/0004-identity-and-sso.md)); the IaC path with Terramate, Terratest and Terrakube with OPA ([ADR 0006](adr/0006-iac-path.md)); detection and response with Tetragon, Suricata and a SOAR ([ADR 0007](adr/0007-detection-to-response.md))
 - AWX as an Ansible service for tenants
+- Tenant self-service with Crossplane: tenants request workload clusters and VMs outside Kubernetes from Git ([ADR 0011](adr/0011-tenant-self-service-with-crossplane.md))
 - Tenant volume backups with Velero (ADR 0009); overrides for one workload cluster at a time; a signed, site-built overlay archive for other vendor CSI drivers; a hybrid `secrets: external` mode; OpenEBS Local PV LVM if a site needs node-local disks beside an array (ADR 0008)
 - **Only if a site needs them:** PXE as a second install method; a direct out-of-band interface on the bootstrap host (which Day 0 DHCP for BMCs needs); separate NTP service addresses
 
@@ -173,6 +174,7 @@ Two pieces exist: `dciab cluster-values` already gives each cluster its JWT issu
 - [ADR 0005](adr/0005-secrets.md): secrets (OpenBao, External Secrets Operator, platform PKI)
 - [ADR 0006](adr/0006-iac-path.md): the IaC path (OpenTofu, Terramate, Terratest, Terrakube with OPA)
 - [ADR 0007](adr/0007-detection-to-response.md): detection to response (Tetragon, Suricata, OpenSearch, SOAR)
+- [ADR 0011](adr/0011-tenant-self-service-with-crossplane.md): tenant self-service (Crossplane, beside Argo CD and the IaC path)
 
 ## Decisions
 
