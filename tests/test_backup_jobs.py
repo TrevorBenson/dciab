@@ -584,3 +584,16 @@ def test_pause_export_annotates_every_object(tmp_path):
     assert yaml.safe_load((d / "ProxmoxMachine_cluster-mgmt_m0.yaml").read_text())["metadata"]["annotations"]["a"] == "b"
     with pytest.raises(jobs.BackupError, match="no exported objects"):
         jobs.pause_export(tmp_path / "empty")
+
+
+@pytest.mark.pin_lag
+def test_pinned_backup_image_is_built_from_this_recipe():
+    """A change to images/backup or what it bakes in (lib/dciab_backup) needs the image CI
+    publishes on main pinned again (#423), so MGMT's backup jobs run the current code."""
+    pinned = yaml.safe_load((ROOT / "bundle.lock").read_text())["images"]["backup"]
+    assert "@sha256:" in pinned
+    r = subprocess.run([str(ROOT / "images" / "backup" / "build.sh"), "--recipe-id"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert pinned.split("@", 1)[0].endswith(":" + r.stdout.strip()), \
+        "images/backup changed: pin the image CI publishes on main as images.backup"
