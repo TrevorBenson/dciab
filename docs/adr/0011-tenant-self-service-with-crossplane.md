@@ -134,7 +134,7 @@ Each platform's provider has its own Proxmox VE token or vCenter role, limited t
 
 1. **Pull request.** The tenant adds or changes a composite resource in its repository on Forgejo. Forgejo Actions runs `crossplane beta validate` and `crossplane render` with the site's `EnvironmentConfig`, a diff against live state with read-only credentials, and OPA (conftest) on the rendered result for sizes and names. The result is a preview, not a plan: providers' effects outside Kubernetes aren't known until they run.
 2. **Merge.** Argo CD syncs the tenant's repository with one AppProject per tenant, limited to the tenant's namespaces and to the namespaced `platform.dciab.io` kinds, never `Tenant`. Argo CD tracks resources by annotation, so it never prunes what Crossplane creates, and a health check reports each composite resource's Ready condition. Admission policies on INFRA repeat the OPA checks.
-3. **Composition.** Crossplane creates what the composition lists, in order. Steps that need the new cluster wait for it to be ready.
+3. **Composition.** Crossplane runs the composition's functions in order, but it doesn't hold one composed resource until another is ready. So the composition itself creates what needs the new cluster (the OpenBao mount, the Argo CD registration) only once it observes the cluster as ready; spike 2 picks how.
 4. **Tenant workloads.** Once the cluster is registered, an Argo CD ApplicationSet cluster generator deploys the baseline addons and the tenant's own applications onto it.
 
 A new tenant adds composite resources, not OpenTofu stacks or Terrakube workspaces. Drift in what Crossplane owns is corrected continuously; drift in the IaC path's stacks still opens a Forgejo issue ([ADR 0006](0006-iac-path.md), decision 7).
@@ -152,7 +152,7 @@ A new tenant adds composite resources, not OpenTofu stacks or Terrakube workspac
 
 **Backup and recovery** ([ADR 0009](0009-backup-and-dr.md)):
 
-- **Restoring INFRA** restores its etcd snapshot, which holds every managed resource and its external ID. Providers start with every managed resource paused; once each is synced and matches what is running, they are resumed. Nothing is deleted during a restore. A rebuild from Git alone works only for kinds whose external names are predictable (OpenBao paths, Forgejo organizations, Kubernetes objects); Authentik, Proxmox VE and vSphere objects are identified by IDs the services assign, so each composition's README says whether its kind can be rebuilt.
+- **Restoring INFRA** restores its etcd snapshot, which holds every managed resource and its external ID. Every managed resource starts read-only (Crossplane's `Observe` management policy), so its provider reads the external object and reports differences without changing anything. Once each matches what is running, it gets its full policy back. A paused resource isn't used for this, because it doesn't refresh its status. Nothing is deleted during a restore. A rebuild from Git alone works only for kinds whose external names are predictable (OpenBao paths, Forgejo organizations, Kubernetes objects); Authentik, Proxmox VE and vSphere objects are identified by IDs the services assign, so each composition's README says whether its kind can be rebuilt.
 - **Restoring MGMT** from a CAPI export older than a tenant cluster would let `provider-kubernetes` recreate that Cluster while its old VMs still run. So the MGMT provider is scaled to zero before a MGMT restore, until the restore is verified, and every `WorkloadCluster` create or delete triggers a CAPI export.
 
 ### 11. When it lands
@@ -161,7 +161,7 @@ Crossplane is an `r2` candidate, alongside Terrakube and AWX; this ADR adds it t
 
 Three spikes come before this ADR is accepted:
 
-1. **Offline install and restore:** Crossplane, its functions and providers installed from the archive with no network; an INFRA restore that resumes existing objects without duplicates; tenant VM address claims carried by CAPI exports and `clusterctl move`.
+1. **Offline install and restore:** Crossplane, its functions and providers installed from the archive with no network; an INFRA restore that observes existing objects read-only and takes them back without duplicates; tenant VM address claims carried by CAPI exports and `clusterctl move`.
 2. **`WorkloadCluster` built three ways:** with compositions only; with a composition that wraps the existing `capi-cluster` chart; and with Helm, an ApplicationSet and a hook Job. Also: the service-account path for Argo CD and OpenBao (decision 6), and moving an `r1beta` tenant cluster to Crossplane without deleting it. Crossplane is kept only if it needs less code that waits on the new cluster, recovers from a failed step without manual cleanup, passes the restore drill, and offboards a tenant in fewer steps.
 3. **Providers:** Upjet builds of the Authentik, bpg and vSphere Terraform providers, pinned and signed, creating and adopting one object each in the lab.
 
