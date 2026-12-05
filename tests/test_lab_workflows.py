@@ -2488,20 +2488,29 @@ def test_quiet_runner_logs_the_timers_and_stops_what_reaches_out(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "sudo").write_text('#!/usr/bin/env bash\nexec "$@"\n')
-    # An image without snapd: stopping its units fails, and the script goes on.
-    (bin_dir / "systemctl").write_text('#!/usr/bin/env bash\necho "systemctl $*" >> "$FAKE_LOG"\n'
-                                       '[[ "$*" != *snapd* ]] || exit 5\n')
+    # An image without snapd: its units aren't found and are skipped; the rest stop.
+    (bin_dir / "systemctl").write_text(
+        '#!/usr/bin/env bash\necho "systemctl $*" >> "$FAKE_LOG"\n'
+        'if [[ "$1" == show ]]; then [[ "$*" == *snapd* ]] && echo not-found || echo loaded; exit 0; fi\n'
+        '[[ "$*" != *"stop ${FAIL_UNIT:-none}"* ]] || { echo "Job failed" >&2; exit 1; }\n')
     for f in bin_dir.iterdir():
         f.chmod(0o755)
-    r = subprocess.run([str(ROOT / "hack/ci/quiet-runner.sh")], capture_output=True, text=True,
-                       env={"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_LOG": str(tmp_path / "log")})
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_LOG": str(tmp_path / "log")}
+    r = subprocess.run([str(ROOT / "hack/ci/quiet-runner.sh")], capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr
     log = (tmp_path / "log").read_text().splitlines()
     assert log[0] == "systemctl list-timers --all --no-pager"
+    stops = [l.split()[-1] for l in log if l.startswith("systemctl stop ")]
     want = ["apt-daily.timer", "apt-daily-upgrade.timer", "motd-news.timer", "ua-timer.timer", "esm-cache.timer",
-            "snapd.snap-repair.timer", "snapd.socket", "snapd.service"]
-    assert log[1:] == [f"systemctl stop {u}" for u in want]
-    assert "stopped motd-news.timer" in r.stdout and "snapd.socket not stopped (not on this image)" in r.stdout
+            "apt-daily.service", "apt-daily-upgrade.service", "motd-news.service", "ua-timer.service",
+            "esm-cache.service"]
+    assert stops == want   # timers before their services; snapd's units skipped as not found
+    assert "stopped apt-daily.service" in r.stdout and "snapd.socket isn't on this image" in r.stdout
+    # An installed unit that won't stop fails the step before the cut.
+    (tmp_path / "log").unlink()
+    r = subprocess.run([str(ROOT / "hack/ci/quiet-runner.sh")], capture_output=True, text=True,
+                       env={**env, "FAIL_UNIT": "apt-daily.service"})
+    assert r.returncode == 1 and "can't stop apt-daily.service: Job failed" in r.stderr
     assert "hack/ci/quiet-runner.sh" in shellchecked()
 
 

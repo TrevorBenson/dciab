@@ -13,12 +13,19 @@ echo "quiet-runner: the runner's timers before the cut"
 systemctl list-timers --all --no-pager || true
 # snapd is socket-activated: it may start only after the cut, so the socket goes too. No step
 # uses snap.
+# Timers first, then the services they start (stopping a timer doesn't stop a running service).
+fail=0
 for unit in apt-daily.timer apt-daily-upgrade.timer motd-news.timer ua-timer.timer esm-cache.timer \
-            snapd.snap-repair.timer snapd.socket snapd.service; do
-  if sudo systemctl stop "$unit" 2>/dev/null; then
+            snapd.snap-repair.timer apt-daily.service apt-daily-upgrade.service motd-news.service \
+            ua-timer.service esm-cache.service snapd.snap-repair.service snapd.socket snapd.service; do
+  load="$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)"
+  if [[ "$load" == not-found || -z "$load" ]]; then
+    echo "quiet-runner: $unit isn't on this image"
+  elif err="$(sudo systemctl stop "$unit" 2>&1)"; then
     echo "quiet-runner: stopped $unit"
   else
-    echo "quiet-runner: $unit not stopped (not on this image)"
+    echo "quiet-runner: can't stop $unit: $err" >&2; fail=1
   fi
 done
+(( fail == 0 )) || { echo "quiet-runner: a unit that reaches the internet is still running; the offline check would fail on it" >&2; exit 1; }
 exit 0
