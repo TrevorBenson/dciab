@@ -22,7 +22,7 @@ RUN dnf -y install \
       python3 python3-pyyaml python3-jsonschema \
       qemu-img qemu-kvm xorriso exfatprogs cloud-utils-growpart xfsprogs \
       NetworkManager firewalld openssh-server sudo cloud-init qemu-guest-agent \
-      iproute bind-utils procps-ng bubblewrap nfs-utils \
+      iproute nftables diffutils bind-utils procps-ng bubblewrap nfs-utils \
       libicu krb5-libs openssl-libs zlib \
  && dnf clean all \
  && rm -rf /var/cache/dnf /var/log/dnf*
