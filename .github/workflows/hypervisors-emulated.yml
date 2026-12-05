@@ -141,8 +141,9 @@ jobs:
       # the containers and the emulated server reach nothing off this runner; the runner user
       # (GitHub) is untouched. hack/lab/README.md, "The offline proof".
       - name: "Offline: cut egress to everything but the job's own networks"
-        # azure.slice: the Azure VM agent (waagent), which talks to the platform as root.
-        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice
+        # The runner's own root daemons, never DCiaB's: azure.slice is the Azure VM agent (waagent),
+        # snapd.service Ubuntu's snap refresh check (api.snapcraft.io).
+        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice --exempt-cgroup system.slice/snapd.service
       - name: Scenarios
         run: |
           sudo env "DCIAB_CHRONY_IMAGE=$DCIAB_CHRONY_IMAGE" "DCIAB_PVE_ASSISTANT_IMAGE=$DCIAB_PVE_ASSISTANT_IMAGE" \

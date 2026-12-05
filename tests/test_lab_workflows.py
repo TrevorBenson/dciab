@@ -2381,7 +2381,7 @@ def test_offline_sh_cut_local_refuses(tmp_path, args, env, why):
 
 def _hosted_offline_steps(steps):
     runs = [s.get("run", "") for s in steps]
-    cut = runs.index("hack/lab/offline.sh cut --local --exempt-cgroup azure.slice")
+    cut = runs.index("hack/lab/offline.sh cut --local --exempt-cgroup azure.slice --exempt-cgroup system.slice/snapd.service")
     check = runs.index("hack/lab/offline.sh check")
     restore = len(runs) - 1 - runs[::-1].index("hack/lab/offline.sh restore")
     assert cut < check < restore

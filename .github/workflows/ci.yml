@@ -966,8 +966,9 @@ jobs:
       # #418: from here on, root's processes and the containers reach nothing off this runner;
       # the runner user (GitHub) is untouched. hack/lab/README.md, "The offline proof".
       - name: "Offline: cut egress to everything but the job's own networks"
-        # azure.slice: the Azure VM agent (waagent), which talks to the platform as root.
-        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice
+        # The runner's own root daemons, never DCiaB's: azure.slice is the Azure VM agent (waagent),
+        # snapd.service Ubuntu's snap refresh check (api.snapcraft.io).
+        run: hack/lab/offline.sh cut --local --exempt-cgroup azure.slice --exempt-cgroup system.slice/snapd.service
       - name: Site, and the node network as a bridge with a client namespace on it
         run: |
           set -euo pipefail
