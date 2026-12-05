@@ -30,6 +30,7 @@ How to read the tables:
 - [spec.baremetal](#specbaremetal)
 - [spec.hypervisors](#spechypervisors)
 - [spec.dhcp](#specdhcp)
+- [spec.ipam](#specipam)
 - [spec.workloadClusters](#specworkloadclusters)
 - [Shared blocks](#shared-blocks)
   - [rootDeviceHints](#rootdevicehints)
@@ -392,6 +393,21 @@ See also: [dciab services](SERVICES.md), [ADR 0001, amendment 3](adr/0001-day0-h
 | `spec.dhcp.reservations[].address` | [ipv4](#types) | required |  |  | the address the client always gets: inside a scope's subnet, outside every range, and used by nothing else in the config. A hypervisor host's own address is allowed with that host's bootMACAddress |
 | `spec.dhcp.proxy` | object | required when `mode: proxy` |  |  | proxy (planned): where DCiaB answers PXE clients |
 | `spec.dhcp.proxy.subnets` | array of [cidr](#types) | required |  | at least 1 item; no duplicates | the subnets where DCiaB answers PXE clients beside the site's DHCP |
+
+## spec.ipam
+
+**Optional.** IP address management. Leave it out for the default, in-cluster (no NetBox). provider: netbox with netbox.mode: dciab gives a site that has no IPAM of its own a NetBox on the bootstrap host at Day 0, which dciab services fills from this config. Needs spec.hypervisors.
+
+See also: [dciab services](SERVICES.md), [ADR 0012](adr/0012-day0-ipam-netbox.md).
+
+| Key | Type | Required | Default | Allowed | Description |
+| --- | --- | --- | --- | --- | --- |
+| `spec.ipam.provider` | string | optional | `in-cluster` | `in-cluster`, `netbox` | in-cluster (default): the config's ranges, as Cluster API in-cluster IPAM pools on MGMT, and no NetBox. netbox: a NetBox holds the site's networks and addresses as well (ADR 0008, decision 7); the pools are still the config's |
+| `spec.ipam.netbox` | object | required when `provider: netbox` |  |  | provider netbox: which NetBox, and how to reach it |
+| `spec.ipam.netbox.mode` | string | required |  | `dciab` | dciab: DCiaB runs NetBox, on the bootstrap host at Day 0 (dciab services fills it from this config), on INFRA from Day 1. The only mode for now: a site's own NetBox comes in r2 |
+| `spec.ipam.netbox.port` | integer | optional | `8000` | 1 to 65535 | optional: the TCP port NetBox answers on at spec.bootstrap.address (default: 8000). Not 22, 53, 80 or 443: SSH, DNS, the Day 0 HTTP and the seed registry use those |
+| `spec.ipam.netbox.adminUser` | string | optional | `admin` | `^[a-zA-Z0-9_.@+-]{1,150}$` | optional: NetBox's first superuser (default: admin) |
+| `spec.ipam.netbox.adminPassword` | [secretRef](#types) | optional |  |  | optional: that superuser's password, set when NetBox first starts. Unset: DCiaB generates one and keeps it in the state folder (&lt;state&gt;/services/ipam-secrets/superuser_password, readable by root only) |
 
 ## spec.workloadClusters
 

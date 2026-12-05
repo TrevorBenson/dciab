@@ -179,3 +179,14 @@ spec:
       - mac: "b8:ca:3a:02:00:01"
         name: console01                  # DNS answers console01.dc3.example.com
         address: 10.30.110.60
+
+  # [opt] Day 0 IPAM: NetBox from dciab services (in a pod of its own), for a site that has no
+  # IPAM of its own. dciab services fills it from this config: the site, VLANs, prefixes, IP
+  # ranges and addresses, all tagged dciab. Day 1 moves it to INFRA (docs/SERVICES.md).
+  # ipam:
+  #   provider: netbox                   # in-cluster (the default): no NetBox
+  #   netbox:
+  #     mode: dciab                      # DCiaB runs it; the site's own NetBox comes in r2
+  #     port: 8000                       # [opt] NetBox on bootstrap.address:8000 (default: 8000)
+  #     adminUser: admin                 # [opt] NetBox's first superuser (default: admin)
+  #     adminPassword: {file: ./secrets/ipam/admin}   # [opt] unset: generated, in the state folder

@@ -3,7 +3,8 @@
 The archive's payload (build/archive.py images) holds every image bundle.lock pins, by digest,
 as an OCI layout (payload/images) with images.yaml naming each one's layout entry. `dciab media`
 copies the archive onto the work disk and its preload step loads the Day 0 images from that
-copy: CoreDNS, Caddy, DCiaB's chrony, Kea, Zot and the proxmox-auto-install-assistant (day0_refs).
+copy: CoreDNS, Caddy, DCiaB's chrony, Kea, NetBox with its PostgreSQL and Valkey, Zot and the
+proxmox-auto-install-assistant (day0_refs).
 Each one root's storage doesn't hold yet is pulled from the layout, checked against its pinned
 digest (or one of that index's platform manifests) before it gets the pinned name, and tagged,
 so `dciab services` finds it with `podman image exists` and loads nothing itself. A copy that
@@ -38,22 +39,23 @@ def run(cmd: Sequence[str]) -> subprocess.CompletedProcess:
     return subprocess.run(list(cmd), check=True, capture_output=True, text=True)
 
 
-DAY0_KEYS = ("coredns", "caddy", "chrony", "kea", "zot", "pveAssistant")
+DAY0_KEYS = ("coredns", "caddy", "chrony", "kea", "netbox", "postgres", "valkey", "zot", "pveAssistant")
 
 
 def day0_refs(lock: dict) -> Dict[str, str]:
-    """{key: reference} for the six Day 0 images, each pinned by digest in bundle.lock.
+    """{key: reference} for the Day 0 images, each pinned by digest in bundle.lock.
     chronyBase is a build input of the chrony image, not something the site runs. Raises
     PreloadError naming any that is missing or not pinned by digest, so none is silently
     skipped."""
     day0 = ((lock.get("day0") or {}).get("images") or {})
     images = lock.get("images") or {}
     wanted = {"coredns": day0.get("coredns"), "caddy": day0.get("caddy"), "chrony": day0.get("chrony"),
-              "kea": day0.get("kea"), "zot": images.get("zot"), "pveAssistant": images.get("pveAssistant")}
+              "kea": day0.get("kea"), "netbox": day0.get("netbox"), "postgres": day0.get("postgres"),
+              "valkey": day0.get("valkey"), "zot": images.get("zot"), "pveAssistant": images.get("pveAssistant")}
     bad = [k for k in DAY0_KEYS if not wanted.get(k) or not DIGEST_RE.search(str(wanted[k]))]
     if bad:
         raise PreloadError("bundle.lock doesn't pin these Day 0 images by digest: " + ", ".join(bad)
-                           + " (day0.images.coredns/caddy/chrony/kea, images.zot/pveAssistant)")
+                           + " (day0.images.coredns/caddy/chrony/kea/netbox/postgres/valkey, images.zot/pveAssistant)")
     return {k: str(wanted[k]) for k in DAY0_KEYS}
 
 

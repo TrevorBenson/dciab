@@ -74,6 +74,7 @@ People who change DCiaB: its code, charts, classes and docs. Read the decision r
 | [0009](adr/0009-backup-and-dr.md) | Backup and disaster recovery | Accepted |
 | [0010](adr/0010-failure-domains.md) | Failure domains: placement, topology labels, minimum hosts, network and time | Accepted |
 | [0011](adr/0011-tenant-self-service-with-crossplane.md) | Tenant self-service: Crossplane on INFRA, beside Argo CD and the IaC path | Proposed |
+| [0012](adr/0012-day0-ipam-netbox.md) | Day 0 IPAM: NetBox on the bootstrap host, moved to INFRA at Day 1 | Accepted |
 
 Each ADR's own Status line is the authority, with its amendments.
 

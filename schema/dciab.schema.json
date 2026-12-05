@@ -88,6 +88,7 @@
         "baremetal": {"$ref": "#/$defs/baremetal", "description": "bare-metal servers that Metal3 provisions as nodes of metal3 workload clusters (planned). Set enabled: false when the site has none"},
         "hypervisors": {"$ref": "#/$defs/hypervisors", "description": "optional: hypervisors that dciab hypervisors installs on bare servers before seed. Leave it out when the hypervisors already exist"},
         "dhcp": {"$ref": "#/$defs/dhcp", "description": "optional: Day 0 DHCP that dciab services runs on the bootstrap host, for a site that needs DHCP and has none. Leave it out when the site runs its own DHCP or needs none: Redfish virtual media installs need none. Needs spec.hypervisors"},
+        "ipam": {"$ref": "#/$defs/ipam", "description": "optional: IP address management. Leave it out for the default, in-cluster (no NetBox). provider: netbox with netbox.mode: dciab gives a site that has no IPAM of its own a NetBox on the bootstrap host at Day 0, which dciab services fills from this config. Needs spec.hypervisors"},
         "workloadClusters": {
           "type": "array",
           "items": {"$ref": "#/$defs/workloadCluster"},
@@ -1177,6 +1178,31 @@
         {"if": {"properties": {"mode": {"const": "proxy"}}, "required": ["mode"]}, "then": {"required": ["proxy"], "not": {"anyOf": [{"required": ["scopes"]}, {"required": ["reservations"]}]}}}
       ],
       "description": "Day 0 DHCP on the bootstrap host (ADR 0001, amendment 3): Kea, in the dciab services pod, until the platform's DHCP or the site's takes over in r1beta"
+    },
+    "ipam": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {"enum": ["in-cluster", "netbox"], "default": "in-cluster", "description": "in-cluster (default): the config's ranges, as Cluster API in-cluster IPAM pools on MGMT, and no NetBox. netbox: a NetBox holds the site's networks and addresses as well (ADR 0008, decision 7); the pools are still the config's"},
+        "netbox": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {"enum": ["dciab"], "description": "dciab: DCiaB runs NetBox, on the bootstrap host at Day 0 (dciab services fills it from this config), on INFRA from Day 1. The only mode for now: a site's own NetBox comes in r2"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 8000, "description": "optional: the TCP port NetBox answers on at spec.bootstrap.address (default: 8000). Not 22, 53, 80 or 443: SSH, DNS, the Day 0 HTTP and the seed registry use those"},
+            "adminUser": {"type": "string", "pattern": "^[a-zA-Z0-9_.@+-]{1,150}$", "default": "admin", "description": "optional: NetBox's first superuser (default: admin)"},
+            "adminPassword": {"$ref": "#/$defs/secretRef", "description": "optional: that superuser's password, set when NetBox first starts. Unset: DCiaB generates one and keeps it in the state folder (<state>/services/ipam-secrets/superuser_password, readable by root only)"}
+          },
+          "description": "provider netbox: which NetBox, and how to reach it"
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"provider": {"const": "netbox"}}, "required": ["provider"]},
+         "then": {"required": ["netbox"]},
+         "else": {"not": {"required": ["netbox"]}}}
+      ],
+      "description": "IP address management (ADR 0008, decision 7; ADR 0012): Cluster API's in-cluster pools, or NetBox beside them. With netbox mode dciab, Day 0 NetBox runs on the bootstrap host in the dciab-ipam pod, filled from this config, until Day 1 moves it to INFRA (r1beta)"
     }
   }
 }

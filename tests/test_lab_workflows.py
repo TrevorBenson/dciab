@@ -2555,6 +2555,21 @@ def test_hosted_services_job_runs_offline_after_its_payload():
     assert "grep -qE 'status: (SERVFAIL|NOERROR)'" in step
 
 
+def test_hosted_services_ipam_job_runs_offline_after_its_payload():
+    """Day 0 IPAM (ADR 0012): NetBox starts and is seeded with no internet, from the pinned images."""
+    job = load("ci.yml")["jobs"]["services-ipam"]
+    runs, cut, restore = _hosted_offline_steps(job["steps"])
+    assert runs.index("hack/ci/day0-images.sh coredns caddy kea netbox postgres valkey") == cut - 1
+    for i, r in enumerate(runs):
+        if "./dciab services" in r and "--print" not in r:
+            assert cut < i < restore, job["steps"][i]["name"]
+    assert all(s.get("if") == "failure()" for s in job["steps"][restore + 1:])
+    text = "\n".join(runs)
+    for proof in ("^ipam: NetBox unchanged", "pod dciab-ipam already runs this config", "--down", "PG_VERSION",
+                  "rq-workers-running", "8000/tcp"):
+        assert proof in text, proof
+
+
 def test_hosted_hypervisors_job_runs_offline_after_the_iso_and_emulator():
     wf = load("hypervisors-emulated.yml")
     steps = wf["jobs"]["emulated"]["steps"]

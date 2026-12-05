@@ -20,11 +20,16 @@ Actions:
           the previous config whole, and a reboot brings back that one
   check   readiness: DNS both ways and registry.<domain> on each service IP; HTTP and NTP
           when served
+  ipam    with Day 0 NetBox: wait until NetBox's API answers (DCIAB_IPAM_TIMEOUT seconds, default
+          900: its first start runs every migration), then fill it from the config (ipam.seed)
   prune   only the last part of apply
 
 Sites without spec.hypervisors get DNS only (render.dns_only). With spec.dhcp the pod also runs
-Kea (render.dhcp); env's DHCP says so. With --payload, env also gives each image's name in the
-payload's OCI layout (IMAGE_LAYOUTS, same order as IMAGES).
+Kea (render.dhcp); env's DHCP says so. With Day 0 NetBox, write also generates NetBox's secrets
+(ipam.ensure_secrets), and apply writes the IPAM pod's files and unit, each change printed as
+"ipam: wrote ..." so that only the IPAM pod restarts for it; without Day 0 NetBox, apply stops and
+removes a recorded IPAM unit and pod (its data and secrets stay). With --payload, env also gives
+each image's name in the payload's OCI layout (IMAGE_LAYOUTS, same order as IMAGES).
 
 Exit codes: 0 done, 1 the config can't produce the services or a check failed, 2 could not run.
 """
@@ -40,9 +45,9 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 try:
-    from . import lifecycle, probe, render, units
+    from . import ipam, lifecycle, probe, render, units
 except ImportError:  # PyYAML missing: main() says what to install
-    lifecycle = probe = render = units = None  # type: ignore[assignment]
+    ipam = lifecycle = probe = render = units = None  # type: ignore[assignment]
 
 
 
@@ -120,12 +125,14 @@ def _inputs(root: Path, doc: dict):
 
 def pod_images(doc: dict, images: Dict[str, str]) -> List[str]:
     """The pinned images the step needs, chrony's among them when the site needs NTP (unless
-    DCIAB_CHRONY_IMAGE names a local one), and Kea's with spec.dhcp."""
+    DCIAB_CHRONY_IMAGE names a local one), Kea's with spec.dhcp, and NetBox's, PostgreSQL's and
+    Valkey's with Day 0 NetBox."""
     if render.dns_only(doc):
         return [images["coredns"]]
     chrony = render.chrony_confs(doc) and not os.environ.get("DCIAB_CHRONY_IMAGE")
     return [images["coredns"], images["caddy"]] + ([images["chrony"]] if chrony else []) \
-        + ([images["kea"]] if render.dhcp(doc) else [])
+        + ([images["kea"]] if render.dhcp(doc) else []) \
+        + ([images["netbox"], images["postgres"], images["valkey"]] if render.ipam(doc) else [])
 
 
 def layout_names(payload: Path, refs: List[str]) -> List[str]:
@@ -144,7 +151,8 @@ def _files(doc: dict, root: Path, paths: Paths, dhcp_nic: Optional[str] = None) 
 STAGE = ".staged"
 # Rendered files that come and go with the config (zones, chrony's and Kea's configs): one no
 # longer rendered is removed. Kea's leases (render.LEASES_DIR) are state and never match.
-RENDERED_PREFIXES = ("coredns/zones/", "chrony-", "kea/")
+# IPAM's files (ipam/) likewise; its data (ipam-data/) and secrets (ipam-secrets/) never match.
+RENDERED_PREFIXES = ("coredns/zones/", "chrony-", "kea/", render.IPAM_DIR + "/" if render else "ipam/")
 
 
 def _write_file(p: Path, text: str) -> None:
@@ -234,6 +242,30 @@ def unit_mounts(doc: dict, paths: "Paths", graphroot: Optional[str]) -> List[Pat
     return out
 
 
+IPAM_APPLIED = lifecycle.IPAM_APPLIED if lifecycle else "ipam-applied"   # its fingerprint when it last started
+
+
+def _ipam_line(e: List[str]) -> bool:
+    """A record line of the IPAM pod: its unit or the pod itself."""
+    return len(e) == 2 and ((e[0] == "unit" and Path(e[1]).name == units.IPAM_KUBE)
+                            or (e[0] == "pod" and e[1] == render.IPAM_POD))
+
+
+def retire_ipam(conf: Path) -> List[str]:
+    """Without Day 0 NetBox: stop and remove the recorded IPAM unit, then the pod (lifecycle.prune).
+    Its data and secrets stay, like Kea's leases. Returns the lines it couldn't undo."""
+    entries = lifecycle.read(conf)
+    if not any(_ipam_line(e) for e in entries):
+        return []
+    others = {" ".join(e) for e in entries if not _ipam_line(e)}
+    left = lifecycle.prune(conf, others, ("unit",))
+    if not left:
+        left = lifecycle.prune(conf, others, ("pod",))
+    if not left and (conf / IPAM_APPLIED).exists():
+        (conf / IPAM_APPLIED).unlink()
+    return left
+
+
 def check(doc: dict, timeout: float = 60.0) -> List[str]:
     """Readiness, retried with backoff until timeout (a pod that is starting or recovering
     gets time; a ready one is checked once). Returns the checks that still fail."""
@@ -297,7 +329,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--units", action="store_true", help="apply: write the systemd and Quadlet units")
     ap.add_argument("--graphroot", help="apply: container storage, a mount the pod's unit waits for")
     ap.add_argument("config")
-    ap.add_argument("action", choices=["env", "show", "write", "apply", "check", "prune"])
+    ap.add_argument("action", choices=["env", "show", "write", "apply", "check", "ipam", "prune"])
     args = ap.parse_args(argv)
     try:
         import jsonschema  # noqa: F401
@@ -339,6 +371,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             "BOOTSTRAP_ADDRESS": net["bootstrapAddress"],
             "NTP": "1" if net["ntp"] else "0",
             "DHCP": "1" if net["dhcp"] else "0",
+            "IPAM": "1" if net["ipam"] else "0",
+            "IPAM_POD": render.IPAM_POD,
+            "IPAM_URL": render.ipam_url(doc) if net["ipam"] else "",
+            "IPAM_DATA": str(paths.conf / render.IPAM_DATA),
+            "POSTGRES_UID": str(render.POSTGRES_UID),
             "IMAGES": " ".join(refs),
             "IMAGE_LAYOUTS": " ".join(layouts),
             "CHRONY_IMAGE": chrony or "",
@@ -348,6 +385,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "POD": render.POD,
             "PORTS": " ".join(render.ports(doc)),
             "FINGERPRINT": render.fingerprint(files),
+            "IPAM_FINGERPRINT": render.fingerprint(files, ipam_files=True) if net["ipam"] else "",
         }
         for k, v in env.items():
             print(f"{k}={shlex.quote(str(v))}")
@@ -358,6 +396,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args.action == "write":
         for rel in stage(files, paths.conf):
             print(f"rendered {paths.conf / rel} (changes in the pod step)")
+        if render.ipam(doc):
+            try:
+                made = ipam.ensure_secrets(paths.conf, doc, Path(args.config).resolve().parent)
+            except ipam.IpamError as exc:
+                print(f"dciab services: {exc}", file=sys.stderr)
+                return 1
+            for name in made:
+                print(f"wrote {paths.conf / render.IPAM_SECRETS / name} (NetBox's {name.replace('_', ' ')})")
     elif args.action in ("apply", "prune"):
         if not args.nic:
             print(f"dciab services: {args.action} needs --nic", file=sys.stderr)
@@ -378,7 +424,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 # IP that is the operator's address isn't asserted by the units.
                 ours = recorded_addresses(paths.conf, args.nic)
                 ips = [ip for ip in net["serviceIPs"] if f"{ip}/{net['prefix']}" in ours]
-                rendered = units.render(paths.conf, args.nic, net["prefix"], ips, mounts=mounts)
+                storage = [Path(args.graphroot)] if args.graphroot else []
+                rendered = units.render(paths.conf, args.nic, net["prefix"], ips, mounts=mounts,
+                                        ipam=net["ipam"], storage=storage)
                 # Before the files move: units that bring up the new addresses and the recorded
                 # (old) ones, each on its own NIC (the bootstrap interface may have changed), so
                 # a crash or reboot at any point here finds every address the live pod.yaml, old
@@ -389,10 +437,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                                     mounts=mounts, extra=old)
                 for path in units.write(paths.conf, both):
                     print(f"wrote {path}" + (" (keeps the old addresses until the pod moves)" if old else ""))
+            # "ipam: " before IPAM's changes: they restart the IPAM pod, not the services pod.
             for rel in apply_files(files, paths.conf):
-                print(f"wrote {paths.conf / rel}")
+                print(("ipam: " if render.is_ipam(rel) else "") + f"wrote {paths.conf / rel}")
             for path in units.write(paths.conf, rendered):
-                print(f"wrote {path}")
+                print(("ipam: " if path.name == units.IPAM_KUBE else "") + f"wrote {path}")
+            if not render.ipam(doc):
+                try:
+                    left = retire_ipam(paths.conf)
+                except lifecycle.Busy as exc:
+                    print(f"dciab services: {exc}", file=sys.stderr)
+                    return 1
+                if left:
+                    print("dciab services: couldn't undo: " + "; ".join(left), file=sys.stderr)
+                    return 1
         kinds = ("address", "port") if args.zone else ("address",)
         if not args.zone and any(e and e[0] == "port" for e in lifecycle.read(paths.conf)):
             # A note, not a change: stderr, so the caller doesn't restart the pod for it.
@@ -416,4 +474,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         net = render.network(doc)
         print("ready: DNS (forward, reverse, registry)" + ("" if net["dnsOnly"] else ", HTTP")
               + (", NTP" if net["ntp"] else ""))
+    elif args.action == "ipam":
+        if not render.ipam(doc):
+            print("dciab services: the config has no Day 0 NetBox (spec.ipam.provider: netbox)", file=sys.stderr)
+            return 1
+        try:
+            timeout = float(os.environ.get("DCIAB_IPAM_TIMEOUT") or 900)
+        except ValueError:
+            print("dciab services: DCIAB_IPAM_TIMEOUT must be a number of seconds", file=sys.stderr)
+            return 2
+        return ipam.main_seed(doc, paths.conf, timeout)
     return 0

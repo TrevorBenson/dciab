@@ -135,6 +135,7 @@ class Checker:
         self.check_time()
         self.check_hypervisors()
         self.check_dhcp()
+        self.check_ipam()
         self.check_failure_domains()
         self.check_storage_networks()
         self.check_storage()
@@ -840,6 +841,36 @@ class Checker:
         if self.spec["baremetal"]["enabled"]:
             for i, n in enumerate(self.spec["baremetal"]["networks"]):
                 yield ("spec", "baremetal", "networks", i, "cidr"), n["cidr"]
+
+    # TCP ports on the bootstrap host that NetBox may not take (spec.ipam.netbox.port).
+    IPAM_TAKEN_PORTS = {22: "SSH", 53: "the Day 0 DNS", 80: "the Day 0 HTTP (Caddy)", 443: "the seed registry"}
+
+    def check_ipam(self) -> None:
+        """spec.ipam provider netbox (ADR 0012): Day 0 NetBox in the dciab services' IPAM pod, on
+        spec.bootstrap.address. It needs the full services (spec.hypervisors), a port that no
+        other Day 0 service or SSH holds on the bootstrap host, and the DNS name ipam.<domain>,
+        which no hypervisor host or DHCP reservation may use."""
+        ipam = self.spec.get("ipam") or {}
+        if ipam.get("provider", "in-cluster") != "netbox":
+            return
+        base = ("spec", "ipam", "netbox")
+        if "hypervisors" not in self.spec:
+            self.error(("spec", "ipam", "provider"), "netbox without spec.hypervisors",
+                       "leave spec.ipam out, or add spec.hypervisors: Day 0 NetBox runs beside the dciab services "
+                       "pod, which runs for sites that start from bare servers")
+        port = ipam["netbox"].get("port", 8000)
+        if port in self.IPAM_TAKEN_PORTS:
+            self.error(base + ("port",), str(port),
+                       f"choose another port: {self.IPAM_TAKEN_PORTS[port]} uses {port} on the bootstrap host")
+        for i, h in enumerate(self.spec.get("hypervisors", {}).get("hosts", [])):
+            if h["name"] == "ipam":
+                self.error(("spec", "hypervisors", "hosts", i, "name"), "ipam (with NetBox)",
+                           "rename the host: with NetBox, ipam.<network.domain> is NetBox's name in the Day 0 DNS")
+        for i, r in enumerate((self.spec.get("dhcp") or {}).get("reservations", [])):
+            if r["name"] == "ipam":
+                self.error(("spec", "dhcp", "reservations", i, "name"), "ipam (with NetBox)",
+                           "rename the reservation: with NetBox, ipam.<network.domain> is NetBox's name in the "
+                           "Day 0 DNS")
 
     def _check_dhcp_reservations(self, base: Path, reservations: List[dict], scopes: list) -> None:
         hosts = self.spec.get("hypervisors", {}).get("hosts", [])

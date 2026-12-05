@@ -189,3 +189,16 @@ def test_test_tooling_build_bases_and_node_disks_are_not_shipped():
 def test_real_lock_ships_no_lab_runner():
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     assert not any("lab-runner" in ref for ref in inventory(lock, [], [], None))
+
+
+def test_ipam_images_are_in_the_archive_and_arent_built_by_dciab():
+    """Day 0 IPAM's images are upstream's own (netbox-docker, postgres, valkey), pinned by digest
+    and shipped like Kea's (ADR 0012)."""
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    found = inventory(lock, [], [], None)
+    for key, repo in (("netbox", "docker.io/netboxcommunity/netbox:v4."), ("postgres", "docker.io/library/postgres:"),
+                      ("valkey", "docker.io/valkey/valkey:")):
+        ref = lock["day0"]["images"][key]
+        assert ref.startswith(repo) and "@sha256:" in ref
+        assert found[ref] == {f"bundle.lock day0.images.{key}"}
+        assert f"day0.images.{key}" not in BUILT
