@@ -106,7 +106,7 @@ The `ipam` step fills NetBox from the config through its API, and tags every obj
 The config stays the source of truth at Day 0:
 
 - A `dciab`-tagged object that differs from the config is updated, so edit the config, not those objects.
-- A `dciab`-tagged object the config no longer has is deleted.
+- A `dciab`-tagged object the config no longer has is deleted. If NetBox refuses (another object still uses it), the step says so and fails, and the next run tries again.
 - An object without the tag is someone else's: it is never changed or deleted. When it sits where the config puts one (the same address or prefix), the step says so and leaves it.
 - A rerun with the same config changes nothing and says `NetBox unchanged`.
 

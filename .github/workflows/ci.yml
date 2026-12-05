@@ -1399,7 +1399,8 @@ jobs:
           sudo ip link set dhcph master dciab0 up
           sudo ip link set dhcpc netns client
           sudo ip -n client link set dhcpc up
-          ./dciab services /tmp/site/dciab.yaml --print | head -20
+          ./dciab services /tmp/site/dciab.yaml --print > "$RUNNER_TEMP/plan.txt"
+          head -20 "$RUNNER_TEMP/plan.txt"
       - name: dciab services (NetBox's first start runs every migration)
         run: |
           set -euo pipefail

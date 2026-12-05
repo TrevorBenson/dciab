@@ -84,7 +84,9 @@ def _write_secret(path: Path, value: str) -> None:
 def ensure_secrets(conf: Path, doc: dict, config_dir: Path) -> List[str]:
     """Generate the secrets that don't exist yet; the superuser's password comes from
     spec.ipam.netbox.adminPassword when it is set. Returns the names written. A secret is never
-    regenerated: NetBox's database and users depend on them."""
+    regenerated or replaced: NetBox's database and users depend on them, and NetBox sets the
+    superuser's password on its first start only, so the file keeps the password NetBox has even
+    when adminPassword is added or changed later."""
     d = conf / render.IPAM_SECRETS
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)
@@ -92,6 +94,8 @@ def ensure_secrets(conf: Path, doc: dict, config_dir: Path) -> List[str]:
     written = []
     for name, length in SECRETS.items():
         path = d / name
+        if path.is_file() and path.read_text().strip():
+            continue
         if name == "superuser_password" and ref:
             from dciab_seed.plan import SeedError, resolve_secret
             try:
@@ -100,10 +104,6 @@ def ensure_secrets(conf: Path, doc: dict, config_dir: Path) -> List[str]:
                 raise IpamError(f"spec.ipam.netbox.adminPassword: {exc}") from None
             if not value or "\n" in value:
                 raise IpamError("spec.ipam.netbox.adminPassword: the secret must be one non-empty line")
-            if path.is_file() and path.read_text().strip() == value:
-                continue
-        elif path.is_file() and path.read_text().strip():
-            continue
         else:
             value = "".join(secrets.choice(CHARSET) for _ in range(length))
         _write_secret(path, value)
@@ -245,8 +245,10 @@ def desired(doc: dict) -> Dict[str, list]:
         n = str(ipaddress.ip_network(cidr, strict=False))
         if n in prefixes:
             return
+        # No VLAN: an explicit null, so a VLAN the config no longer gives the prefix is cleared.
         prefixes[n] = {"key": n, "label": f"prefix {n} ({what})",
-                       "fields": {"prefix": n, "scope_type": "dcim.site", "status": "active", "description": what},
+                       "fields": {"prefix": n, "scope_type": "dcim.site", "status": "active", "description": what,
+                                  **({} if vid else {"vlan": None})},
                        "refs": {"scope_id": site, **({"vlan": (site, vid)} if vid else {})}}
         out["prefix"].append(prefixes[n])
 
@@ -436,7 +438,7 @@ def seed(api: NetBox, doc: dict, say: Say = _say) -> dict:
                 say(f"ipam: left {w['label']} alone: NetBox has it without the {TAG} tag (not DCiaB's)")
                 counts["kept"] += 1
                 continue
-            diff = {f: v for f, v in body.items() if _norm(cur.get(f)) != v}
+            diff = {f: v for f, v in body.items() if _norm(cur.get(f)) != _norm(v)}
             if not diff:
                 counts["unchanged"] += 1
                 continue
@@ -457,15 +459,17 @@ def seed(api: NetBox, doc: dict, say: Say = _say) -> dict:
 
 
 def _delete(api: NetBox, kind: str, obj: dict, say: Say, counts: dict) -> None:
-    """Delete a dciab-tagged object dciab.yaml no longer has; a refusal is reported and left."""
+    """Delete a dciab-tagged object dciab.yaml no longer has; a refusal is reported and counted
+    as a failure, so the ipam step exits 1 (the object stays, and a rerun tries again)."""
     label = f"{NOUNS[kind]} {obj.get('display') or obj['id']}"
     status, data = api.request("DELETE", f"{ENDPOINTS[kind]}{obj['id']}/")
     if status == 204:
         say(f"ipam: deleted {label} (tagged {TAG}, no longer in dciab.yaml)")
         counts["deleted"] += 1
     else:
-        # A site that still holds someone else's objects, say: left, and said.
+        # A site that still holds someone else's objects, say: left, said and failed.
         say(f"ipam: couldn't delete {label} (no longer in dciab.yaml): NetBox said {status} {_message(data)}")
+        counts["failed"] += 1
 
 
 def main_seed(doc: dict, conf: Path, timeout: float, say: Say = _say) -> int:

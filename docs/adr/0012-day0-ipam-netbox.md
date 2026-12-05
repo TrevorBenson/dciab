@@ -19,7 +19,7 @@ NetBox, because ADR 0008 and [COMPONENTS.md](../COMPONENTS.md) already chose it 
 
 ### 2. A second pod on the bootstrap host, run by Quadlet
 
-`dciab services` runs NetBox, its RQ worker (the same image), PostgreSQL and Valkey as a second podman pod, `dciab-ipam`, from its own Quadlet unit `dciab-ipam.kube`. It is the services pod's pattern: rendered files, the `created` record, `--down`, the firewall step. A pod of its own, because NetBox's first start runs every migration (minutes) and every start takes seconds: a DNS change mustn't restart NetBox, nor a NetBox change DNS. Each pod has its own fingerprint and restarts only when its own files change.
+`dciab services` runs NetBox, its RQ worker (the same image), PostgreSQL and Valkey as a second podman pod, `dciab-ipam`, from its own Quadlet unit `dciab-ipam.kube`. It is the services pod's pattern: rendered files, the `created` record, `--down`, the firewall step. A pod of its own, because NetBox's first start runs every migration (minutes) and every start takes seconds: a DNS change mustn't restart NetBox, nor a NetBox change DNS. Each pod has its own fingerprint and restarts only when its own files change. A change confined to IPAM's files leaves the services pod running; enabling or removing IPAM also adds or drops `ipam.<domain>` in the DNS zone, so it restarts the services pod too.
 
 - **Images.** netbox-docker's `docker.io/netboxcommunity/netbox`, with PostgreSQL and Valkey at the majors netbox-docker's compose file uses. All three are pinned by digest in `bundle.lock` (`day0.images.netbox`, `postgres`, `valkey`), shipped in the archive and preloaded by `dciab media`, like Kea.
 - **Network.** Host networking, like the services pod. NetBox answers only on `spec.bootstrap.address`, at `spec.ipam.netbox.port` (default 8000), and the Day 0 DNS names it `ipam.<network.domain>`. PostgreSQL and Valkey listen only on sockets in the state folder, so the pod opens no other port.
@@ -32,7 +32,7 @@ NetBox, because ADR 0008 and [COMPONENTS.md](../COMPONENTS.md) already chose it 
 The `ipam` step of `dciab services` fills NetBox from `dciab.yaml` through its REST API: the site, VLANs, prefixes, IP ranges and IP addresses (the gateway, the bootstrap and DNS service addresses, each cluster's API VIP, the hypervisor hosts and their BMCs, the DHCP reservations). Every object carries the tag `dciab`.
 
 - Objects match on natural keys: a site by slug, a VLAN by site and ID, a prefix, range or address by its addresses in the global table.
-- A `dciab`-tagged object that differs from the config is updated, and one the config no longer has is deleted: the config is the source of truth, and NetBox must not keep claiming an address the config gave up.
+- A `dciab`-tagged object that differs from the config is updated, and one the config no longer has is deleted: the config is the source of truth, and NetBox must not keep claiming an address the config gave up. A deletion NetBox refuses fails the step, like any other refused change.
 - An object without the tag is never changed or deleted. A match without it is reported and left alone.
 - A rerun with the same config changes nothing.
 

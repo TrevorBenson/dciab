@@ -222,9 +222,27 @@ def test_admin_password_comes_from_the_config(tmp_path):
     assert "superuser_password" in ipam.ensure_secrets(conf, doc, tmp_path)
     assert (conf / "ipam-secrets" / "superuser_password").read_text() == "s3cret-Pass\n"
     assert ipam.ensure_secrets(conf, doc, tmp_path) == []
+    (conf / "ipam-secrets" / "superuser_password").unlink()
     (tmp_path / "admin").write_text("")
     with pytest.raises(ipam.IpamError, match="non-empty line"):
         ipam.ensure_secrets(conf, doc, tmp_path)
+
+
+def test_an_existing_admin_password_is_kept_like_netbox_keeps_it(tmp_path):
+    # NetBox sets the superuser's password on its first start only: the file keeps that one.
+    conf = tmp_path / "services"
+    ipam.ensure_secrets(conf, with_ipam(), tmp_path)
+    pw = conf / "ipam-secrets" / "superuser_password"
+    first = pw.read_text()
+    (tmp_path / "admin").write_text("later-Pass\n")
+    doc = with_ipam()
+    doc["spec"]["ipam"]["netbox"]["adminPassword"] = {"file": "admin"}
+    assert ipam.ensure_secrets(conf, doc, tmp_path) == []
+    assert pw.read_text() == first
+    (tmp_path / "admin").write_text("")   # not even read once the file exists
+    assert ipam.ensure_secrets(conf, doc, tmp_path) == []
+    assert ipam.ensure_secrets(conf, with_ipam(), tmp_path) == []
+    assert pw.read_text() == first
 
 
 # -- what the config puts in NetBox ---------------------------------------------------------------
@@ -410,11 +428,39 @@ def test_untagged_objects_are_never_deleted_and_refusals_are_reported():
     doc["spec"]["network"]["nodes"]["vlan"] = 120
     _, counts, said = seeded(doc, api)
     assert 500 in api.objects["prefix"]
-    assert old_vlan in api.objects["vlan"]   # NetBox refused: reported, not fatal
+    assert old_vlan in api.objects["vlan"]   # NetBox refused: reported, and a failure
     assert any("couldn't delete VLAN" in s for s in said)
     node = next(o for o in api.objects["prefix"].values() if o["prefix"] == "10.30.110.0/24")
     assert api.objects["vlan"][node["vlan"]]["vid"] == 120
+    assert counts["failed"] == 1
+
+
+def test_a_refused_stale_delete_fails_the_ipam_step(tmp_path, monkeypatch):
+    doc = with_ipam()
+    api, _, _ = seeded(doc)
+    api.refuse_delete.add(next(iter(api.objects["vlan"])))
+    doc["spec"]["network"]["nodes"]["vlan"] = 120
+    monkeypatch.setattr(ipam, "NetBox", lambda url, tok: api)
+    monkeypatch.setattr(ipam, "token", lambda conf: "t")
+    monkeypatch.setattr(ipam, "wait", lambda *a, **k: {"netbox-version": "4"})
+    assert ipam.main_seed(doc, tmp_path, 1, lambda s: None) == 1
+
+
+def test_removing_a_storage_networks_vlan_clears_it_and_a_rerun_changes_nothing():
+    doc = with_ipam()
+    doc["spec"]["network"]["storage"] = [{"name": "san-a", "cidr": "10.50.0.0/24", "vlan": 500}]
+    api, _, _ = seeded(doc)
+    san = next(o for o in api.objects["prefix"].values() if o["prefix"] == "10.50.0.0/24")
+    assert api.objects["vlan"][san["vlan"]]["vid"] == 500
+    del doc["spec"]["network"]["storage"][0]["vlan"]
+    _, counts, said = seeded(doc, api)
+    assert san["vlan"] is None
+    assert any("updated prefix 10.50.0.0/24" in s and "vlan" in s for s in said)
     assert counts["failed"] == 0
+    api.calls.clear()
+    _, again, _ = seeded(doc, api)
+    assert again["created"] == again["updated"] == again["deleted"] == again["failed"] == 0
+    assert not [c for c in api.calls if c[0] != "GET"]
 
 
 def test_a_changed_range_replaces_the_old_one_in_one_run():
