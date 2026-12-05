@@ -49,18 +49,18 @@ DCiaB ships the API as XRDs in the group `platform.dciab.io`:
 
 | Kind | Scope | Created by | What it gives |
 | --- | --- | --- | --- |
-| `Tenant` | Cluster | The platform team, from the platform repository | The tenant's namespaces and quotas, an Argo CD AppProject, Authentik groups, an OpenBao mount and role, a Forgejo organization |
+| `Tenant` | Cluster | The platform team, from the platform repository | The tenant's namespaces and quotas, an Argo CD AppProject, Authentik groups, an OpenBao KV mount `t-<tenant>/`, a Forgejo organization |
 | `WorkloadCluster` | Namespaced | The tenant | A cluster from a named class revision, registered with Argo CD, OpenBao and DNS, with its addons |
 | `VirtualMachine` | Namespaced | The tenant | A VM outside Kubernetes on Proxmox VE or vSphere (decision 8) |
 | `Database`, `Bucket` | Namespaced | The tenant | Later: a CloudNativePG cluster, a COSI bucket claim or a site S3 bucket |
 
 A namespaced composite resource composes only into its own namespace. What `WorkloadCluster` needs elsewhere (its Cluster on MGMT, its Argo CD cluster Secret in Argo CD's namespace) goes through `provider-kubernetes` objects with their own limited credentials (decision 6).
 
-Tenant names start each tenant object's name, `t-<tenant>-…`, so a tenant cluster `web` of tenant `shop` is `t-shop-web` in Cluster API, DNS and its OpenBao mount `kubernetes/t-shop-web`.
+Tenant names start each tenant object's name, `t-<tenant>-…`, so a tenant cluster `web` of tenant `shop` is `t-shop-web` in Cluster API, DNS and its OpenBao mount `kubernetes/t-shop-web`. A CEL rule on `Tenant` forbids `-` in tenant names, so two tenants' names can never produce the same object name.
 
 **Versioning follows the ClusterClasses.** Two things are versioned separately:
 
-- **Compositions.** Each released composition is its own object, named `<kind>-<provider>-rN` and labelled with its revision, never edited once released; a CI check enforces that, as `hack/check_frozen_classes.sh` does for classes. Composite resources use Crossplane's manual update policy and move to a new composition only when an operator changes their selector, so one change never reaches every tenant at once.
+- **Compositions.** Each released composition is its own object, named `<kind>-<provider>-rN` and labelled with its revision, never edited once released; a CI check enforces that, as `hack/check_frozen_classes.sh` does for classes. Composite resources use Crossplane's manual update policy and move to a new composition only when the platform team changes their selector; an admission policy refuses tenant writes to those fields (`spec.crossplane`), so one change never reaches every tenant at once.
 - **Class revisions.** `WorkloadCluster` names the ClusterClass revision it uses ([VERSIONING.md](../VERSIONING.md)), so moving a cluster from class `r1` to `r2` changes one field, and rolls its nodes.
 
 XRDs start at `v1alpha1`; a breaking change ships as a new version or a new XRD.
@@ -71,7 +71,7 @@ XRDs start at `v1alpha1`; a breaking change ships as a new version or a new XRD.
 
 ### 4. Site values come from `dciab.yaml`, nowhere else
 
-`dciab platform` renders a DCiaB-owned `EnvironmentConfig`, a Crossplane object compositions read shared values from, from `dciab.yaml` into the Crossplane chart's values, as `dciab cluster-values` does for clusters: the domain, each service's provider choice, tenant VM ranges (decision 8) and tenant defaults. Compositions hold no site values. New config fields join the schema and `dciab validate` when this is built; their names are settled then, as in ADR 0008, decision 8.
+An `EnvironmentConfig` is a Crossplane object that compositions read shared values from. `dciab platform` renders a DCiaB-owned one from `dciab.yaml` into the Crossplane chart's values, as `dciab cluster-values` does for clusters: the domain, each service's provider choice, tenant VM ranges (decision 8) and tenant defaults. Compositions hold no site values. New config fields join the schema and `dciab validate` when this is built; their names are settled then, as in ADR 0008, decision 8.
 
 The IaC path writes a separate `EnvironmentConfig` holding only IDs it generated (pool names, mount paths, flow IDs).
 
@@ -87,13 +87,13 @@ Crossplane's credentials can't all be limited to tenant objects by the services 
 
 | Target | Crossplane may | Enforced by |
 | --- | --- | --- |
-| MGMT | Create and delete `t-*` namespaces and the Cluster API, IPAM and ExternalSecret objects in them | Its service account's RBAC, plus a ValidatingAdmissionPolicy limiting it to `t-*` names |
+| MGMT | Create and delete `t-*` namespaces and the Cluster API, IPAM and ExternalSecret objects in them; read Clusters there | Its service account's RBAC, plus a ValidatingAdmissionPolicy limiting it to `t-*` names. It gets no read on Secrets |
 | INFRA | Create tenant namespaces' objects, Argo CD cluster Secrets and AppProjects named `t-*` | A ValidatingAdmissionPolicy on the same names; tenants get no RBAC on managed resources, `provider-kubernetes` objects or provider configs |
-| OpenBao | Create `kubernetes/t-*` auth mounts and roles that bind policies | An OpenBao policy limited to those paths. Crossplane never writes policies: the IaC path owns templated tenant policies keyed on identity metadata, since a credential that writes policies is effectively root |
+| OpenBao | Create `kubernetes/t-*` auth mounts, roles on them, and `t-*/` KV mounts | An OpenBao policy limited to those paths, whose `allowed_parameters` pin each role's `token_policies` to the tenant policies the IaC path owns, since a role that could name any policy, or a credential that writes policies, is effectively root. Crossplane never writes policies. How one tenant policy serves a mount per cluster (identity templates need each mount's accessor) is part of spike 2 |
 | Authentik | Create `t-*` applications, providers and groups | Nothing in Authentik limits an API token by name, and a group can be made superuser. The residual risk is accepted: the token is Crossplane's alone, compositions never set superuser, and Authentik's event log is audited |
 | Forgejo | Create `t-*` organizations | Forgejo can't limit organization creation by name: the same residual risk and audit |
 
-Tenant clusters' infrastructure credentials (the class's `<cluster>-proxmox-credentials` or `<cluster>-vsphere-credentials` Secret) reach MGMT through an ExternalSecret from OpenBao that the composition creates; Crossplane never handles their values. Compositions read only the new cluster's endpoint and CA. Argo CD and OpenBao reach the cluster with a dedicated service account that a ClusterResourceSet on MGMT installs, never Cluster API's admin kubeconfig; how its token reaches INFRA is settled in spike 2 (decision 11).
+Tenant clusters' infrastructure credentials (the class's `<cluster>-proxmox-credentials` or `<cluster>-vsphere-credentials` Secret) reach MGMT through an ExternalSecret from OpenBao that the composition creates; Crossplane never handles their values. Compositions read only the new cluster's endpoint, from the Cluster's `spec.controlPlaneEndpoint`, and its CA certificate, which the ClusterResourceSet below publishes; never the `<cluster>-ca` or `<cluster>-kubeconfig` Secrets, which hold keys. Argo CD and OpenBao reach the cluster with a dedicated service account that a ClusterResourceSet on MGMT installs, never Cluster API's admin kubeconfig; how its token reaches INFRA is settled in spike 2 (decision 11).
 
 ### 7. The IaC path and Crossplane stay separate, and each object has one owner
 
@@ -132,28 +132,28 @@ Each platform's provider has its own Proxmox VE token or vCenter role, limited t
 
 ### 9. Request flow and deletion guards
 
-1. **Pull request.** The tenant adds or changes a composite resource in its repository on Forgejo. Forgejo Actions runs `crossplane beta validate` and `crossplane render` with the site's `EnvironmentConfig`, a diff against live state with read-only credentials, and OPA (conftest) on the rendered result for sizes and names. The result is a preview, not a plan: providers' effects outside Kubernetes aren't known until they run.
+1. **Pull request.** The tenant adds or changes a composite resource in its repository on Forgejo. Forgejo Actions runs the Crossplane CLI's validate and render steps with the site's `EnvironmentConfig`, a diff against live state with read-only credentials (such as `crossplane-diff`), and OPA (conftest) on the rendered result for sizes and names. The result is a preview, not a plan: providers' effects outside Kubernetes aren't known until they run.
 2. **Merge.** Argo CD syncs the tenant's repository with one AppProject per tenant, limited to the tenant's namespaces and to the namespaced `platform.dciab.io` kinds, never `Tenant`. Argo CD tracks resources by annotation, so it never prunes what Crossplane creates, and a health check reports each composite resource's Ready condition. Admission policies on INFRA repeat the OPA checks.
 3. **Composition.** Crossplane runs the composition's functions in order, but it doesn't hold one composed resource until another is ready. So the composition itself creates what needs the new cluster (the OpenBao mount, the Argo CD registration) only once it observes the cluster as ready; spike 2 picks how.
 4. **Tenant workloads.** Once the cluster is registered, an Argo CD ApplicationSet cluster generator deploys the baseline addons and the tenant's own applications onto it.
 
 A new tenant adds composite resources, not OpenTofu stacks or Terrakube workspaces. Drift in what Crossplane owns is corrected continuously; drift in the IaC path's stacks still opens a Forgejo issue ([ADR 0006](0006-iac-path.md), decision 7).
 
-**One delete must not destroy a cluster or VM by mistake.** A revert, a moved file or a prune would otherwise do it. `WorkloadCluster` and `VirtualMachine` carry Argo CD's `Prune=confirm` and `Delete=confirm` sync options, and their compositions add a Crossplane `Usage` that blocks deletion until offboarding removes it.
+**One delete must not destroy a cluster or VM by mistake.** A revert, a moved file or a prune would otherwise do it. `WorkloadCluster` and `VirtualMachine` carry Argo CD's `Prune=confirm` and `Delete=confirm` sync options, and a ValidatingAdmissionPolicy on INFRA refuses to delete either unless it carries the offboarding annotation the platform team sets. A Crossplane `Usage` inside the resource's own composition wouldn't do: deleting the composite resource deletes the `Usage` with it.
 
 ### 10. Packaging, backup and recovery
 
 **Packaging for an air-gapped site:**
 
 - **Core:** Crossplane's own Helm chart, pinned in `bundle.lock`.
-- **Providers and functions:** OCI packages pinned by digest in `bundle.lock`, with their runtime images, carried in the archive with oras ([ADR 0003](0003-archive-images-with-oras.md)). An `ImageConfig` points every package pull at the site's registry and checks signatures, and automatic dependency resolution is off. The `Provider` and `Function` objects are templates in a DCiaB chart; Crossplane's package manager then installs their CRDs and controllers, an operator-style exception like the AWX Operator's ([COMPONENTS.md](../COMPONENTS.md)).
-- **Who builds what:** Upbound's public registry keeps its official package versions for 12 months, and backports need a subscription, which an archive that must stay rebuildable can't rely on. DCiaB builds and signs every provider it ships from source: Apache 2.0 sources where Upbound or `crossplane-contrib` publish them, and community Upjet ports (References) or its own Upjet builds for Authentik, Proxmox VE, vSphere, NetBox and Forgejo. OpenBao uses a Vault provider, since OpenBao keeps Vault's API. Where a provider embeds a Terraform binary, DCiaB uses OpenTofu.
+- **Providers and functions:** OCI packages pinned by digest in `bundle.lock`, with their runtime images, carried in the archive with oras ([ADR 0003](0003-archive-images-with-oras.md)). An `ImageConfig` points every package pull at the site's registry, and automatic dependency resolution is off. Digest pinning is the control; Crossplane's signature checks are still alpha, behind a flag. The `Provider` and `Function` objects are templates in a DCiaB chart; Crossplane's package manager then installs their CRDs and controllers, the way an operator does.
+- **Who builds what:** Upbound's public registry keeps its official package versions for 12 months, and backports need a subscription, which an archive that must stay rebuildable can't rely on. DCiaB builds and signs every provider it ships from source: Apache 2.0 sources where Upbound or `crossplane-contrib` publish them, and community Upjet ports (References) or its own Upjet builds for Authentik, Proxmox VE, vSphere, NetBox and Forgejo. OpenBao uses a Vault provider, since OpenBao keeps Vault's API. Where a provider embeds a Terraform binary, DCiaB uses OpenTofu. Every provider must offer namespaced managed resources (Crossplane v2), since namespaced composite resources compose them.
 - **Credentials:** each provider's credential comes from OpenBao through External Secrets ([ADR 0005](0005-secrets.md)), limited as decision 6 says.
 
 **Backup and recovery** ([ADR 0009](0009-backup-and-dr.md)):
 
-- **Restoring INFRA** restores its etcd snapshot, which holds every managed resource and its external ID. Every managed resource starts read-only (Crossplane's `Observe` management policy), so its provider reads the external object and reports differences without changing anything. Once each matches what is running, it gets its full policy back. A paused resource isn't used for this, because it doesn't refresh its status. Nothing is deleted during a restore. A rebuild from Git alone works only for kinds whose external names are predictable (OpenBao paths, Forgejo organizations, Kubernetes objects); Authentik, Proxmox VE and vSphere objects are identified by IDs the services assign, so each composition's README says whether its kind can be rebuilt.
-- **Restoring MGMT** from a CAPI export older than a tenant cluster would let `provider-kubernetes` recreate that Cluster while its old VMs still run. So the MGMT provider is scaled to zero before a MGMT restore, until the restore is verified, and every `WorkloadCluster` create or delete triggers a CAPI export.
+- **Restoring INFRA** restores its etcd snapshot, which holds every managed resource and its external ID, but with the policies it had, so providers would push the snapshot's older specs onto newer objects. The order is: the providers' deployments start scaled to zero and composite resources paused; a restore flag in DCiaB's `EnvironmentConfig` makes compositions set every managed resource to Crossplane's read-only `Observe` management policy; then the providers start, each managed resource's status shows its external object, and the restore compares that with the spec. Once each matches, it gets its full policy back and composite resources resume. A paused resource can't be compared, because it doesn't refresh its status. Nothing is deleted during a restore. A rebuild from Git alone works only for kinds whose external names are predictable (OpenBao paths, Forgejo organizations, Kubernetes objects); Authentik, Proxmox VE and vSphere objects are identified by IDs the services assign, so each composition's README says whether its kind can be rebuilt.
+- **Restoring MGMT** from a CAPI export older than a tenant cluster would let `provider-kubernetes` recreate that Cluster while its old VMs still run. So the MGMT provider is scaled to zero before a MGMT restore. Verification sets the `provider-kubernetes` objects of clusters missing from the restored state to `Observe` and deals with their old VMs before the provider scales back up. A CAPI export also runs once a new tenant cluster is provisioned or a deleted one is gone, within ADR 0009 decision 3's rule that exports wait while a cluster is changing.
 
 ### 11. When it lands
 
@@ -161,9 +161,9 @@ Crossplane is an `r2` candidate, alongside Terrakube and AWX; this ADR adds it t
 
 Three spikes come before this ADR is accepted:
 
-1. **Offline install and restore:** Crossplane, its functions and providers installed from the archive with no network; an INFRA restore that observes existing objects read-only and takes them back without duplicates; tenant VM address claims carried by CAPI exports and `clusterctl move`.
+1. **Offline install and restore:** Crossplane, its functions and providers installed from the archive with no network; an INFRA restore in decision 10's order that takes existing objects back without duplicates; tenant VM address claims carried by CAPI exports and `clusterctl move`.
 2. **`WorkloadCluster` built three ways:** with compositions only; with a composition that wraps the existing `capi-cluster` chart; and with Helm, an ApplicationSet and a hook Job. Also: the service-account path for Argo CD and OpenBao (decision 6), and moving an `r1beta` tenant cluster to Crossplane without deleting it. Crossplane is kept only if it needs less code that waits on the new cluster, recovers from a failed step without manual cleanup, passes the restore drill, and offboards a tenant in fewer steps.
-3. **Providers:** Upjet builds of the Authentik, bpg and vSphere Terraform providers, pinned and signed, creating and adopting one object each in the lab.
+3. **Providers:** Upjet builds of the Authentik, bpg and vSphere Terraform providers with namespaced managed resources, pinned and signed, creating and adopting one object each in the lab.
 
 ## Alternatives considered
 
@@ -183,7 +183,7 @@ Rejected unless noted; reasons not given here are in the decision named.
 - Another controller to run and upgrade; DCiaB builds, signs and maintains several Upjet providers; compositions and their functions are code that needs CI.
 - Tenant requests get a preview and policy checks, not the reviewed plan and approval the IaC path gives: a provider's effects outside Kubernetes are known only once it runs.
 - Crossplane's Authentik and Forgejo credentials can't be limited by those services; the residual risk is accepted and audited (decision 6).
-- **Other documents change if this is accepted:** [ADR 0005](0005-secrets.md) decision 2 (Crossplane as a caller that writes mounts and roles); [ADR 0006](0006-iac-path.md), which narrows to the shared foundations and owns the templated tenant policies; [ADR 0008](0008-provider-pattern.md) decision 3 (tenant Authentik applications move to Crossplane) and decision 7 (tenant VM addresses); [ADR 0009](0009-backup-and-dr.md) decision 3 and the INFRA and MGMT restores (decision 10); [ADR 0010](0010-failure-domains.md) (VM placement); COMPONENTS.md's integration matrix; and the roadmap's standalone VMs, which move to `r2`.
+- **Other documents change if this is accepted:** [ADR 0005](0005-secrets.md) decision 2 (Crossplane as a caller that writes mounts and roles); [ADR 0006](0006-iac-path.md), which narrows to the shared foundations and owns the templated tenant policies; [ADR 0008](0008-provider-pattern.md) decision 3 (tenant Authentik applications move to Crossplane) and decision 7 (tenant VM addresses); [ADR 0009](0009-backup-and-dr.md) decision 3 and the INFRA and MGMT restores (decision 10); [ADR 0010](0010-failure-domains.md) (VM placement); VERSIONING.md (frozen composition revisions); COMPONENTS.md's integration matrix; and the roadmap's standalone VMs, which move to `r2`.
 
 ## References
 
