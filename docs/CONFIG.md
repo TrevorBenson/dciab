@@ -406,8 +406,8 @@ See also: [dciab services](SERVICES.md), [ADR 0012](adr/0012-day0-ipam-netbox.md
 | `spec.ipam.netbox` | object | required when `provider: netbox` |  |  | provider netbox: which NetBox, and how to reach it |
 | `spec.ipam.netbox.mode` | string | required |  | `dciab` | dciab: DCiaB runs NetBox, on the bootstrap host at Day 0 (dciab services fills it from this config), on INFRA from Day 1. The only mode for now: a site's own NetBox comes in r2 |
 | `spec.ipam.netbox.port` | integer | optional | `8000` | 1 to 65535 | optional: the TCP port NetBox answers on at spec.bootstrap.address (default: 8000). Not 22, 53, 80 or 443: SSH, DNS, the Day 0 HTTP and the seed registry use those |
-| `spec.ipam.netbox.adminUser` | string | optional | `admin` | `^[a-zA-Z0-9_.@+-]{1,150}$` | optional: NetBox's first superuser (default: admin) |
-| `spec.ipam.netbox.adminPassword` | [secretRef](#types) | optional |  |  | optional: that superuser's password, set when NetBox first starts. Unset: DCiaB generates one and keeps it in the state folder (&lt;state&gt;/services/ipam-secrets/superuser_password, readable by root only) |
+| `spec.ipam.netbox.adminUser` | string | optional | `admin` | `^[a-zA-Z0-9_.@+-]{1,150}$` | optional: NetBox's first superuser (default: admin), created when NetBox first starts; a later change doesn't rename it |
+| `spec.ipam.netbox.adminPassword` | [secretRef](#types) | optional |  |  | optional: that superuser's password, set when NetBox first starts; a later change doesn't change it. Unset: DCiaB generates one and keeps it in the state folder (&lt;state&gt;/services/ipam-secrets/superuser_password, readable by root only) |
 
 ## spec.workloadClusters
 

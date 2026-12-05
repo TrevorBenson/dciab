@@ -1338,8 +1338,9 @@ jobs:
     # Day 0 IPAM for real (spec.ipam, ADR 0012): examples/proxmox-bare.yaml with its ipam block on
     # (time from the site, so no chrony build), on the services job's bridge. The dciab-ipam pod
     # (NetBox, its worker, PostgreSQL, Valkey) starts from the pinned images with no internet,
-    # runs its first migrations, and is filled from the config; then a rerun, a services-only
-    # change, a simulated reboot, --down keeping the data, and a fresh start on that data.
+    # runs its first migrations, and is filled from the config; then a rerun, a range's end moved,
+    # a services-only change, a simulated reboot, the block dropped (the IPAM pod retired, its
+    # data kept), --down keeping the data, and a fresh start on that data.
     name: dciab services with Day 0 IPAM (NetBox pod, seeded from the config)
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
@@ -1453,6 +1454,30 @@ jobs:
           grep -q "pod dciab-ipam already runs this config" <<<"$out"
           grep -q "^ipam: NetBox unchanged" <<<"$out"
           if grep -E "^(ipam: )?(wrote|added|opened|created|updated|deleted) " <<<"$out"; then echo "::error::the rerun changed something"; exit 1; fi
+      - name: A range's end changes - one run replaces it (NetBox refuses overlapping ranges)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import yaml
+          d = yaml.safe_load(open("/tmp/site/dciab.yaml"))
+          assert d["spec"]["clusters"]["mgmt"]["nodeIPRange"] == "10.30.110.20-10.30.110.29"
+          d["spec"]["clusters"]["mgmt"]["nodeIPRange"] = "10.30.110.20-10.30.110.27"
+          yaml.safe_dump(d, open("/tmp/site/dciab.yaml", "w"), sort_keys=False)
+          PY
+          out="$(sudo env DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_IPAM_TIMEOUT=900 ./dciab services /tmp/site/dciab.yaml)"
+          echo "$out"
+          grep -Eq "^ipam: deleted IP range 10\.30\.110\.20[-/].*10\.30\.110\.29" <<<"$out"
+          grep -q "^ipam: created IP range 10.30.110.20-10.30.110.27" <<<"$out"
+          grep -q "^ipam: NetBox seeded from dciab.yaml: 1 created, 0 updated, 1 deleted" <<<"$out"
+          grep -q "pod dciab-services already runs this config" <<<"$out"
+          if grep -q "couldn't" <<<"$out"; then echo "::error::NetBox refused a change"; exit 1; fi
+          s=/tmp/site/.dciab/state/services/ipam-secrets
+          token="nbt_$(sudo cat $s/superuser_api_key).$(sudo cat $s/superuser_api_token)"
+          curl -sSf --noproxy '*' -H "Authorization: Bearer $token" -H 'Accept: application/json' \
+            "http://10.30.110.5:8000/api/ipam/ip-ranges/?start_address=10.30.110.20&tag=dciab" \
+            | jq -e '.count == 1 and .results[0].end_address == "10.30.110.27/24"'
+          out="$(sudo env DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_IPAM_TIMEOUT=900 ./dciab services /tmp/site/dciab.yaml)"
+          grep -q "^ipam: NetBox unchanged" <<<"$out"
       - name: A change for the services pod only - it restarts, the IPAM pod doesn't, and the seed updates NetBox
         run: |
           set -euo pipefail
@@ -1482,6 +1507,50 @@ jobs:
           echo "$out"
           grep -q "^ipam: NetBox unchanged" <<<"$out"
           if grep -E "^(ipam: )?(wrote|added|opened|created|updated|deleted) " <<<"$out"; then echo "::error::the rerun after the reboot changed something"; exit 1; fi
+      - name: Without the ipam block - the IPAM pod, its unit and port go, its data stays
+        run: |
+          set -euo pipefail
+          cp /tmp/site/dciab.yaml "$RUNNER_TEMP/with-ipam.yaml"
+          python3 - <<'PY'
+          import yaml
+          d = yaml.safe_load(open("/tmp/site/dciab.yaml"))
+          del d["spec"]["ipam"]
+          yaml.safe_dump(d, open("/tmp/site/dciab.yaml", "w"), sort_keys=False)
+          PY
+          out="$(sudo env DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder ./dciab services /tmp/site/dciab.yaml)"
+          echo "$out"
+          # Retiring NetBox is said with "ipam: ", so services.sh doesn't count it as a change for
+          # the services pod. (That pod still restarts here: its DNS zone drops ipam.<domain>.)
+          grep -q "^ipam: stopped dciab-ipam.service" <<<"$out"
+          grep -q "^ipam: no longer wanted: pod dciab-ipam" <<<"$out"
+          if grep -E '^(wrote|removed|stopped|no longer wanted|re-added|closed) ' <<<"$out" | grep -E 'dciab-ipam|ipam/'; then
+            echo "::error::retiring the IPAM pod was counted as a services pod change"; exit 1
+          fi
+          if grep -q "^ipam: NetBox" <<<"$out"; then echo "::error::the seed ran without spec.ipam"; exit 1; fi
+          if sudo podman pod exists dciab-ipam; then echo "::error::the IPAM pod is still there"; exit 1; fi
+          if test -e /etc/containers/systemd/dciab-ipam.kube; then echo "::error::the IPAM unit is still there"; exit 1; fi
+          if systemctl cat dciab-ipam.service >/dev/null 2>&1; then echo "::error::dciab-ipam.service is still known"; exit 1; fi
+          zone="$(sudo firewall-cmd --get-default-zone)"
+          if sudo firewall-cmd --zone="$zone" --query-port=8000/tcp >/dev/null \
+             || sudo firewall-cmd --permanent --zone="$zone" --query-port=8000/tcp >/dev/null; then
+            echo "::error::8000/tcp is still open"; exit 1
+          fi
+          if sudo ss -Htln | grep -q ':8000 '; then echo "::error::something still listens on 8000"; exit 1; fi
+          if sudo grep -E '^(pod dciab-ipam|unit .*dciab-ipam.kube|port .* 8000/tcp)' /tmp/site/.dciab/state/services/created; then
+            echo "::error::the record still lists the IPAM pod"; exit 1
+          fi
+          sudo test -f /tmp/site/.dciab/state/services/ipam-data/postgres/18/docker/PG_VERSION
+          sudo test -f /tmp/site/.dciab/state/services/ipam-secrets/superuser_api_token
+          test -z "$(dig +short @10.30.110.53 ipam.dc3.example.com)"
+          # A rerun without it changes nothing, the services pod included.
+          before="$(sudo podman inspect dciab-services-coredns --format '{{.State.StartedAt}}')"
+          out="$(sudo env DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder ./dciab services /tmp/site/dciab.yaml)"
+          echo "$out"
+          grep -q "pod dciab-services already runs this config" <<<"$out"
+          if grep -E "^(ipam: )?(wrote|added|opened|created|updated|deleted|removed|stopped) " <<<"$out"; then echo "::error::the rerun changed something"; exit 1; fi
+          test "$(sudo podman inspect dciab-services-coredns --format '{{.State.StartedAt}}')" = "$before"
+          # The block back for the next step, which starts NetBox again on the kept data.
+          cp "$RUNNER_TEMP/with-ipam.yaml" /tmp/site/dciab.yaml
       - name: --down removes the pods, units and port, and keeps NetBox's data; a fresh run uses it
         run: |
           set -euo pipefail

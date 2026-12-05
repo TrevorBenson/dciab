@@ -40,7 +40,7 @@ No other step reads NetBox at Day 0. Reruns, offline runs and `--down` work with
 
 ### 4. Day 1: NetBox moves to INFRA (`r1beta`, #430)
 
-The official Helm chart (`oci://ghcr.io/netbox-community/netbox-chart/netbox`) runs NetBox on INFRA at the same NetBox version as the Day 0 pod. The pivot dumps the Day 0 database with `pg_dump`, restores it with `pg_restore` into INFRA's PostgreSQL, moves `ipam.<network.domain>` to INFRA, then removes the bootstrap pod. History and the change log come along. The `bundle.lock` pins keep both versions equal. Whether the config stays the source after the move is decided there; the `dciab` tag marks what it owns until then.
+The official Helm chart (`oci://ghcr.io/netbox-community/netbox-chart/netbox`) runs NetBox on INFRA at the same NetBox version as the Day 0 pod. The pivot dumps the Day 0 database with `pg_dump`, restores it with `pg_restore` into INFRA's PostgreSQL (major 18 or later: `pg_restore` doesn't read a dump from a newer major), moves `ipam.<network.domain>` to INFRA, then removes the bootstrap pod. History and the change log come along. The `bundle.lock` pins keep both versions equal. Whether the config stays the source after the move is decided there; the `dciab` tag marks what it owns until then.
 
 ### 5. `r2`: merging into a site's NetBox (#431)
 
@@ -51,4 +51,5 @@ The official Helm chart (`oci://ghcr.io/netbox-community/netbox-chart/netbox`) r
 - Three more images in the archive: about 1.5 GB compressed, since the archive keeps every platform of each image (NetBox 2 platforms, about 480 MB; PostgreSQL 8, about 920 MB; Valkey 4, about 80 MB). For amd64 alone it is about 380 MB.
 - The bootstrap host runs PostgreSQL. NetBox's first start takes a few minutes: the `ipam` step waits up to `DCIAB_IPAM_TIMEOUT` seconds (default 900).
 - Upgrading NetBox is a `bundle.lock` change. NetBox migrates its database on the next start, and #430 needs the INFRA chart at the same version.
-- CI proves it on a hosted runner, offline. The lab's services workflow doesn't run it, because the example ships the `ipam` block commented out.
+- A new PostgreSQL major in `bundle.lock` isn't a plain pin change: PostgreSQL doesn't start on another major's data folder, so the bump needs `pg_upgrade`, or a dump and restore, of `<state>/services/ipam-data/postgres`.
+- CI proves it on a hosted runner, offline. The lab's services workflow uncomments the example's `ipam` block and runs it under SELinux enforcing.

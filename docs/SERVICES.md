@@ -80,13 +80,14 @@ ipam:
   netbox:
     mode: dciab
     port: 8000                                  # optional, the default
+    adminUser: admin                            # optional, the default
     adminPassword: {file: ./secrets/ipam/admin}  # optional: generated when unset
 ```
 
 - **The pod.** NetBox, its background worker, PostgreSQL and Valkey run as their own pod, `dciab-ipam`, from the unit `dciab-ipam.kube`. The images are pinned in `bundle.lock` (`day0.images.netbox`, `postgres`, `valkey`), ship in the archive, and `dciab media` preloads them. The pod restarts only when its own files change: a DNS or DHCP change doesn't restart NetBox.
 - **Where it answers.** `http://<spec.bootstrap.address>:<port>`, and only there. The Day 0 DNS names it `ipam.<network.domain>`. The `firewall` step opens the port. PostgreSQL and Valkey listen only on sockets inside the state folder.
 - **No internet.** NetBox's census report, release check, Copilot and plugins are off.
-- **Logging in.** The superuser is `adminUser` (default `admin`), with `adminPassword`, or a generated password in `<state>/services/ipam-secrets/superuser_password` (root's file). NetBox sets the password on its first start only: change it in NetBox afterwards.
+- **Logging in.** The superuser is `adminUser` (default `admin`), with `adminPassword`, or a generated password in `<state>/services/ipam-secrets/superuser_password` (root's file). NetBox creates the superuser, with its name and password, on its first start only: a later change to `adminUser` or `adminPassword` changes nothing in NetBox. Rename the user or change its password in NetBox instead.
 - **The first start** creates the database and runs every migration, which takes a few minutes. The `ipam` step waits up to `DCIAB_IPAM_TIMEOUT` seconds (default 900). Later starts take seconds.
 - **Data.** PostgreSQL's database and NetBox's media are in `<state>/services/ipam-data`, its secrets in `<state>/services/ipam-secrets`. They survive restarts, reboots and `--down`. To start NetBox afresh, run `--down`, then remove both folders.
 

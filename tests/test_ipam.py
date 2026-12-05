@@ -2,6 +2,7 @@
 fake NetBox API, and validate."""
 
 import copy
+import ipaddress
 import os
 import re
 import stat
@@ -169,6 +170,20 @@ def test_retire_ipam_stops_the_unit_then_the_pod(tmp_path, monkeypatch):
     assert cli.retire_ipam(conf) == [] and len(undone) == 2   # nothing left to retire
 
 
+def test_retiring_ipam_says_ipam_so_the_services_pod_stays(tmp_path, monkeypatch, capsys):
+    """services.sh restarts the services pod for unprefixed change lines only: the IPAM pod's
+    retirement is said with "ipam: " (m2 on #432)."""
+    conf = tmp_path / "services"
+    conf.mkdir()
+    (conf / "created").write_text("unit /etc/containers/systemd/dciab-ipam.kube\npod dciab-ipam\n")
+    monkeypatch.setattr(lifecycle, "undo", lambda entry, say, *a, **k: say(f"removed {' '.join(entry)}"))
+    monkeypatch.setenv("DCIAB_SERVICES_LOCK", str(tmp_path / "lock"))
+    assert cli.retire_ipam(conf) == []
+    lines = [line for line in capsys.readouterr().out.splitlines() if line]
+    assert lines and all(line.startswith("ipam: ") for line in lines), lines
+    assert not [line for line in lines if re.match(r"(wrote|removed|stopped|no longer wanted|re-added|closed) ", line)]
+
+
 def test_down_forgets_the_ipam_fingerprint(tmp_path, monkeypatch):
     conf = tmp_path / "services"
     conf.mkdir()
@@ -292,6 +307,14 @@ class FakeNetBox:
         o["display"] = str(o.get("address") or o.get("prefix") or o.get("name") or o["id"])
         return o
 
+    def _overlaps(self, rng, oid=None):
+        """NetBox refuses an IP range that overlaps another in the same VRF (here: none)."""
+        def span(r):
+            return tuple(ipaddress.ip_address(ipam._host(r[f])) for f in ("start_address", "end_address"))
+        lo, hi = span(rng)
+        return any(o["id"] != oid and not o.get("vrf") and span(o)[0] <= hi and lo <= span(o)[1]
+                   for o in self.objects["range"].values())
+
     def request(self, method, path, body=None):
         self.calls.append((method, path, body))
         base, _, query = path.partition("?")
@@ -306,11 +329,15 @@ class FakeNetBox:
             page = objs[off:off + lim]
             return 200, {"count": len(objs), "next": "more" if off + lim < len(objs) else None, "results": page}
         if method == "POST":
+            if kind == "range" and self._overlaps(body):
+                return 400, {"__all__": ["Defined addresses overlap with range in VRF None"]}
             oid, self.next_id = self.next_id, self.next_id + 1
             self.objects[kind][oid] = {"id": oid, **body}
             return 201, self._out(kind, self.objects[kind][oid])
         oid = int(m.group(2))
         if method == "PATCH":
+            if kind == "range" and self._overlaps({**self.objects[kind][oid], **body}, oid):
+                return 400, {"__all__": ["Defined addresses overlap with range in VRF None"]}
             self.objects[kind][oid].update(body)
             return 200, self._out(kind, self.objects[kind][oid])
         if method == "DELETE":
@@ -388,6 +415,34 @@ def test_untagged_objects_are_never_deleted_and_refusals_are_reported():
     node = next(o for o in api.objects["prefix"].values() if o["prefix"] == "10.30.110.0/24")
     assert api.objects["vlan"][node["vlan"]]["vid"] == 120
     assert counts["failed"] == 0
+
+
+def test_a_changed_range_replaces_the_old_one_in_one_run():
+    """A range's key is its start and end: one that moves is a new range, which NetBox refuses
+    while the old one overlaps it. The stale range goes first, so one run converges."""
+    doc = with_ipam()
+    api, _, _ = seeded(doc)
+    pools = doc["spec"]["clusters"]
+    name = next(n for n, c in pools.items() if isinstance(c, dict) and c.get("nodeIPRange"))
+    first, last = (t.strip() for t in pools[name]["nodeIPRange"].split("-", 1))
+    pools[name]["nodeIPRange"] = f"{first}-{last.rsplit('.', 1)[0]}.{int(last.rsplit('.', 1)[1]) - 2}"
+    api.calls.clear()
+    _, counts, said = seeded(doc, api)
+    assert counts["failed"] == 0, said
+    assert counts["created"] == 1 and counts["deleted"] == 1
+    writes = [c[0] for c in api.calls if c[0] != "GET"]
+    assert writes == ["DELETE", "POST"]
+    keys = {ipam.key_of("range", o) for o in api.objects["range"].values()}
+    assert keys == {o["key"] for o in ipam.desired(doc)["range"]}
+    _, again, _ = seeded(doc, api)
+    assert again["created"] == again["updated"] == again["deleted"] == again["failed"] == 0
+
+
+def test_the_fake_refuses_overlapping_ranges_like_netbox():
+    api, _, _ = seeded(with_ipam())
+    status, data = api.request("POST", ipam.ENDPOINTS["range"], {"start_address": "10.30.110.25/24",
+                                                                 "end_address": "10.30.110.27/24"})
+    assert status == 400 and "overlap" in str(data)
 
 
 def test_a_refused_create_is_a_failure(monkeypatch):
@@ -474,8 +529,8 @@ def test_validate_refuses_the_ipam_name(site):
 
 
 def test_the_examples_commented_ipam_block_is_valid(site):
-    """examples/proxmox-bare.yaml ships spec.ipam commented out (no CI or lab reader runs NetBox
-    from it); uncommented, it validates."""
+    """examples/proxmox-bare.yaml ships spec.ipam commented out (the services-ipam CI job and the
+    lab's services workflow uncomment it); uncommented, it validates."""
     text = (ROOT / "examples" / "proxmox-bare.yaml").read_text()
     m = re.search(r"^  # ipam:\n((?:  #   .*\n)+)", text, re.M)
     assert m, "the commented ipam block is missing"

@@ -1191,8 +1191,8 @@
           "properties": {
             "mode": {"enum": ["dciab"], "description": "dciab: DCiaB runs NetBox, on the bootstrap host at Day 0 (dciab services fills it from this config), on INFRA from Day 1. The only mode for now: a site's own NetBox comes in r2"},
             "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 8000, "description": "optional: the TCP port NetBox answers on at spec.bootstrap.address (default: 8000). Not 22, 53, 80 or 443: SSH, DNS, the Day 0 HTTP and the seed registry use those"},
-            "adminUser": {"type": "string", "pattern": "^[a-zA-Z0-9_.@+-]{1,150}$", "default": "admin", "description": "optional: NetBox's first superuser (default: admin)"},
-            "adminPassword": {"$ref": "#/$defs/secretRef", "description": "optional: that superuser's password, set when NetBox first starts. Unset: DCiaB generates one and keeps it in the state folder (<state>/services/ipam-secrets/superuser_password, readable by root only)"}
+            "adminUser": {"type": "string", "pattern": "^[a-zA-Z0-9_.@+-]{1,150}$", "default": "admin", "description": "optional: NetBox's first superuser (default: admin), created when NetBox first starts; a later change doesn't rename it"},
+            "adminPassword": {"$ref": "#/$defs/secretRef", "description": "optional: that superuser's password, set when NetBox first starts; a later change doesn't change it. Unset: DCiaB generates one and keeps it in the state folder (<state>/services/ipam-secrets/superuser_password, readable by root only)"}
           },
           "description": "provider netbox: which NetBox, and how to reach it"
         }

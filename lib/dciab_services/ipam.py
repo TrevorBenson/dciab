@@ -323,7 +323,7 @@ def _range(out: Dict[str, list], masked, text: str, what: str) -> None:
 ENDPOINTS = {"site": "/api/dcim/sites/", "vlan": "/api/ipam/vlans/", "prefix": "/api/ipam/prefixes/",
              "range": "/api/ipam/ip-ranges/", "address": "/api/ipam/ip-addresses/"}
 NOUNS = {"site": "site", "vlan": "VLAN", "prefix": "prefix", "range": "IP range", "address": "IP address"}
-# Created and updated in this order, deleted in the reverse.
+# Created and updated in this order, deleted in the reverse (stale IP ranges first: seed).
 ORDER = ("site", "vlan", "prefix", "range", "address")
 
 
@@ -396,6 +396,14 @@ def seed(api: NetBox, doc: dict, say: Say = _say) -> dict:
             have.setdefault(k, obj)
             if tagged(obj):
                 ours_left[k] = obj
+        if kind == "range":
+            # NetBox refuses a range that overlaps another in its VRF, and a changed range (its
+            # start or end moved) has a new key: delete the stale ones before creating any.
+            # Nothing refers to a range, so nothing has to go first.
+            wanted = {w["key"] for w in want[kind]}
+            for k in [k for k in ours_left if k not in wanted]:
+                _delete(api, kind, ours_left.pop(k), say, counts)
+                have.pop(k, None)
         for w in want[kind]:
             body = dict(w["fields"])
             missing = False
@@ -441,18 +449,23 @@ def seed(api: NetBox, doc: dict, say: Say = _say) -> dict:
             counts["updated"] += 1
         stale[kind] = list(ours_left.values())
     # The config's own objects no longer in it: dependents first (addresses before prefixes,
-    # prefixes before VLANs, VLANs before the site).
+    # prefixes before VLANs, VLANs before the site). Stale ranges went before any was created.
     for kind in reversed(ORDER):
         for obj in stale[kind]:
-            label = f"{NOUNS[kind]} {obj.get('display') or obj['id']}"
-            status, data = api.request("DELETE", f"{ENDPOINTS[kind]}{obj['id']}/")
-            if status == 204:
-                say(f"ipam: deleted {label} (tagged {TAG}, no longer in dciab.yaml)")
-                counts["deleted"] += 1
-            else:
-                # A site that still holds someone else's objects, say: left, and said.
-                say(f"ipam: couldn't delete {label} (no longer in dciab.yaml): NetBox said {status} {_message(data)}")
+            _delete(api, kind, obj, say, counts)
     return counts
+
+
+def _delete(api: NetBox, kind: str, obj: dict, say: Say, counts: dict) -> None:
+    """Delete a dciab-tagged object dciab.yaml no longer has; a refusal is reported and left."""
+    label = f"{NOUNS[kind]} {obj.get('display') or obj['id']}"
+    status, data = api.request("DELETE", f"{ENDPOINTS[kind]}{obj['id']}/")
+    if status == 204:
+        say(f"ipam: deleted {label} (tagged {TAG}, no longer in dciab.yaml)")
+        counts["deleted"] += 1
+    else:
+        # A site that still holds someone else's objects, say: left, and said.
+        say(f"ipam: couldn't delete {label} (no longer in dciab.yaml): NetBox said {status} {_message(data)}")
 
 
 def main_seed(doc: dict, conf: Path, timeout: float, say: Say = _say) -> int:

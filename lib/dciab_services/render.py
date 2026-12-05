@@ -327,6 +327,10 @@ def ipam_pod(doc: dict, images: Dict[str, str], conf_dir: str) -> str:
         {
             "name": "valkey",
             "image": images["valkey"],
+            # No persistence (no RDB snapshot, no AOF): Valkey holds only NetBox's cache and its
+            # queue of background jobs. A restart loses the cache, which NetBox fills again, and
+            # any queued job (webhooks, scripts), which the Day 0 seed doesn't use: it writes
+            # through the API, and every object lives in PostgreSQL.
             "args": ["valkey-server", "--port", "0", "--unixsocket", "/data/valkey.sock", "--unixsocketperm", "770",
                      "--save", "", "--appendonly", "no"],
             "securityContext": dict(root),

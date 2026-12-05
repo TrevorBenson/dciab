@@ -458,7 +458,8 @@ fi
 out="$(helper apply "${apply[@]}")" || { [[ -n "$out" ]] && echo "$out"; exit 1; }
 [[ -n "$out" ]] && echo "$out"
 # Only these lines are changes (notes go to stderr); anything else must not restart the pod.
-# IPAM's own changes ("ipam: wrote ...") restart only the IPAM pod.
+# IPAM's own changes ("ipam: wrote ...") restart only the IPAM pod; retiring it without spec.ipam
+# ("ipam: stopped ...", "ipam: removed pod ...") restarts neither.
 changed="$(grep -E '^(wrote|removed|stopped|no longer wanted|re-added|closed) ' <<<"$out" || true)"
 ipam_changed="$(grep -E '^ipam: wrote ' <<<"$out" || true)"
 if persistent; then

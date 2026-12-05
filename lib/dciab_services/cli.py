@@ -251,16 +251,19 @@ def _ipam_line(e: List[str]) -> bool:
                             or (e[0] == "pod" and e[1] == render.IPAM_POD))
 
 
-def retire_ipam(conf: Path) -> List[str]:
+def retire_ipam(conf: Path, say: Optional[lifecycle.Say] = None) -> List[str]:
     """Without Day 0 NetBox: stop and remove the recorded IPAM unit, then the pod (lifecycle.prune).
     Its data and secrets stay, like Kea's leases. Returns the lines it couldn't undo."""
     entries = lifecycle.read(conf)
     if not any(_ipam_line(e) for e in entries):
         return []
     others = {" ".join(e) for e in entries if not _ipam_line(e)}
-    left = lifecycle.prune(conf, others, ("unit",))
+    # "ipam: " before each line: retiring the IPAM pod is no change for the services pod
+    # (services.sh restarts that pod only for unprefixed lines).
+    say = say or (lambda m: print(f"ipam: {m}", flush=True))
+    left = lifecycle.prune(conf, others, ("unit",), say=say)
     if not left:
-        left = lifecycle.prune(conf, others, ("pod",))
+        left = lifecycle.prune(conf, others, ("pod",), say=say)
     if not left and (conf / IPAM_APPLIED).exists():
         (conf / IPAM_APPLIED).unlink()
     return left
