@@ -73,7 +73,7 @@ People who change DCiaB: its code, charts, classes and docs. Read the decision r
 | [0008](adr/0008-provider-pattern.md) | Providers: one pattern for identity, storage, DNS, IPAM and secrets | Accepted, amended |
 | [0009](adr/0009-backup-and-dr.md) | Backup and disaster recovery | Accepted |
 | [0010](adr/0010-failure-domains.md) | Failure domains: placement, topology labels, minimum hosts, network and time | Accepted |
-| [0011](adr/0011-tenant-self-service-with-crossplane.md) | Tenant self-service: Crossplane composes what each tenant asks for, beside Argo CD and Terraform | Proposed |
+| [0011](adr/0011-tenant-self-service-with-crossplane.md) | Tenant self-service: Crossplane on INFRA, beside Argo CD and the IaC path | Proposed |
 
 Each ADR's own Status line is the authority, with its amendments.
 
