@@ -89,7 +89,7 @@ dciab services <config> --down [--state DIR] [--forget LINE]
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--isos DIR` | The installer ISOs to serve (default: `spec.bootstrap.workDisk.path/isos`, else `<state>/isos`); per-host installer ISOs come from `<state>/host-isos`. |
 | `--payload DIR` | The archive's payload, so nothing is pulled from the internet (default: `DCIAB_PAYLOAD`, else `<archive>/payload` when it exists). |
-| `--until STEP` | Stop after this step: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`. |
+| `--until STEP` | Stop after this step: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`, `ipam`. |
 | `--print` | Show the plan and the rendered files; change nothing. |
 | `--down` | Undo what this step added to the host, as listed in `<state>/services/created`, whatever the config says now. |
 | `--forget LINE` | With `--down`: drop this line from that list without touching the host. |

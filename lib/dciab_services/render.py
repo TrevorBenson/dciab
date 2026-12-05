@@ -15,6 +15,11 @@ must serve:
   answering from spec.bootstrap.address: the node network directly, other scopes through the
   site's DHCP relays. Leases persist in <state>/services/kea-leases. Each reservation also gets
   a DNS record (ADR 0001, amendment 3).
+- IPAM (NetBox): only with spec.ipam provider netbox, mode dciab ("Day 0 NetBox"). NetBox, its
+  RQ worker, PostgreSQL and Valkey in a pod of their own (dciab-ipam), on spec.bootstrap.address:<port>, so the services pod
+  doesn't restart when IPAM changes, nor IPAM when DNS does. PostgreSQL and Valkey listen only on
+  sockets in the state folder: no ports besides NetBox's own. Its data persists in
+  <state>/services/ipam-data, its secrets in <state>/services/ipam-secrets (ADR 0012).
 
 A site without spec.hypervisors gets DNS only (dns_only): CoreDNS alone in the pod, so that
 registry.<network.domain> resolves during bootstrap. Its servers exist already, so there is
@@ -45,6 +50,23 @@ KEA_LEASES = "/var/lib/kea"
 # Under conf_dir: the leases Kea keeps between restarts (state, never rendered or removed).
 LEASES_DIR = "kea-leases"
 LEASE_TIME = 3600
+IPAM_POD = "dciab-ipam"
+IPAM_PORT = 8000
+IPAM_ADMIN = "admin"
+# Under conf_dir: IPAM's rendered files (removed with Day 0 NetBox), its data and its secrets (state,
+# never rendered or removed; --down keeps them, like Kea's leases).
+IPAM_DIR = "ipam"
+IPAM_DATA = "ipam-data"
+IPAM_SECRETS = "ipam-secrets"
+# The postgres image's own user (alpine: postgres, 70): its data folder is chowned to it.
+POSTGRES_UID = 70
+# Where the containers see their files.
+PG_SOCKETS = "/run/postgresql"
+VALKEY_SOCKET = "/run/valkey/valkey.sock"
+NETBOX_CONF = "/etc/netbox/config/zz_dciab.py"   # loaded after netbox-docker's configuration.py
+NETBOX_MEDIA = "/opt/netbox/netbox/media"
+NETBOX_PY = "/opt/netbox/venv/bin/python"
+NETBOX_MANAGE = "/opt/netbox/netbox/manage.py"
 
 
 class ServicesError(Exception):
@@ -74,6 +96,10 @@ def records(doc: dict) -> List[Tuple[str, str, bool]]:
         ("registry", boot, False),
     ]
     seen = set(RESERVED)
+    if ipam(doc):
+        # NetBox, on the bootstrap host until Day 1 moves it (and this name) to INFRA.
+        out.append(("ipam", boot, False))
+        seen.add("ipam")
     for host in spec.get("hypervisors", {}).get("hosts", []):
         name = host["name"]
         if name in seen:
@@ -199,7 +225,152 @@ def ports(doc: dict) -> List[str]:
         out.append("123/udp")
     if dhcp(doc):
         out.append("67/udp")   # relayed requests; Kea's raw socket sees the node network's broadcasts
+    if ipam(doc):
+        out.append(f"{ipam_port(doc)}/tcp")
     return out
+
+
+def ipam(doc: dict) -> Optional[dict]:
+    """spec.ipam.netbox when DCiaB runs NetBox (provider netbox, mode dciab), else None. Like
+    DHCP, only in the full services (validate refuses it without spec.hypervisors)."""
+    d = doc["spec"].get("ipam") or {}
+    if d.get("provider", "in-cluster") != "netbox" or dns_only(doc):
+        return None
+    nb = d["netbox"]
+    if nb["mode"] != "dciab":
+        raise ServicesError(f"spec.ipam.netbox.mode {nb['mode']} isn't built; use mode: dciab")
+    return nb
+
+
+def ipam_port(doc: dict) -> int:
+    return int((ipam(doc) or {}).get("port", IPAM_PORT))
+
+
+def ipam_url(doc: dict) -> str:
+    """Where NetBox answers: spec.bootstrap.address and spec.ipam.netbox.port."""
+    return f"http://{doc['spec']['bootstrap']['address']}:{ipam_port(doc)}"
+
+
+def netbox_conf() -> str:
+    """NetBox's own settings, loaded after netbox-docker's configuration.py (which reads the rest
+    from the environment and /run/secrets)."""
+    return f"""# Rendered by dciab services from dciab.yaml. Changes are overwritten.
+# Valkey over its socket in the pod: background tasks in database 0, the cache in 1.
+REDIS = {{
+    'tasks': {{'URL': 'unix://{VALKEY_SOCKET}?db=0', 'DATABASE': 0}},
+    'caching': {{'URL': 'unix://{VALKEY_SOCKET}?db=1', 'DATABASE': 1}},
+}}
+# Nothing reaches the internet: no census report, no release check, no Copilot, no plugins
+# (a site's bootstrap host is offline).
+CENSUS_REPORTING_ENABLED = False
+RELEASE_CHECK_URL = None
+ISOLATED_DEPLOYMENT = True
+COPILOT_ENABLED = False
+PLUGINS = []
+"""
+
+
+def ipam_pod(doc: dict, images: Dict[str, str], conf_dir: str) -> str:
+    """The dciab-ipam pod: NetBox (granian on spec.bootstrap.address only), its RQ worker (same
+    image), PostgreSQL and Valkey. Host networking like the services pod; PostgreSQL and Valkey
+    listen only on sockets, in folders under ipam-data that the pod's containers share.
+    PostgreSQL's and Valkey's own entrypoints run as root, own their folders, and drop to their
+    users. NetBox runs as root, as in the services pod: its secrets are root's files (mode 600)."""
+    d = ipam(doc)
+    if d is None:
+        raise ServicesError("spec.ipam.provider isn't netbox")
+    for key in ("netbox", "postgres", "valkey"):
+        if not images.get(key):
+            raise ServicesError(f"bundle.lock has no day0.images.{key}")
+    spec = doc["spec"]
+    data, secrets = f"{conf_dir}/{IPAM_DATA}", f"{conf_dir}/{IPAM_SECRETS}"
+    root = {"runAsUser": 0, "runAsGroup": 0}
+
+    def host(name: str, path: str, kind: str = "Directory") -> dict:
+        return {"name": name, "hostPath": {"path": path, "type": kind}}
+
+    env = [{"name": k, "value": v} for k, v in (
+        ("DB_HOST", PG_SOCKETS), ("DB_NAME", "netbox"), ("DB_USER", "netbox"), ("DB_SSLMODE", "disable"),
+        # The first start creates the database and runs every migration: give PostgreSQL time.
+        ("MAX_DB_WAIT_TIME", "300"),
+        ("SUPERUSER_NAME", d.get("adminUser", IPAM_ADMIN)),
+        ("SUPERUSER_EMAIL", f"{d.get('adminUser', IPAM_ADMIN).split('@')[0]}@{spec['network']['domain'].rstrip('.')}"),
+        ("GRANIAN_PORT", str(ipam_port(doc))), ("GRANIAN_WORKERS", "2"),
+    )]
+    netbox_mounts = [
+        {"name": "pg-sockets", "mountPath": PG_SOCKETS},
+        {"name": "valkey", "mountPath": VALKEY_SOCKET.rsplit("/", 1)[0]},
+        {"name": "media", "mountPath": NETBOX_MEDIA},
+        {"name": "secrets", "mountPath": "/run/secrets", "readOnly": True},
+        {"name": "netbox-conf", "mountPath": NETBOX_CONF, "readOnly": True},
+    ]
+    # launch-netbox.sh binds granian to every address ("::"); a later --host wins, so NetBox
+    # answers only on the bootstrap address (GRANIAN_EXTRA_ARGS is that script's own hook).
+    launch = 'GRANIAN_EXTRA_ARGS=(--host "$0"); . /opt/netbox/launch-netbox.sh'
+    # The worker waits until NetBox's first start has migrated the database.
+    worker = (f"until {NETBOX_PY} {NETBOX_MANAGE} migrate --check >/dev/null 2>&1; do sleep 5; done; "
+              f"exec {NETBOX_PY} {NETBOX_MANAGE} rqworker")
+    containers = [
+        {
+            "name": "postgres",
+            "image": images["postgres"],
+            "args": ["postgres", "-c", "listen_addresses="],
+            "env": [{"name": "POSTGRES_USER", "value": "netbox"}, {"name": "POSTGRES_DB", "value": "netbox"},
+                    {"name": "POSTGRES_PASSWORD_FILE", "value": "/run/secrets/db_password"}],
+            "securityContext": dict(root),
+            "volumeMounts": [
+                {"name": "postgres", "mountPath": "/var/lib/postgresql"},   # the image's VOLUME
+                {"name": "pg-sockets", "mountPath": "/var/run/postgresql"},
+                {"name": "db-password", "mountPath": "/run/secrets/db_password", "readOnly": True},
+            ],
+        },
+        {
+            "name": "valkey",
+            "image": images["valkey"],
+            # No persistence (no RDB snapshot, no AOF): Valkey holds only NetBox's cache and its
+            # queue of background jobs. A restart loses the cache, which NetBox fills again, and
+            # any queued job (webhooks, scripts), which the Day 0 seed doesn't use: it writes
+            # through the API, and every object lives in PostgreSQL.
+            "args": ["valkey-server", "--port", "0", "--unixsocket", "/data/valkey.sock", "--unixsocketperm", "770",
+                     "--save", "", "--appendonly", "no"],
+            "securityContext": dict(root),
+            "volumeMounts": [{"name": "valkey", "mountPath": "/data"}],
+        },
+        {
+            "name": "netbox",
+            "image": images["netbox"],
+            "command": ["/usr/bin/tini", "--", "/opt/netbox/docker-entrypoint.sh", "/bin/bash", "-c", launch,
+                        spec["bootstrap"]["address"]],
+            "env": env,
+            "securityContext": dict(root),
+            "volumeMounts": netbox_mounts,
+        },
+        {
+            "name": "worker",
+            "image": images["netbox"],
+            "command": ["/usr/bin/tini", "--", "/bin/sh", "-c", worker],
+            "env": env,
+            "securityContext": dict(root),
+            "volumeMounts": netbox_mounts,
+        },
+    ]
+    volumes = [
+        host("postgres", f"{data}/postgres"),
+        host("pg-sockets", f"{data}/postgres-run"),
+        host("valkey", f"{data}/valkey"),
+        host("media", f"{data}/media"),
+        host("secrets", secrets),
+        host("db-password", f"{secrets}/db_password", "File"),
+        host("netbox-conf", f"{conf_dir}/{IPAM_DIR}/netbox.py", "File"),
+    ]
+    manifest = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": IPAM_POD, "labels": {"app.kubernetes.io/part-of": "dciab"}},
+        "spec": {"hostNetwork": True, "restartPolicy": "Always", "containers": containers, "volumes": volumes},
+    }
+    return "# Rendered by dciab services. Run with: podman kube play --replace\n" + \
+        yaml.safe_dump(manifest, sort_keys=False)
 
 
 def dhcp(doc: dict) -> Optional[dict]:
@@ -439,13 +610,22 @@ def render(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: s
     if dhcp(doc):
         files["kea/kea-dhcp4.conf"] = kea_conf(doc, dhcp_nic or doc["spec"]["bootstrap"]["interface"])
     files["pod.yaml"] = pod(doc, images, chrony, conf_dir, isos_dir, host_isos_dir)
+    if ipam(doc):
+        files[f"{IPAM_DIR}/netbox.py"] = netbox_conf()
+        files[f"{IPAM_DIR}/pod.yaml"] = ipam_pod(doc, images, conf_dir)
     return files
 
 
-def fingerprint(files: Dict[str, str]) -> str:
-    """One hash over every rendered file: the pod is recreated when it changes."""
+def is_ipam(rel: str) -> bool:
+    """A rendered file of the IPAM pod (under ipam/), not of the services pod."""
+    return rel.startswith(IPAM_DIR + "/")
+
+
+def fingerprint(files: Dict[str, str], ipam_files: bool = False) -> str:
+    """One hash over one pod's rendered files: the pod is recreated when it changes. The services
+    pod's by default, the IPAM pod's (under ipam/) with ipam_files."""
     h = hashlib.sha256()
-    for path in sorted(files):
+    for path in sorted(p for p in files if is_ipam(p) == ipam_files):
         h.update(path.encode() + b"\0" + files[path].encode() + b"\0")
     return h.hexdigest()
 
@@ -465,5 +645,6 @@ def network(doc: dict) -> Dict[str, object]:
         "bootstrapAddress": spec["bootstrap"]["address"],
         "ntp": bool(chrony_confs(doc)),
         "dhcp": bool(dhcp(doc)),
+        "ipam": bool(ipam(doc)),
         "dnsOnly": dns_only(doc),
     }

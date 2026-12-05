@@ -31,6 +31,8 @@ The folder is mode 700 and owned by root once a root step has run. Under `sudo`,
 | `bootstrap.kubeconfig` | `seed` | yes | Admin access to the bootstrap (kind) cluster |
 | `seed-created.json` | `seed` | no | What seed added to the host, for `dciab seed --remove` |
 | `services/` | `services` (and `seed`, DNS-only) | no | The rendered Day 0 configs, `pod.yaml`, and `created`: what the services added to the host, for `--down` ([SERVICES.md](SERVICES.md)) |
+| `services/ipam-data/` | `services` | yes | Day 0 NetBox's data: PostgreSQL's database (which holds its users' password hashes) and NetBox's media. `--down` keeps it ([SERVICES.md](SERVICES.md#ipam)) |
+| `services/ipam-secrets/` | `services` | yes | Day 0 NetBox's secrets: its secret key, the database password, the superuser's password and DCiaB's API token. `--down` keeps them |
 | `isos/` | you | no | Installer ISOs, when `--isos` isn't given and `workDisk` has no `path:`. `dciab media` puts them in `<work>/isos` instead, which the steps get with `--isos` |
 | `answers/<host>.toml` | `hypervisors` | yes | Each host's Proxmox VE answer file, with the root password's hash |
 | `answers/<host>.root-password.age` | `hypervisors` | sealed | A host's generated root password (when `spec.hypervisors.rootPassword` isn't set) |

@@ -7,6 +7,10 @@
   Quadlet turns it into dciab-services.service. Each start adds the DNS service IPs again
   (ExecStartPre, `ip addr replace`), so a restart restores them after NetworkManager reapplies
   the interface and drops them.
+- dciab-ipam.kube (Quadlet, only with Day 0 NetBox): the IPAM pod from <state>/services/ipam/pod.yaml
+  (NetBox, its worker, PostgreSQL and Valkey), once the state folder and container storage are
+  mounted. It binds spec.bootstrap.address, which the host's own network brings up; until then
+  NetBox exits and the pod's restart policy starts it again.
 
 Both are written together, with the rendered files, in the pod step (dciab_services.cli
 apply), so the units and pod.yaml always describe the same config: a run stopped earlier
@@ -45,6 +49,8 @@ QUADLET_DIR = Path(os.environ.get("DCIAB_QUADLET_DIR", "/etc/containers/systemd"
 ADDRESSES = "dciab-services-addresses.service"
 KUBE = "dciab-services.kube"
 SERVICE = "dciab-services.service"   # what Quadlet generates from KUBE
+IPAM_KUBE = "dciab-ipam.kube"
+IPAM_SERVICE = "dciab-ipam.service"
 
 HEAD = "# Written by dciab services. Removed by dciab services --down. Changes are overwritten.\n"
 
@@ -139,6 +145,28 @@ WantedBy=multi-user.target
 """
 
 
+def ipam_unit(conf: Path, mounts: List[Path] = (), backoff: bool = False) -> str:
+    paths = " ".join(dict.fromkeys(str(m) for m in [conf, *mounts] if m))
+    return HEAD + f"""[Unit]
+Description=DCiaB Day 0 IPAM pod (NetBox)
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor={paths}
+StartLimitIntervalSec=0
+
+[Kube]
+Yaml={conf / 'ipam' / 'pod.yaml'}
+
+[Service]
+Restart=on-failure
+RestartSec=5
+{BACKOFF if backoff else ""}TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
 def installed_conf(quadlet_dir: Path = None) -> "Path | None":
     """The services folder (<state>/services) the installed dciab-services.kube runs from
     (its Yaml= line), None when there is no such unit or it names no Yaml."""
@@ -154,8 +182,10 @@ def installed_conf(quadlet_dir: Path = None) -> "Path | None":
 
 def render(conf: Path, nic: str, prefix: int, service_ips: List[str],
            systemd_dir: Path = None, quadlet_dir: Path = None,
-           mounts: List[Path] = (), extra=(), backoff: bool = None) -> Dict[Path, str]:
+           mounts: List[Path] = (), extra=(), backoff: bool = None, ipam: bool = False,
+           storage: List[Path] = ()) -> Dict[Path, str]:
     """mounts: what the pod reads besides the state folder (ISO folders, container storage).
+    ipam: the IPAM pod's unit too (storage: container storage, a mount it waits for).
     extra: addresses to bring up as well while the pod moves off them: ip/prefix on nic, or
     (ip/prefix, NIC) for one on another interface.
     backoff: slow the retries down (RestartSteps=); None: when this host's systemd has it."""
@@ -163,8 +193,11 @@ def render(conf: Path, nic: str, prefix: int, service_ips: List[str],
     quadlet_dir = quadlet_dir or QUADLET_DIR
     if backoff is None:
         backoff = systemd_version() >= BACKOFF_SINCE
-    return {systemd_dir / ADDRESSES: addresses_unit(nic, prefix, service_ips, extra, backoff),
-            quadlet_dir / KUBE: kube_unit(conf, nic, prefix, service_ips, mounts, extra, backoff)}
+    out = {systemd_dir / ADDRESSES: addresses_unit(nic, prefix, service_ips, extra, backoff),
+           quadlet_dir / KUBE: kube_unit(conf, nic, prefix, service_ips, mounts, extra, backoff)}
+    if ipam:
+        out[quadlet_dir / IPAM_KUBE] = ipam_unit(conf, storage, backoff)
+    return out
 
 
 def write(conf: Path, units: Dict[Path, str]) -> List[Path]:

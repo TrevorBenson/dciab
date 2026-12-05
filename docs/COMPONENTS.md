@@ -20,6 +20,7 @@ What a DCiaB site runs, grouped by capability, and where each piece runs. Versio
 | --- | --- | --- | --- |
 | Install media | Ventoy USB, DCiaB bootstrap appliance (Rocky Linux 10, bootc) | Bootstrap | Under evaluation: recipes in the repo, not tested in CI; the install spike is open ([ADR 0002](adr/0002-bootstrap-appliance-on-ventoy.md)) |
 | Day 0 network services | CoreDNS, chrony, Caddy; Kea for DHCP where a site needs it; dnsmasq for proxy DHCP and PXE only | Bootstrap | Built (`dciab services`, DHCP included); proxy DHCP and PXE only if a site needs them (backlog, ADR 0001) |
+| Day 0 IPAM | NetBox, with its PostgreSQL and Valkey, where a site has no IPAM; filled from the config | Bootstrap | Built (`dciab services`, [ADR 0012](adr/0012-day0-ipam-netbox.md)); moves to INFRA in `r1beta` |
 | Bootstrap cluster and seed registry | kind, Zot (read-only, loaded from the archive payload) | Bootstrap | Built (`dciab seed`, [SEED.md](SEED.md)) |
 | Cluster lifecycle | Cluster API with kubeadm; CAPV (vSphere), CAPMOX (Proxmox VE), CAPM3 (Metal3); in-cluster IPAM and Metal3 IPAM; DCiaB ClusterClasses | MGMT | Built |
 | Cloud provider (vSphere) | vSphere CPI (cloud controller manager): the vSphere class runs kubelet with `cloud-provider: external`, so the CPI sets each node's provider ID | Every vSphere cluster | Installed on MGMT (`dciab mgmt`'s `cpi` step, [addons/vsphere-cpi](../addons/vsphere-cpi/README.md)); INFRA and workload clusters planned |
@@ -124,3 +125,4 @@ These need a decision (an ADR or a spike) before the proposed components join th
 - [ADR 0006](adr/0006-iac-path.md): the IaC path. OpenTofu and Terramate, Terratest in Forgejo Actions, Terrakube with OPA for plan, policy, apply and state.
 - [ADR 0007](adr/0007-detection-to-response.md): detection to response. Sensors, OpenSearch Security Analytics, the SOAR and the guardrails on its actions.
 - [ADR 0011](adr/0011-tenant-self-service-with-crossplane.md): tenant self-service. Crossplane on INFRA, Argo CD delivery of tenant requests, and which objects Crossplane and the IaC path each own.
+- [ADR 0012](adr/0012-day0-ipam-netbox.md): Day 0 IPAM. NetBox on the bootstrap host, filled from the config, moved to INFRA at Day 1 and merged into a site's NetBox in `r2`.

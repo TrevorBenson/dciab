@@ -18,8 +18,10 @@ LOCK = yaml.safe_load((ROOT / "bundle.lock").read_text())
 
 def test_day0_refs_are_the_pinned_day0_images():
     refs = preload.day0_refs(LOCK)
-    assert set(refs) == {"coredns", "caddy", "chrony", "kea", "zot", "pveAssistant"}
+    assert set(refs) == {"coredns", "caddy", "chrony", "kea", "netbox", "postgres", "valkey", "zot", "pveAssistant"}
     assert refs["kea"] == LOCK["day0"]["images"]["kea"]
+    for key in ("netbox", "postgres", "valkey"):   # Day 0 IPAM (ADR 0012)
+        assert refs[key] == LOCK["day0"]["images"][key]
     assert refs["coredns"] == LOCK["day0"]["images"]["coredns"]
     assert refs["zot"] == LOCK["images"]["zot"]
     assert refs["pveAssistant"] == LOCK["images"]["pveAssistant"]
@@ -29,7 +31,7 @@ def test_day0_refs_are_the_pinned_day0_images():
 
 def test_an_unpinned_or_missing_day0_image_is_refused_not_dropped():
     lock = {"day0": {"images": {"coredns": "docker.io/coredns/coredns:1.14.6", "caddy": ""}}, "images": {}}
-    with pytest.raises(preload.PreloadError, match="coredns, caddy, chrony, kea, zot, pveAssistant"):
+    with pytest.raises(preload.PreloadError, match="coredns, caddy, chrony, kea, netbox, postgres, valkey, zot, pveAssistant"):
         preload.day0_refs(lock)
     full = yaml.safe_load((ROOT / "bundle.lock").read_text())
     del full["images"]["zot"]

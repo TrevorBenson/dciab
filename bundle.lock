@@ -173,6 +173,12 @@ day0:
     # ISC's own Kea DHCPv4 image (Kea 3.0, the long-term support release), only for sites
     # with spec.dhcp (ADR 0001, amendment 3). Shipped in the archive like the images above.
     kea: docker.cloudsmith.io/isc/docker/kea-dhcp4:3.0.5@sha256:333e1f0fed90d7b4f7caaed07123cda38bc9c0cc6ee24cf6276abd8b26f0df3e
+    # Day 0 IPAM (spec.ipam, ADR 0012): NetBox (netbox-docker's official image), its PostgreSQL
+    # and its Valkey (Redis), in the dciab-ipam pod. The majors follow netbox-docker's compose
+    # file. Day 1 moves the data to the official NetBox Helm chart at the same NetBox version.
+    netbox: docker.io/netboxcommunity/netbox:v4.7.6-5.1.2@sha256:3e315db3ce2ad16def89aabcd1a7cad75d17d36b91d502b18633ee616c355477
+    postgres: docker.io/library/postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    valkey: docker.io/valkey/valkey:9.1.4-alpine@sha256:b5ad35cc4be7a7a7188cbcc76dbd319dfa1b1d65b7bca00dbf67b1b6ca31aeff
     # Base of DCiaB's chrony image (images/day0-chrony/Containerfile). Used at build time only.
     chronyBase: docker.io/rockylinux/rockylinux:10-minimal@sha256:f819149e93579b96a7e2fb7286dae4756173de68aafcc78e7e659650c6867b7b
     # DCiaB's chrony image: built from images/day0-chrony and published by CI on main

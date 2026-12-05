@@ -4,6 +4,7 @@
   - 2026-11-24: block storage has no default, and workload clusters opt in (decisions 1, 2 and 4).
   - Amendment 2, 2026-11-24: MGMT keeps no volumes (decision 4a); "required for MGMT and INFRA" now reads "required for INFRA".
   - Amendment 3, 2026-11-24: a site IdP may serve MGMT and INFRA, and `identity.kubernetes` adds to the provider's issuer (decisions 3, 8 and 9).
+  - 2026-12-05: [ADR 0012](0012-day0-ipam-netbox.md) builds the `netbox` IPAM provider's first part, `netbox.mode: dciab`: DCiaB's NetBox runs on the bootstrap host at Day 0, filled from the config, and moves to INFRA at Day 1 (decision 7).
 - Date: 2026-11-22
 
 ## Context

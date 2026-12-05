@@ -66,7 +66,31 @@ def test_the_lab_job_runs_dhcp_under_selinux_enforcing_and_cleans_up():
     assert "hack/e2e/dhcp_lease.py dhcpc" in runs and ":container_t:" in runs
     assert steps[-1]["if"] == "always()" and "--down" in steps[-1]["run"] and "ip link del dciab0" in steps[-1]["run"]
     paths = wf[True]["push"]["paths"] if True in wf else wf["on"]["push"]["paths"]
-    assert {"lib/steps/services.sh", "lib/dciab_services/**", "hack/e2e/dhcp_lease.py"} <= set(paths)
+    assert {"lib/steps/services.sh", "lib/dciab_services/**", "hack/e2e/dhcp_lease.py",
+            "examples/proxmox-bare.yaml"} <= set(paths)
+
+
+def test_the_lab_job_runs_day0_ipam_confined_and_removes_its_data():
+    """ADR 0012 under SELinux: the example's ipam block uncommented, NetBox confined and seeded, a
+    unit restart and a clean rerun, before the denial check; --down and the clean-ups remove it."""
+    wf = yaml.safe_load((ROOT / ".github/workflows/lab-services.yml").read_text())
+    job = wf["jobs"]["services"]
+    assert job["timeout-minutes"] == 30
+    steps = job["steps"]
+    names = [s.get("name", "") for s in steps]
+    i = next(n for n, name in enumerate(names) if name.startswith("Day 0 IPAM"))
+    assert names.index("Kea runs confined (container_t) and hands out leases") < i < names.index("No SELinux denials for the pods")
+    run = steps[i]["run"]
+    for proof in ('r"^  # ipam:', "dciab-ipam-netbox --format '{{.ProcessLabel}}'", ":container_t:",
+                  "api/dcim/sites/?slug=dc3", "systemctl restart dciab-ipam.service", "^ipam: NetBox unchanged"):
+        assert proof in run, proof
+    assert run.index("systemctl restart dciab-ipam.service") < run.index("^ipam: NetBox unchanged")
+    down = steps[names.index("--down removes it all")]["run"]
+    assert "dciab-ipam" in down and "dciab-ipam.kube" in down and "8000/tcp" in down
+    for n in (2, len(steps) - 1):   # the leftover clean-up at the start, and the last step
+        assert ".dciab/state/services/ipam-data" in steps[n]["run"], names[n]
+    # Build-only still: nothing in it reaches the lab (tests/test_lab_runner.py).
+    assert "LAB_NETWORK" not in (ROOT / ".github/workflows/lab-services.yml").read_text()
 
 
 def test_the_request_reuses_the_offers_xid(monkeypatch, tmp_path):

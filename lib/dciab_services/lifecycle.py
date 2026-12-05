@@ -8,7 +8,7 @@
                                   rule (say, a permanent one not loaded at runtime) is never
                                   removed. A line without a scope (older records, written
                                   only for ports opened at runtime) means runtime only.
-    pod <name>                    the services pod
+    pod <name>                    the services pod, or the IPAM pod (Day 0 NetBox)
     unit <path>                   a systemd or Quadlet unit file that brings the above back after
                                   a reboot (#81)
     restore <nic> <ip>/<prefix> boot=<id> [ip addr add options]
@@ -70,6 +70,7 @@ from typing import Callable, Iterable, Iterator, List, Optional, Set
 
 RECORD = "created"
 APPLIED = "applied"
+IPAM_APPLIED = "ipam-applied"   # the IPAM pod's (dciab_services.cli.IPAM_APPLIED)
 # down() order: units first (nothing brings the pod back), then the pod, then what it used.
 # Restore lines go before the address lines: a leftover one is put back (or dropped) first, so it
 # can't re-add an address this run removes.
@@ -591,8 +592,10 @@ def down(conf: Path, say: Say = _say) -> List[str]:
         left += [e for e in _settle_held(held, left, say) if e not in left]
         left += [e for e in pending if e not in left]
         write(conf, left)
-        if not left and (conf / APPLIED).exists():
-            (conf / APPLIED).unlink()
+        if not left:
+            for name in (APPLIED, IPAM_APPLIED):
+                if (conf / name).exists():
+                    (conf / name).unlink()
     return [" ".join(e) for e in left]
 
 

@@ -4,8 +4,10 @@ name: lab services under SELinux
 # SELinux enforcing and rootful podman, as on the bootstrap appliance (#413). The hosted services
 # job (ci.yml) runs the same site on Ubuntu, where SELinux is off. examples/proxmox-bare.yaml as it
 # ships (DNS, NTP, HTTP and DHCP) on a local bridge with a client in a network namespace, as
-# the hosted job does: the client gets leases, no service process is denied anything, and
-# --down removes it all. Nothing leaves the runner VM: no Proxmox, no lab address.
+# the hosted job does: the client gets leases. Then the example's ipam block uncommented: Day 0
+# NetBox (the dciab-ipam pod, ADR 0012) runs confined, is seeded and survives a restart. No
+# service process is denied anything, and --down removes it all (the clean-up NetBox's data too).
+# Nothing leaves the runner VM: no Proxmox, no lab address.
 #
 # Like the other lab workflows, this runs only on a push to main or a dispatch of main.
 on:
@@ -35,7 +37,7 @@ jobs:
   services:
     name: dciab services with DHCP, SELinux enforcing
     runs-on: [self-hosted, dciab-lab]
-    timeout-minutes: 20
+    timeout-minutes: 30   # NetBox's first start runs every migration
     permissions:
       contents: read
     steps:
@@ -65,10 +67,12 @@ jobs:
           sudo ip netns del dciab-client 2>/dev/null || true
           sudo ip link del dhcph 2>/dev/null || true
           sudo ip link del dciab0 2>/dev/null || true
+          # NetBox's data and secrets outlive --down by design; a fresh run starts without them.
+          sudo rm -rf "$SITE/.dciab/state/services/ipam-data" "$SITE/.dciab/state/services/ipam-secrets"
           sudo rm -rf "$SITE"
           mkdir -p "$SITE"
           cp examples/proxmox-bare.yaml "$SITE/dciab.yaml"
-          for s in hv/root bmc/pve01 bmc/pve02 bmc/pve03 bmc/ca.pem pki/intermediate.key pki/chain.pem; do
+          for s in hv/root bmc/pve01 bmc/pve02 bmc/pve03 bmc/ca.pem pki/intermediate.key pki/chain.pem ipam/admin; do
             mkdir -p "$(dirname "$SITE/secrets/$s")"
             echo placeholder > "$SITE/secrets/$s"
             chmod 600 "$SITE/secrets/$s"
@@ -116,7 +120,41 @@ jobs:
           for _ in $(seq 1 30); do sudo ss -H -ulnp 'sport = :67' | grep -q kea-dhcp4 && break; sleep 1; done
           got="$(lease 02:00:00:00:00:42)"
           test "${got%% *}" = "ip=$ip" || { echo "::error::after a restart: $got, not $ip"; exit 1; }
-      - name: No SELinux denials for the pod
+      - name: "Day 0 IPAM: the example's ipam block on - NetBox runs confined, is seeded, survives a restart"
+        run: |
+          set -euo pipefail
+          # The example's commented spec.ipam block, uncommented as it ships.
+          python3 - "$SITE/dciab.yaml" <<'PY'
+          import re, sys
+          path = sys.argv[1]
+          text = open(path).read()
+          m = re.search(r"^  # ipam:\n((?:  #   .*\n)+)", text, re.M)
+          assert m, "the example's commented ipam block is missing"
+          block = "  ipam:\n" + "".join(line.replace("  #   ", "    ", 1) + "\n" for line in m.group(1).splitlines())
+          open(path, "w").write(text[:m.start()] + block + text[m.end():])
+          PY
+          echo 'lab-Admin-Pass-1' > "$SITE/secrets/ipam/admin"
+          chmod 600 "$SITE/secrets/ipam/admin"
+          ./dciab services "$SITE/dciab.yaml" --print >/dev/null
+          out="$(sudo env DCIAB_IPAM_TIMEOUT=900 ./dciab services "$SITE/dciab.yaml")"
+          echo "$out"
+          grep -q "^ipam: created site dc3" <<<"$out"
+          grep -q "^ipam: NetBox seeded from dciab.yaml" <<<"$out"
+          label="$(sudo podman inspect dciab-ipam-netbox --format '{{.ProcessLabel}}')"
+          echo "netbox: $label"
+          [[ "$label" == *:container_t:* ]] || { echo "::error::NetBox runs as $label, not container_t: SELinux isn't confining it"; exit 1; }
+          s="$SITE/.dciab/state/services/ipam-secrets"
+          token="nbt_$(sudo cat "$s/superuser_api_key").$(sudo cat "$s/superuser_api_token")"
+          curl -sSf --noproxy '*' -H "Authorization: Bearer $token" -H 'Accept: application/json' \
+            "http://10.30.110.5:8000/api/dcim/sites/?slug=dc3&tag=dciab" | jq -e '.count == 1'
+          # A restart of its unit (PostgreSQL's data and Valkey's sockets on container_file_t), then
+          # a rerun finds NetBox as the config left it.
+          sudo systemctl restart dciab-ipam.service
+          out="$(sudo env DCIAB_IPAM_TIMEOUT=900 ./dciab services "$SITE/dciab.yaml")"
+          echo "$out"
+          grep -q "pod dciab-ipam already runs this config" <<<"$out"
+          grep -q "^ipam: NetBox unchanged" <<<"$out"
+      - name: No SELinux denials for the pods
         # Also after a failed step: a denial that keeps Kea from starting fails dciab services at
         # ready, and its AVC lines are the reason.
         if: ${{ !cancelled() && env.SINCE != '' }}
@@ -135,39 +173,51 @@ jobs:
               stamp = re.search(r"audit\((\d+)\.", line)
               if stamp and int(stamp.group(1)) < since:
                   continue
-              (ours if re.search(r":container_t:|comm=\"(kea-dhcp4|coredns|caddy|chronyd|conmon|podman)\"", line) else other).add(line.strip())
+              (ours if re.search(r":container_t:|comm=\"(kea-dhcp4|coredns|caddy|chronyd|conmon|podman|postgres|valkey-server|granian|python3|tini)\"", line) else other).add(line.strip())
           for line in sorted(other):
               print(f"::warning::an SELinux denial outside the pod: {line}")
           for line in sorted(ours):
               print(f"::error::SELinux denied the services: {line}")
           sys.exit(1 if ours else 0)
           PY
-          echo "no SELinux denials for the services pod since $(date -d "@$SINCE")"
+          echo "no SELinux denials for the services and IPAM pods since $(date -d "@$SINCE")"
       - name: --down removes it all
         run: |
           set -euo pipefail
           sudo ./dciab services "$SITE/dciab.yaml" --down
-          if sudo podman pod exists dciab-services; then echo "::error::the pod is still there"; exit 1; fi
+          for p in dciab-services dciab-ipam; do
+            if sudo podman pod exists "$p"; then echo "::error::$p is still there"; exit 1; fi
+          done
           test "$(ip -o -4 addr show dev dciab0 | awk '{print $4}')" = 10.30.110.5/24
-          for f in /etc/systemd/system/dciab-services-addresses.service /etc/containers/systemd/dciab-services.kube; do
+          for f in /etc/systemd/system/dciab-services-addresses.service /etc/containers/systemd/dciab-services.kube \
+                   /etc/containers/systemd/dciab-ipam.kube; do
             if test -e "$f"; then echo "::error::$f is still there"; exit 1; fi
           done
+          zone="$(sudo firewall-cmd --get-default-zone)"
+          if sudo firewall-cmd --zone="$zone" --query-port=8000/tcp >/dev/null \
+             || sudo firewall-cmd --permanent --zone="$zone" --query-port=8000/tcp >/dev/null; then
+            echo "::error::8000/tcp is still open"; exit 1
+          fi
           sudo ./dciab services "$SITE/dciab.yaml" --down | grep -q "lists nothing"
       - name: Pod logs
         if: failure()
         run: |
           sudo podman pod ps || true
           for c in coredns chrony-1 chrony-2 caddy kea; do echo "== $c"; sudo podman logs "dciab-services-$c" 2>&1 | tail -40 || true; done
+          for c in netbox worker postgres valkey; do echo "== $c"; sudo podman logs "dciab-ipam-$c" 2>&1 | tail -60 || true; done
       - name: Clean up
         if: always()
         run: |
           # --down first (what the services added, ports included), then what this job made.
           # The site folder goes only when --down undid everything: otherwise its list stays for
-          # the next run's --down (setup above), and this step fails.
+          # the next run's --down (setup above), and this step fails. NetBox's data and secrets
+          # (which --down keeps by design) go with it.
           down=0
           if [ -n "${SITE:-}" ] && [ -f "$SITE/dciab.yaml" ]; then sudo ./dciab services "$SITE/dciab.yaml" --down || down=$?; fi
           sudo ip netns del dciab-client 2>/dev/null || true
           sudo ip link del dhcph 2>/dev/null || true
           sudo ip link del dciab0 2>/dev/null || true
           if [ "$down" -ne 0 ]; then echo "::error::--down couldn't undo everything; its list is kept in $SITE"; exit 1; fi
-          [ -n "${SITE:-}" ] && sudo rm -rf "$SITE" || true
+          if [ -n "${SITE:-}" ]; then
+            sudo rm -rf "$SITE/.dciab/state/services/ipam-data" "$SITE/.dciab/state/services/ipam-secrets" "$SITE"
+          fi

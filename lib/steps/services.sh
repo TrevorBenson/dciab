@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# dciab services: DNS, NTP, HTTP and DHCP on the bootstrap host, for sites that start from bare
-# servers (docs/adr/0001-day0-hypervisors-and-services.md); DNS only for the others.
+# dciab services: DNS, NTP, HTTP, DHCP and IPAM on the bootstrap host, for sites that start from
+# bare servers (docs/adr/0001-day0-hypervisors-and-services.md, docs/adr/0012-day0-ipam-netbox.md);
+# DNS only for the others.
 #
 #   dciab services <config> [--state DIR] [--isos DIR] [--payload DIR] [--until STEP] [--print]
 #   dciab services <config> --down [--state DIR] [--forget LINE]
@@ -13,7 +14,7 @@
 #   --payload DIR   the archive's payload, so nothing is pulled from the internet (default:
 #                   DCIAB_PAYLOAD, else <archive>/payload when it exists)
 #   --until STEP    stop after this step: preflight, render, address, firewall, images, pod,
-#                   ready
+#                   ready, ipam
 #   --print         show the plan and the rendered files; change nothing
 #   --down          undo what this step added to the host, as listed in <state>/services/created,
 #                   whatever the config says now
@@ -23,7 +24,10 @@
 # CoreDNS, chrony (only with spec.time.servedBy: dciab), Caddy and Kea (only with spec.dhcp) run as
 # one podman pod with host networking. CoreDNS and chrony answer only on network.dnsServiceIPs,
 # Caddy only on spec.bootstrap.address, Kea on the interface that holds spec.bootstrap.address,
-# from that address. The bootstrap interface below is spec.bootstrap.interface, or with
+# from that address. Day 0 NetBox (spec.ipam provider netbox, mode dciab): NetBox, its worker,
+# PostgreSQL and Valkey run as a second pod (dciab-ipam, its own Quadlet unit dciab-ipam.kube),
+# NetBox on spec.bootstrap.address and spec.ipam.netbox.port; it restarts only when its own files
+# change. The bootstrap interface below is spec.bootstrap.interface, or with
 # spec.bootstrap.managementVLAN: tagged the interface that holds spec.bootstrap.address (the VLAN
 # interface: vlan<id> on the bootstrap appliance). A config without spec.hypervisors (its
 # servers exist already) gets CoreDNS alone, so registry.<network.domain> resolves to the seed
@@ -32,8 +36,10 @@
 #   preflight   root, tools, the config is valid; the bootstrap interface holds
 #               spec.bootstrap.address (with spec.dhcp or a tagged management VLAN, exactly one
 #               interface does; a warning when another process holds UDP 67)
-#   render      Corefile, zones, chrony.conf, Caddyfile, kea-dhcp4.conf and pod.yaml, staged under
-#               <state>/services/.staged (mode 600); the live files don't change yet
+#   render      Corefile, zones, chrony.conf, Caddyfile, kea-dhcp4.conf and pod.yaml (with Day 0
+#               NetBox, its settings and the IPAM pod's pod.yaml), staged under
+#               <state>/services/.staged (mode 600); the live files don't change yet. NetBox's
+#               secrets are generated once (<state>/services/ipam-secrets)
 #   address     network.dnsServiceIPs added to the bootstrap interface
 #   firewall    firewalld ports for the pod in the bootstrap interface's zone, runtime and
 #               permanent, when firewalld runs; each scope is recorded only when this step
@@ -52,6 +58,10 @@
 #   ready       DNS (forward, reverse, registry.<domain>) and NTP on each service IP, HTTP on
 #               the bootstrap address; with spec.dhcp, Kea holds UDP 67 on the bootstrap address
 #               (ss) and still does a few seconds later
+#   ipam        with Day 0 NetBox: its API answers (up to DCIAB_IPAM_TIMEOUT seconds, default
+#               900: the first start runs every migration), then the config's site, VLANs, prefixes,
+#               IP ranges and addresses go into NetBox, tagged dciab; a rerun changes nothing.
+#               NetBox's data (<state>/services/ipam-data) and secrets stay after --down
 #
 # The default state folder comes from lib/dciab_state.
 # DCIAB_CHRONY_IMAGE names a chrony image already in local storage instead of the pinned one
@@ -63,7 +73,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-STEPS=(preflight render address firewall images pod ready)
+STEPS=(preflight render address firewall images pod ready ipam)
 
 die() { echo "dciab services: $*" >&2; exit 1; }
 # The usage lines (header, from "#   dciab services") and, for --help, the Options block after them.
@@ -143,6 +153,7 @@ finish_if() { if [[ "$until" == "$1" ]]; then step_done; echo "dciab services: s
 # Read the plan: shell assignments from the helper, which validates the config.
 MODE="" INTERFACE="" TAGGED="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="" IMAGES=""
 IMAGE_LAYOUTS="" CHRONY_IMAGE="" CONF_DIR="" ISOS_DIR="" HOST_ISOS_DIR="" POD="" PORTS="" FINGERPRINT=""
+IPAM="" IPAM_POD="" IPAM_URL="" IPAM_DATA="" POSTGRES_UID="" IPAM_FINGERPRINT=""
 plan="$(helper env)" || exit $?
 eval "$plan"
 # The interfaces that hold an IPv4 address, one per line (any NIC: a tagged VLAN's address is on
@@ -242,9 +253,9 @@ add_service_ips() {
     echo "added $want to $nic${have:+ (the old prefix, ${have//$'\n'/ }, goes in the pod step)}"
   done
 }
-pod_running() {   # every container of the pod is running
+pod_running() {   # every container of the pod ($1, default the services pod) is running
   local states
-  states="$(podman pod inspect "$POD" --format '{{range .Containers}}{{.State}} {{end}}' 2>/dev/null)" || return 1
+  states="$(podman pod inspect "${1:-$POD}" --format '{{range .Containers}}{{.State}} {{end}}' 2>/dev/null)" || return 1
   [[ -n "$states" ]] && ! grep -qv '^running$' < <(tr ' ' '\n' <<<"$states" | sed '/^$/d')
 }
 # Kea isn't probed with a DHCP request from this host (its raw socket answers the link, not the
@@ -278,6 +289,7 @@ kea_ready() {
   kea_bound || { kea_why="Kea held UDP 67 on $BOOTSTRAP_ADDRESS, then let it go (restarting?)"; return 1; }
 }
 applied() { [[ -f "$CONF_DIR/applied" && "$(cat "$CONF_DIR/applied")" == "$FINGERPRINT" ]]; }
+ipam_applied() { [[ -f "$CONF_DIR/ipam-applied" && "$(cat "$CONF_DIR/ipam-applied")" == "$IPAM_FINGERPRINT" ]]; }
 # systemd with Podman's Quadlet generator: the pod and the addresses come back after a reboot.
 persistent() {
   [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null \
@@ -300,12 +312,17 @@ if (( print )); then
   fi
   for ip in $SERVICE_IPS; do echo "  address:     $ip/$PREFIX (DNS$([[ "$NTP" == 1 ]] && echo ', NTP'))"; done
   dns_only || echo "  HTTP:        http://$BOOTSTRAP_ADDRESS:80 (ISOs from $ISOS_DIR, per-host ISOs from $HOST_ISOS_DIR)"
+  [[ "$IPAM" == 1 ]] && echo "  IPAM:        NetBox on $IPAM_URL (pod $IPAM_POD; data in $IPAM_DATA)"
   [[ "$DHCP" == 1 ]] && echo "  DHCP:        Kea from $BOOTSTRAP_ADDRESS on ${dhcp_nic:-the interface that holds it (not exactly one here)} (leases in $CONF_DIR/kea-leases)"
   echo "  images:      $IMAGES${payload:+ (from $payload)}"
   [[ "$NTP" == 1 ]] && echo "  chrony:      $CHRONY_IMAGE$chrony_local"
   if [[ $EUID -eq 0 ]] && command -v podman >/dev/null; then
     if applied && pod_running; then echo "  pod $POD:  running with this config (no change)"
     else echo "  pod $POD:  would be (re)created"; fi
+    if [[ "$IPAM" == 1 ]]; then
+      if ipam_applied && pod_running "$IPAM_POD"; then echo "  pod $IPAM_POD:  running with this config (no change)"
+      else echo "  pod $IPAM_POD:  would be (re)created"; fi
+    fi
   fi
   echo
   helper show
@@ -353,6 +370,13 @@ step render
 helper write
 # Kea's leases: state kept across restarts, under the folder the pod reads (mode 700).
 if [[ "$DHCP" == 1 ]]; then mkdir -p "$CONF_DIR/kea-leases" && chmod 700 "$CONF_DIR/kea-leases"; fi
+# NetBox's data: state kept across restarts, reboots and --down. PostgreSQL's folder belongs to
+# the postgres image's user; its entrypoint and Valkey's own the rest of theirs at start.
+if [[ "$IPAM" == 1 ]]; then
+  mkdir -p "$IPAM_DATA"/{postgres,postgres-run,valkey,media}
+  chmod 700 "$IPAM_DATA" "$IPAM_DATA"/{postgres,valkey,media}
+  chown "$POSTGRES_UID:$POSTGRES_UID" "$IPAM_DATA/postgres"
+fi
 selinux_dirs=("$CONF_DIR")
 if ! dns_only; then
   mkdir -p "$ISOS_DIR" "$HOST_ISOS_DIR"
@@ -434,10 +458,13 @@ fi
 out="$(helper apply "${apply[@]}")" || { [[ -n "$out" ]] && echo "$out"; exit 1; }
 [[ -n "$out" ]] && echo "$out"
 # Only these lines are changes (notes go to stderr); anything else must not restart the pod.
+# IPAM's own changes ("ipam: wrote ...") restart only the IPAM pod; retiring it without spec.ipam
+# ("ipam: stopped ...", "ipam: removed pod ...") restarts neither.
 changed="$(grep -E '^(wrote|removed|stopped|no longer wanted|re-added|closed) ' <<<"$out" || true)"
+ipam_changed="$(grep -E '^ipam: wrote ' <<<"$out" || true)"
 if persistent; then
   # systemd brings the addresses and the pod back after a reboot (Quadlet: dciab-services.kube).
-  grep -q '^wrote /' <<<"$changed" && systemctl daemon-reload
+  if grep -Eq '^(ipam: )?wrote /' <<<"$changed"$'\n'"$ipam_changed"; then systemctl daemon-reload; fi
   systemctl enable --quiet dciab-services-addresses.service
   systemctl start dciab-services-addresses.service 9>&-
   if [[ -z "$changed" ]] && applied && pod_running && systemctl is-active --quiet dciab-services.service; then
@@ -459,6 +486,26 @@ else
     mark_applied
   fi
 fi
+if [[ "$IPAM" == 1 ]]; then
+  mark_ipam_applied() { echo "$IPAM_FINGERPRINT" > "$CONF_DIR/ipam-applied"; chmod 600 "$CONF_DIR/ipam-applied"; }
+  if persistent; then
+    if [[ -z "$ipam_changed" ]] && ipam_applied && pod_running "$IPAM_POD" && systemctl is-active --quiet dciab-ipam.service; then
+      echo "pod $IPAM_POD already runs this config"
+    else
+      record pod "$IPAM_POD"
+      systemctl restart dciab-ipam.service 9>&- \
+        || die "dciab-ipam.service didn't start (journalctl -u dciab-ipam.service)"
+      mark_ipam_applied
+      echo "started pod $IPAM_POD (dciab-ipam.service; it comes back after a reboot)"
+    fi
+  elif [[ -z "$ipam_changed" ]] && ipam_applied && pod_running "$IPAM_POD"; then
+    echo "pod $IPAM_POD already runs this config"
+  else
+    record pod "$IPAM_POD"
+    podman kube play --replace "$CONF_DIR/ipam/pod.yaml" 9>&-
+    mark_ipam_applied
+  fi
+fi
 finish_if pod
 
 step ready
@@ -466,5 +513,11 @@ helper check
 if [[ "$DHCP" == 1 ]]; then
   kea_ready || die "not ready: DHCP: $kea_why (podman logs $POD-kea)"
   echo "ready: DHCP (Kea holds UDP 67 on $BOOTSTRAP_ADDRESS, $dhcp_nic)"
+fi
+finish_if ready
+
+if [[ "$IPAM" == 1 ]]; then
+  step ipam
+  helper ipam || die "IPAM: NetBox isn't ready or refused a change (podman logs $IPAM_POD-netbox)"
 fi
 step_done
