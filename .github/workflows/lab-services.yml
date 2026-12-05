@@ -135,7 +135,8 @@ jobs:
           PY
           echo 'lab-Admin-Pass-1' > "$SITE/secrets/ipam/admin"
           chmod 600 "$SITE/secrets/ipam/admin"
-          ./dciab services "$SITE/dciab.yaml" --print >/dev/null
+          # As root: the earlier steps made the state folder, which is root-only (#434).
+          sudo ./dciab services "$SITE/dciab.yaml" --print >/dev/null
           out="$(sudo env DCIAB_IPAM_TIMEOUT=900 ./dciab services "$SITE/dciab.yaml")"
           echo "$out"
           grep -q "^ipam: created site dc3" <<<"$out"
