@@ -23,24 +23,26 @@ It uses the same base as the node image and the bootstrap appliance (`nodeImages
 
 ## How it runs jobs
 
-When the service starts (once per boot), the loop records the VM's IPv4 addresses and dummy links. Then it repeats:
+When the service starts (once per boot), the loop records the VM's IPv4 addresses, its links and network namespaces, and a copy of the permanent firewalld config (`/etc/firewalld`). Then it repeats:
 
 1. **Clean.**
    - Kill the job user's processes.
    - Stop and remove the systemd units jobs install under `/etc`: every Quadlet file in `/etc/containers/systemd` and every `dciab-*` unit file in `/etc/systemd/system` (`dciab seed`'s registry and DNS), then the links that enabled them. The image's own units live under `/usr/lib`, so these are all a job's. This comes before the containers, because those units restart their containers.
    - Remove all of root's containers, pods, volumes and networks, and check none are left.
-   - Reload firewalld, which drops runtime-only ports.
+   - Delete the offline proof's nftables table, `inet dciab_offline`, if a job left it, then stop its `dciab-offline-expire` timer ([hack/lab/README.md](../../hack/lab/README.md), "The offline proof").
+   - Put back the permanent firewalld config recorded at boot, which drops what a job added with `firewall-cmd --permanent`, then reload firewalld, which drops runtime-only ports.
    - Remove IPv4 addresses and dummy links added since boot. `dciab seed`, for example, adds its DNS service addresses to the host NIC.
+   - Remove network namespaces, and virtual links (bridges, veths, VLANs), added since boot. Links and namespaces that were there at boot, and physical NICs, are never touched.
    - Empty `/tmp` and `/var/tmp` (except systemd's private directories), `/root/.kube` and `/root/.dciab`.
    - Replace the runner directory and the job user's home with fresh copies.
 
-   If any of these steps fails, the loop doesn't register a runner: it retries the cleanup with backoff. Pulled images stay cached, and so does **`/var/cache/dciab`**, which jobs may use to cache downloads (such as a payload) as long as they check every file against `bundle.lock` before using it. A reboot clears anything else a job changed at runtime, such as routes.
+   If any of these steps fails, the loop doesn't register a runner: it retries the cleanup with backoff. The offline table, the firewalld config, and the namespaces and links other than dummies are the exception: a failure there is logged and the round goes on, so a runner still registers. Pulled images stay cached, and so does **`/var/cache/dciab`**, which jobs may use to cache downloads (such as a payload) as long as they check every file against `bundle.lock` before using it. A reboot clears anything else a job changed at runtime, such as routes.
 
    **Cleanup covers the state lab jobs are known to leave; it doesn't make the VM pristine.** Anything else a job writes as root, under `/var/lib` for example, stays until the VM is re-cloned from its template. That's acceptable because only code merged to the branch runs here. If a job needs a guaranteed-clean VM, re-clone the runner VM first (a later janitor can do that on a schedule).
 2. **Register.** Ask GitHub for a **just-in-time runner**: single-use, ephemeral, registered to one repository, with labels `self-hosted,linux,x64` plus `DCIAB_LAB_LABELS`.
 3. **Run one job** as `dciab-runner`, which has passwordless sudo (the jobs need root). Afterwards, delete the runner's registration.
 
-The VM's own addresses must be static: an IPv4 address that appears after boot counts as a job's and is removed.
+The VM's own addresses must be static: an IPv4 address that appears after boot counts as a job's and is removed. So does a virtual link or network namespace made after boot, and any change to `/etc/firewalld`: to change the runner's firewall, change it permanently and reboot, so the next boot records it.
 
 ## Security model
 
@@ -58,6 +60,7 @@ Every job has root on this VM and reaches real infrastructure. The repository is
 3. **Workflow rules**, checked by `tests/test_lab_runner.py` for every workflow that runs on a self-hosted runner:
    - no `pull_request`, `pull_request_target` or `workflow_run` triggers
    - the `dciab-lab` concurrency group, with `cancel-in-progress: false`, on entry workflows: there's one lab, with one set of fixed addresses, shared with runs by hand. Reusable (`workflow_call`) workflows set none, because their caller holds the group
+   - except **build-only** workflows (the image and disk builds and `lab-services.yml`, which work on the runner VM alone and touch no Proxmox, lab VM or lab address): each has a group of its own, `dciab-lab-build-${{ github.workflow }}`, because GitHub keeps one pending run per group and a push that starts several of them would cancel some. The single runner still runs one job at a time. [hack/lab/README.md](../../hack/lab/README.md) has the list and the rule
    - actions pinned by commit SHA
 4. **The VM** runs nothing else, and is cleaned between jobs.
 5. **The guest agent keeps `guest-exec` blocked** (qemu-ga's default list, unlike the node image). Allowing it would let any Proxmox token with guest-agent rights on this VM run commands as root in a VM that holds the registration token.
@@ -76,7 +79,7 @@ The workflow `.github/workflows/lab-runner-image.yml` builds the base, the image
 - `ghcr.io/<owner>/dciab-lab-runner:<tag>`: the bootc image (for `bootc switch`/`upgrade` on a running runner)
 - `ghcr.io/<owner>/dciab-lab-runner-disk:<tag>`: the qcow2 plus its sha256, as an OCI artifact (for a new VM)
 
-The tag is `<VERSION>-<id>` (`hack/lab/runner-image-id.sh`): it changes when the image would. Every read and push uses a fresh login of the job's own (`hack/lab/ghcr.sh`, an auth file under `$RUNNER_TEMP`), never a saved one, and a read that fails for any reason but "no such tag" stops the publish with the registry's message, so a published tag is never taken as absent and pushed over. After the first publish, pin both digests in `bundle.lock` (`labRunner.image`, `labRunner.disk`), as for the other published images, and make the packages public (GitHub: the package's settings) so the lab can pull without a login.
+The tag is `<VERSION>-<id>` (`hack/lab/runner-image-id.sh`): it changes when the image would. The "Already published?" step skips the build when both the image and the disk are already published under that tag. A tag with only one of them published (a publish that failed halfway) fails the run instead: its missing half would come from another build, so delete the published half and run the workflow again to rebuild the tag whole. Every read and push uses a fresh login of the job's own (`hack/lab/ghcr.sh`, an auth file under `$RUNNER_TEMP`), never a saved one, and a read that fails for any reason but "no such tag" stops the publish with the registry's message, so a published tag is never taken as absent and pushed over. After the first publish, pin both digests in `bundle.lock` (`labRunner.image`, `labRunner.disk`), as for the other published images, and make the packages public (GitHub: the package's settings) so the lab can pull without a login.
 
 To create the runner VM you then need no build and no root:
 
