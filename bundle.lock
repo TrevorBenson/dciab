@@ -321,9 +321,9 @@ labRunner:
   actionsRunner:
     version: "2.338.0"
     sha256: "af4b794c1bc41d73d40535e3fe092a39f9679cd8d965954c2aca25a05ca41d32"   # of actions-runner-linux-x64-<version>.tar.gz
-  # Published by .github/workflows/lab-runner-image.yml (tag 1.0.0-alpha.1-c00b2d95); pin a newer tag's digests after its publish.
-  image: ghcr.io/trevorbenson/dciab-lab-runner@sha256:6c801d68c0269c20b8e522ebd3edadc8b8e35e8ed52d3dea1d746031bed4b716
-  disk: ghcr.io/trevorbenson/dciab-lab-runner-disk@sha256:a63a19d43aa410c6017384f7e35ed97c8a93b0fb77b471efadd3969d1ef0ec67
+  # Published by .github/workflows/lab-runner-image.yml (tag 1.0.0-alpha.1-f5fdd98f); pin a newer tag's digests after its publish.
+  image: ghcr.io/trevorbenson/dciab-lab-runner@sha256:334886c90e52d2b7ed6b475329dc74dcf36f7641be655e17e3cfb9329492e333
+  disk: ghcr.io/trevorbenson/dciab-lab-runner-disk@sha256:cbf7a4af8cc3f9201975342a43d8cd8ca24ff024c48c774ccedaa77b27331fb1
 
 # Test tooling for dciab hypervisors, never in the archive: Redfish emulators the CI drives the
 # real Redfish code against (hack/redfish/README.md). Fetched by hack/redfish/fetch.py.
