@@ -1466,7 +1466,8 @@ jobs:
           PY
           out="$(sudo env DCIAB_PVE_TOKEN=placeholder DCIAB_PVE_CSI_TOKEN=placeholder DCIAB_IPAM_TIMEOUT=900 ./dciab services /tmp/site/dciab.yaml)"
           echo "$out"
-          grep -Eq "^ipam: deleted IP range 10\.30\.110\.20[-/].*10\.30\.110\.29" <<<"$out"
+          # NetBox shows a range as 10.30.110.20-29/24.
+          grep -Eq "^ipam: deleted IP range 10\.30\.110\.20-(10\.30\.110\.)?29/24 " <<<"$out"
           grep -q "^ipam: created IP range 10.30.110.20-10.30.110.27" <<<"$out"
           grep -q "^ipam: NetBox seeded from dciab.yaml: 1 created, 0 updated, 1 deleted" <<<"$out"
           grep -q "pod dciab-services already runs this config" <<<"$out"
