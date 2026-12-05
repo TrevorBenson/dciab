@@ -20,6 +20,7 @@ on:
       - hack/e2e/hypervisors/**
       - hack/lab/offline.*
       - hack/ci/day0-images.sh
+      - hack/ci/quiet-runner.sh
       - images/pve-assistant/**
       - images/day0-chrony/**
       - examples/proxmox-bare.yaml
@@ -41,6 +42,7 @@ on:
       - hack/e2e/hypervisors/**
       - hack/lab/offline.*
       - hack/ci/day0-images.sh
+      - hack/ci/quiet-runner.sh
       - images/pve-assistant/**
       - images/day0-chrony/**
       - examples/proxmox-bare.yaml
@@ -133,10 +135,10 @@ jobs:
           echo "DCIAB_PVE_ASSISTANT_IMAGE=$assistant" >> "$GITHUB_ENV"
       - name: Emulated server, switch and BMC
         run: sudo hack/e2e/hypervisors/setup.sh "${{ matrix.mode }}" "$WORK"
-      # Ubuntu's snapd checks the snap store as root on its own schedule, and it is socket-activated,
-      # so it may not be running (or in a cgroup to exempt) at the cut. No step uses snap.
-      - name: The runner's snapd stopped (it reaches api.snapcraft.io as root)
-        run: sudo systemctl stop snapd.socket snapd.service
+      # The image's own root timers (apt, motd-news, Ubuntu Pro) and snapd reach the internet on
+      # their own schedule: logged, then stopped (not exempt) before the cut. No step uses them.
+      - name: The runner's own timers and snapd stopped (they reach the internet as root)
+        run: hack/ci/quiet-runner.sh
       # What the archive's payload holds at a site: the services pod's pinned images (no Kea: the
       # emulator's site has no spec.dhcp).
       - name: The services pod's images (bundle.lock day0.images), as the payload would load them

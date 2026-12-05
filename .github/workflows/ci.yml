@@ -960,10 +960,10 @@ jobs:
           echo "DCIAB_CHRONY_IMAGE=$img" >> "$GITHUB_ENV"
       - name: firewalld runs, as on the bootstrap host
         run: sudo systemctl enable --now firewalld && sudo firewall-cmd --state
-      # Ubuntu's snapd checks the snap store as root on its own schedule, and it is socket-activated,
-      # so it may not be running (or in a cgroup to exempt) at the cut. No step uses snap.
-      - name: The runner's snapd stopped (it reaches api.snapcraft.io as root)
-        run: sudo systemctl stop snapd.socket snapd.service
+      # The image's own root timers (apt, motd-news, Ubuntu Pro) and snapd reach the internet on
+      # their own schedule: logged, then stopped (not exempt) before the cut. No step uses them.
+      - name: The runner's own timers and snapd stopped (they reach the internet as root)
+        run: hack/ci/quiet-runner.sh
       # What the archive's payload holds at a site: the pod's pinned images, in root's storage.
       - name: The pod's images (bundle.lock day0.images), as the payload would load them
         run: hack/ci/day0-images.sh coredns caddy kea
@@ -1189,8 +1189,12 @@ jobs:
           test "$(dig +short @10.30.110.55 registry.dc3.example.com)" = 10.30.110.5
           # Forwarding: from the node network it is tried, from anywhere else refused.
           sudo ip addr add 192.0.2.10/32 dev dciab0
-          if dig +time=5 -b 10.30.110.5 @10.30.110.53 example.org | grep -q 'status: REFUSED'; then
-            echo "::error::a node-network client was refused forwarding"; exit 1
+          # CoreDNS answered, and didn't refuse: SERVFAIL (it tried 10.30.110.1, which doesn't
+          # answer) or NOERROR. No answer at all fails too. +time=10 outlasts CoreDNS's own
+          # 5-second forward deadline.
+          fwd="$(dig +time=10 +tries=1 -b 10.30.110.5 @10.30.110.53 example.org || true)"
+          if ! grep -qE 'status: (SERVFAIL|NOERROR)' <<<"$fwd"; then
+            echo "$fwd"; echo "::error::a node-network client wasn't forwarded for (refused, or no answer)"; exit 1
           fi
           dig -b 192.0.2.10 @10.30.110.53 example.org | grep -q 'status: REFUSED'
           test "$(dig +short -b 192.0.2.10 @10.30.110.53 registry.dc3.example.com)" = 10.30.110.5   # the zone answers anyone

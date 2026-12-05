@@ -26,7 +26,7 @@ on what it refused. hack/lab/offline.sh runs both; this file only builds and rea
       /sys/fs/cgroup, such as azure.slice): the hosted platform's own agents, never DCiaB's.
       Each refused packet counts in the named counter `refused`, and the first ones a second go
       to the kernel log with the prefix "dciab-offline: " (with the sending socket's UID).
-  offline.py report --counter FILE --log FILE [--no-names]
+  offline.py report --counter FILE --log FILE [--no-names] [--local]
       FILE: `nft -j list counter inet dciab_offline refused` and the kernel log's
       dciab-offline: lines since the cut. Exits 0 when nothing was refused; otherwise names each
       destination ("offline: <address> port <n>/<proto> (<name>) was reached for ...") and exits 1.
@@ -269,8 +269,9 @@ def _name(ip):
     return parts[1] if r.returncode == 0 and len(parts) > 1 else ""
 
 
-def report(counter_json, log_text, names=True):
-    """(exit code, lines to print)."""
+def report(counter_json, log_text, names=True, local=False):
+    """(exit code, lines to print). local: the cut was --local (a hosted runner, no lab)."""
+    outside = "the job's own networks" if local else "the lab"
     try:
         doc = json.loads(counter_json)
         packets = next(o["counter"]["packets"] for o in doc["nftables"] if "counter" in o)
@@ -278,9 +279,9 @@ def report(counter_json, log_text, names=True):
         return 1, [f"offline: can't read the {COUNTER} counter of table inet {TABLE}: "
                    "the cut may be gone, so nothing is proven"]
     if packets == 0:
-        return 0, ["offline: nothing outside the lab was reached for from the host's root processes "
+        return 0, [f"offline: nothing outside {outside} was reached for from the host's root processes "
                    "or its containers since the cut (0 packets refused)"]
-    lines = [f"offline: {packets} packet(s) to destinations outside the lab were refused since the cut"]
+    lines = [f"offline: {packets} packet(s) to destinations outside {outside} were refused since the cut"]
     found = refusals(log_text)
     for (dst, port, where), n in found.items():
         name = _name(dst) if names else ""
@@ -309,6 +310,7 @@ def main(argv):
     rp.add_argument("--counter", required=True)
     rp.add_argument("--log", required=True)
     rp.add_argument("--no-names", action="store_true", help="don't look up the destinations' names")
+    rp.add_argument("--local", action="store_true", help="the cut was --local: word it for the job's own networks")
     a = p.parse_args(argv)
     if a.cmd == "rules" and a.local:
         if a.pve_url or a.resolver:
@@ -331,7 +333,7 @@ def main(argv):
         counter = f.read()
     with open(a.log) as f:
         log = f.read()
-    rc, lines = report(counter, log, names=not a.no_names)
+    rc, lines = report(counter, log, names=not a.no_names, local=a.local)
     for line in lines:
         print(line)
     return rc
