@@ -42,7 +42,7 @@ When the service starts (once per boot), the loop records the VM's IPv4 addresse
 2. **Register.** Ask GitHub for a **just-in-time runner**: single-use, ephemeral, registered to one repository, with labels `self-hosted,linux,x64` plus `DCIAB_LAB_LABELS`.
 3. **Run one job** as `dciab-runner`, which has passwordless sudo (the jobs need root). Afterwards, delete the runner's registration.
 
-The VM's own addresses must be static: an IPv4 address that appears after boot counts as a job's and is removed. So does a virtual link or network namespace made after boot, and any change to `/etc/firewalld`: to change the runner's firewall, change it permanently and reboot, so the next boot records it.
+The VM's own addresses must be static: an IPv4 address that appears after boot counts as a job's and is removed. So does a virtual link or network namespace made after boot, and any change to `/etc/firewalld`: to change the runner's firewall, change it permanently and reboot, so the next boot records it. Only `/etc/firewalld` is put back, though: a zone a job set in a NetworkManager profile (`connection.zone`), and a `firewalld.conf` change that takes a firewalld restart rather than a reload, aren't undone until the VM is re-cloned.
 
 ## Security model
 
