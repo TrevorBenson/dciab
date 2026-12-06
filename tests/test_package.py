@@ -524,7 +524,9 @@ def test_tar_modes_come_from_content_as_media_copies_them(tree):
     with tarfile.open(build(tree)) as tar:
         modes = {m.name.split("/", 1)[-1]: m.mode for m in tar.getmembers() if m.isfile()}
     assert modes["hack/fetch_crds.py"] == 0o755 and modes["README.md"] == 0o644
+    assert modes["payload/bin/oras"] == 0o755 and modes["payload/images.yaml"] == 0o644
     from dciab_media.cli import archive_mode
     for rel, mode in modes.items():
-        if not rel.startswith("payload/") and (tree / "repo" / rel).is_file():
-            assert archive_mode(tree / "repo" / rel) == mode, rel
+        src = tree / rel if rel.startswith("payload/") else tree / "repo" / rel
+        if src.is_file():
+            assert archive_mode(src) == mode, rel

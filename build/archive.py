@@ -435,6 +435,8 @@ def fetch_binaries(lock: dict, out: Path, fetch: Callable[[str, Path], None] = d
                 got_file = Path(tmp) / name
             target = dest / name
             shutil.move(str(got_file), target)
+            # For a run from the payload folder itself; the archive's tar takes its modes from the
+            # content (verify.is_program: these are ELF), not from this bit (#442).
             target.chmod(0o755)
             print(f"bin   {name} {want}")
     if print_sums:
