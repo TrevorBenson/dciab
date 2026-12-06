@@ -154,6 +154,9 @@ finish_if() { if [[ "$until" == "$1" ]]; then step_done; echo "dciab services: s
 MODE="" INTERFACE="" TAGGED="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="" IMAGES=""
 IMAGE_LAYOUTS="" CHRONY_IMAGE="" CONF_DIR="" ISOS_DIR="" HOST_ISOS_DIR="" POD="" PORTS="" FINGERPRINT=""
 IPAM="" IPAM_POD="" IPAM_URL="" IPAM_DATA="" POSTGRES_UID="" IPAM_FINGERPRINT=""
+# Root first, before the plan: a run as a user on a root-only state folder would otherwise
+# get --print's advice from the helper (#434).
+(( print )) || [[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 on the site network (try: sudo dciab services ...)"
 plan="$(helper env)" || exit $?
 eval "$plan"
 # The interfaces that hold an IPv4 address, one per line (any NIC: a tagged VLAN's address is on

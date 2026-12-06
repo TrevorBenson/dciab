@@ -881,10 +881,42 @@ def test_print_without_root_on_a_root_only_state_folder_says_so(tmp_path, monkey
     assert f"dciab services: can't read {state}: permission denied" in err and "sudo" in err
 
 
-def test_print_without_root_on_a_dns_only_site_reads_no_records(tmp_path, monkeypatch):
-    """No spec.hypervisors: no install records are read, so nothing is refused (root_only_state)."""
-    from dciab_hypervisors.cli import root_only_state
+def test_print_without_root_on_a_dns_only_site_ignores_a_root_only_state_folder(tmp_path, monkeypatch, capsys):
+    """No spec.hypervisors: no install records are read, so a root-only state folder is no reason
+    to refuse (root_only_state)."""
+    from pathlib import Path
+    from dciab_hypervisors import cli as hv_cli
     bare_site(tmp_path)
     cfg = tmp_path / "proxmox.yaml"
     cfg.write_text((ROOT / "examples" / "proxmox.yaml").read_text())
-    assert root_only_state(cfg, tmp_path / "state") is None
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", "x")
+    monkeypatch.setenv("DCIAB_PVE_CSI_TOKEN", "y")
+    state = tmp_path / ".dciab" / "state"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    real_access = os.access
+    monkeypatch.setattr(hv_cli.os, "access",
+                        lambda p, m, *a, **k: False if Path(p) == state else real_access(p, m, *a, **k))
+    code = cli.main(["--root", str(ROOT), "--state", str(state), str(cfg), "env"])
+    assert code == 0 and "can't read" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs a user that can't read a mode-0 folder (CI's runs)")
+@pytest.mark.parametrize("print_only", [True, False])
+def test_as_a_user_on_a_real_root_only_state_folder(tmp_path, print_only):
+    """Through services.sh, as a user: --print says the state folder can't be read (exit 2, the
+    helper's code); a run without --print says it must run as root (exit 1), not --print's advice."""
+    cfg = bare_site(tmp_path)
+    state = tmp_path / ".dciab" / "state"
+    state.mkdir(parents=True)
+    state.chmod(0)
+    try:
+        r = run(cfg, "--print") if print_only else run(cfg)
+    finally:
+        state.chmod(0o700)
+    if print_only:
+        assert r.returncode == 2, r.stderr
+        assert f"can't read {state}: permission denied" in r.stderr
+    else:
+        assert r.returncode == 1, r.stderr
+        assert "must run as root" in r.stderr and "--print needs" not in r.stderr
