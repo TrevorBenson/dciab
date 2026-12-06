@@ -8,6 +8,10 @@ report: handoff/reports/0012-mgmt-backup-restore.md
 may_change: []
 ---
 
+## Scheduled with `r1` (2026-12-06)
+
+Not a Day 0 gate: restore drills belong to `r1` (Day 2, docs/ROADMAP.md "Backups, next"), where they move into CI. Run this task only if Trevor asks for it earlier.
+
 ## Goal
 
 Prove on the lab's MGMT that the backups `dciab mgmt` sets up run and can be restored:
