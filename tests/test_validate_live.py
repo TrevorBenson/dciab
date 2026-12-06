@@ -1036,7 +1036,23 @@ def test_proxmox_bridge_may_be_an_sdn_vnet(cert, servers, monkeypatch, tmp_path)
     # Without sdnZone a VNet's name isn't a bridge: the plain list has no dcoff.
     px.pop("sdnZone")
     r = live.check_proxmox(spec, tmp_path, 3)
-    assert any("dcoff: no such bridge" in f.found for f in r.findings)
+    assert any("dcoff: no such bridge" in f.found and "sdnZone" in f.fix for f in r.findings)
+    # With sdnZone, a plain bridge of that name isn't the VNet.
+    px.update(bridge="vmbr0", sdnZone="dciab")
+    add_permissions(routes, px)
+    r = live.check_proxmox(spec, tmp_path, 3)
+    assert any("vmbr0: no such SDN VNet (sdnZone dciab)" in f.found and "dcoff" in f.fix for f in r.findings), \
+        [f.found for f in r.findings]
+
+
+def test_sdn_zone_is_a_proxmox_zone_id(site):
+    for zone, ok in [("dciab", True), ("localnetwork", True), ("z1234567", True), ("z12345678", False),
+                     ("Dciab", False), ("dc-off", False)]:
+        doc = load_example("proxmox")
+        doc["spec"]["platform"]["proxmox"]["sdnZone"] = zone
+        _, report = site.validate(doc)
+        bad = [f for f in report["findings"] if f["path"] == "spec.platform.proxmox.sdnZone" and f["severity"] == "error"]
+        assert (not bad) is ok, (zone, bad)
 
 
 def test_sdn_zone_is_refused_with_hypervisors(site):

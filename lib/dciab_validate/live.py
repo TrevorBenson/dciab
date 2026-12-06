@@ -145,8 +145,9 @@ def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: O
             # type vnet, only with type=any_bridge, and only to a token with SDN.Use or SDN.Audit on it.
             vnet = (px.get("sdnZone") or "localnetwork") != "localnetwork"
             status, nets = get(f"/nodes/{quote(node)}/network" + ("?type=any_bridge" if vnet else ""))
+            # With sdnZone the bridge must be a VNet: a plain bridge of that name is the wrong network.
             bridges = {n.get("iface") for n in nets or []
-                       if ("bridge" in str(n.get("type", "")) or (vnet and n.get("type") == "vnet")) and n.get("iface")}
+                       if (n.get("type") == "vnet" if vnet else "bridge" in str(n.get("type", ""))) and n.get("iface")}
             bridges_seen |= bridges
             if status != 200:
                 unreadable.append(f"/nodes/{node}/network (HTTP {status})")
@@ -159,8 +160,15 @@ def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: O
             r.error(base + ("storage",), f"{px['storage']}: no such storage on " + ", ".join(no_storage),
                     "use a storage every node in spec.platform.proxmox.nodes has")
         if no_bridge:
-            r.error(base + ("bridge",), f"{px['bridge']}: no such bridge on " + ", ".join(no_bridge),
-                    "use a bridge every node has; bridges seen: " + (", ".join(clean(b) for b in sorted(bridges_seen)) or "(none)"))
+            zone = px.get("sdnZone") or "localnetwork"
+            if zone != "localnetwork":
+                r.error(base + ("bridge",), f"{px['bridge']}: no such SDN VNet (sdnZone {zone}) on " + ", ".join(no_bridge),
+                        "use a VNet every node has that the token holds SDN.Use on, or leave sdnZone out for a plain "
+                        "bridge; VNets seen: " + (", ".join(clean(b) for b in sorted(bridges_seen)) or "(none)"))
+            else:
+                r.error(base + ("bridge",), f"{px['bridge']}: no such bridge on " + ", ".join(no_bridge),
+                        "use a bridge every node has (an SDN VNet needs sdnZone); bridges seen: "
+                        + (", ".join(clean(b) for b in sorted(bridges_seen)) or "(none)"))
         check_token_privileges(px, get, r, base)
     except ProbeError as exc:
         r.error(base + ("url",), str(exc), "check the network path to the Proxmox API")
