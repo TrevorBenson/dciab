@@ -331,6 +331,28 @@ labRunner:
   image: ghcr.io/trevorbenson/dciab-lab-runner@sha256:334886c90e52d2b7ed6b475329dc74dcf36f7641be655e17e3cfb9329492e333
   disk: ghcr.io/trevorbenson/dciab-lab-runner-disk@sha256:cbf7a4af8cc3f9201975342a43d8cd8ca24ff024c48c774ccedaa77b27331fb1
 
+# Test tooling for the bootstrap appliance's lab workflow (.github/workflows/lab-appliance-boot.yml,
+# hack/lab/appliance.sh), never in the archive. A section of its own, not under labRunner: the
+# runner image's tag hashes labRunner (hack/lab/runner-image-id.sh), and none of this goes into it.
+labTools:
+  # The USB image is built in a throwaway privileged container from this image, which adds
+  # parted, exfatprogs and dosfstools: the runner image has no parted (handoff 0015).
+  usbBuilder: docker.io/rockylinux/rockylinux:10@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8
+  # virt-firmware's virt-fw-vars adds Ventoy's CA to the Secure Boot db (GPL-2.0).
+  virtFirmware:
+    version: "26.10"
+    sha256: "17400a94e9030d02861d00b030fd2f3c2d5b023aa68e955b29b1d58474925391"   # of virt_firmware-<version>-py3-none-any.whl
+  # virt-firmware and its full dependency set with hashes (pip install --require-hashes).
+  requirements: hack/lab/virt-firmware-requirements.txt
+  # Proxmox VE's OVMF package: its OVMF_VARS_4M.ms.fd is what a VM gets with pre-enrolled-keys=1
+  # (Debian's PK; Microsoft's KEKs 2011 and 2023; the Microsoft UEFI CAs 2011 and 2023 that sign
+  # shim), the vars the Ventoy CA is added to. From Proxmox's public repository: no SSH to pve1.
+  pveOvmf:
+    version: "4.2026.08-1"
+    url: https://download.proxmox.com/debian/pve/dists/trixie/pve-no-subscription/binary-amd64/pve-edk2-firmware-ovmf_4.2026.08-1_all.deb
+    sha256: "1e006acf93297d4eb0b9f4da6267693513102a51b3742dfa71d758ec947b525f"
+    vars: usr/share/pve-edk2-firmware/OVMF_VARS_4M.ms.fd
+
 # Test tooling for dciab hypervisors, never in the archive: Redfish emulators the CI drives the
 # real Redfish code against (hack/redfish/README.md). Fetched by hack/redfish/fetch.py.
 redfishTesting:

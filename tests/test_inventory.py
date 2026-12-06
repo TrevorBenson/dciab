@@ -71,7 +71,7 @@ def test_one_list_of_build_bases_for_the_archive_and_the_digest_check():
     import inventory as inv
     import check_image_digests as cid      # hack/ is on sys.path through build/inventory.py
     assert inv.BUILD_INPUTS is cid.BUILD_INPUTS and set(cid.BUILD_INPUTS) == set(BUILD_TIME)
-    assert set(inv.NOT_SHIPPED) == {"labRunner", "nodeImages.published.disks", *BUILD_TIME}
+    assert set(inv.NOT_SHIPPED) == {"labRunner", "labTools", "nodeImages.published.disks", *BUILD_TIME}
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     assert set(BUILD_TIME) <= set(cid.pinned_images(lock))
 

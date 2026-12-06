@@ -13,8 +13,9 @@ from conftest import shellchecked
 
 ROOT = Path(__file__).resolve().parent.parent
 WF = ROOT / ".github/workflows"
-REUSABLE = ["lab-template.yml", "lab-cluster.yml", "lab-mgmt.yml"]
-SCRIPTS = ["pve.sh", "check-token.sh", "check-credentials.sh", "template.sh", "cluster.sh", "mgmt.sh", "offline.sh"]
+REUSABLE = ["lab-template.yml", "lab-cluster.yml", "lab-mgmt.yml", "lab-appliance-boot.yml"]
+SCRIPTS = ["pve.sh", "check-token.sh", "check-credentials.sh", "template.sh", "cluster.sh", "mgmt.sh", "offline.sh",
+           "appliance.sh"]
 
 
 def load(name):
@@ -39,7 +40,7 @@ def test_reusable_workflows_run_on_the_lab_in_the_write_environment(name):
 
 def test_entry_chains_the_stages_in_order_without_overlap():
     jobs = load("lab.yml")["jobs"]
-    assert list(jobs) == ["template", "cluster", "mgmt"]
+    assert list(jobs) == ["template", "cluster", "mgmt", "appliance"]
     assert jobs["template"]["uses"] == "./.github/workflows/lab-template.yml"
     assert jobs["cluster"]["needs"] == ["template"]
     assert jobs["mgmt"]["needs"] == ["template", "cluster"]
@@ -47,6 +48,14 @@ def test_entry_chains_the_stages_in_order_without_overlap():
         # A stage still runs when an earlier one was skipped (an existing template), not when it failed.
         assert "needs.template.result != 'failure'" in jobs[name]["if"] and "!cancelled()" in jobs[name]["if"]
         assert "inputs.template-name" in jobs[name]["with"]["template-name"]
+    # The appliance needs no template, but shares the lab's addresses: after the others, whatever
+    # their result (#247).
+    a = jobs["appliance"]
+    assert a["uses"] == "./.github/workflows/lab-appliance-boot.yml" and a["secrets"] == "inherit"
+    assert a["needs"] == ["template", "cluster", "mgmt"] and "!cancelled()" in a["if"]
+    assert '["appliance","all"]' in a["if"] and "failure" not in a["if"]
+    options = load("lab.yml")[True]["workflow_dispatch"]["inputs"]["run"]["options"]
+    assert options == ["template", "cluster", "mgmt", "appliance", "all"]
 
 
 def test_cleanup_always_runs_and_nothing_interpolates_inputs_into_scripts():
@@ -221,7 +230,7 @@ def test_lab_yml_lets_the_reusable_workflows_read_lab_write_secrets():
     """Without secrets: inherit, a called workflow's job deployed to lab-write gets the
     environment's variables but empty secrets (lab runs 45745673160, 45751385186)."""
     calls = [job for job in load("lab.yml")["jobs"].values() if "uses" in job]
-    assert len(calls) == 3
+    assert len(calls) == len(REUSABLE)
     for job in calls:
         assert job.get("secrets") == "inherit", job["uses"]
 
@@ -1700,6 +1709,7 @@ CREDENTIALS = {
                         "CAPMOX_TOKEN_SECRET", "JANITOR_TOKEN_ID", "JANITOR_TOKEN_SECRET"],
     "lab-mgmt.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
                      "CAPMOX_TOKEN_SECRET", "JANITOR_TOKEN_ID", "JANITOR_TOKEN_SECRET"],
+    "lab-appliance-boot.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "APPLIANCE_TOKEN_ID", "APPLIANCE_TOKEN_SECRET"],
 }
 
 
@@ -3195,3 +3205,162 @@ def test_replace_cleanup_puts_right_only_what_the_test_made(tmp_path):
     # A VM list that can't be read fails the cleanup, never reads as "nothing there".
     r, log, _ = _replace_test(tmp_path / "fails", cmd="replace_finish", START="half", LIST_FAILS="1")
     assert r.returncode == 1 and "can't tell what VM 9099 is" in r.stderr and log == []
+
+
+# --- #247: the bootstrap appliance on a Secure Boot VM ------------------------------------------
+
+def _appliance_site(tmp_path, *extra):
+    key = tmp_path / "admin-key.pub"
+    key.write_text(ADMIN_KEY + "\n")
+    args = [sys.executable, str(ROOT / "hack/lab/site_config.py"), "appliance", "--address", "198.51.100.210",
+            "--interface", "02:dc:1a:00:00:01", "--admin-key", ADMIN_KEY, *extra]
+    return subprocess.run(args, capture_output=True, text=True, cwd=ROOT, env={"PATH": "/usr/bin:/bin", "LAB_NETWORK": LAB_NETWORK})
+
+
+def test_the_appliance_site_config_runs_the_full_pod_and_validates(tmp_path):
+    r = _appliance_site(tmp_path, "--recipient", AGE[0], "--recipient", AGE[1], "--work-disk-serial", "dciab-work")
+    assert r.returncode == 0, r.stderr
+    c = yaml.safe_load(r.stdout)
+    s, n = c["spec"], yaml.safe_load(Path(LAB_NETWORK).read_text())
+    assert s["bootstrap"]["interface"] == "02:dc:1a:00:00:01" and s["bootstrap"]["address"] == "198.51.100.210"
+    assert s["bootstrap"]["workDisk"] == {"disk": {"serialNumber": "dciab-work"}}
+    assert s["bootstrap"]["recipients"] == AGE and s["pki"]["mode"] == "generate-root"
+    assert s["network"]["dnsServiceIPs"] == n["site"]["dnsServiceIPs"] and s["network"]["domain"] == n["site"]["domain"]
+    # The full pod: spec.hypervisors, NTP served from the local clock; never DHCP on the lab network.
+    assert s["time"] == {"servedBy": "dciab", "upstream": [], "serveLocalClock": True}
+    assert "dhcp" not in s and "ipam" not in s
+    hosts = s["hypervisors"]["hosts"]
+    assert len(hosts) == 1 and "192.0.2." in hosts[0]["bmc"]["address"]   # TEST-NET-1: never contacted
+    assert s["platform"]["proxmox"]["url"] == f"https://{hosts[0]['name']}.{n['site']['domain']}:8006"
+    site = tmp_path / "site"
+    (site / "secrets" / "bmc").mkdir(parents=True)
+    (site / "dciab.yaml").write_text(r.stdout)
+    (site / "secrets" / "bmc" / "pve01").write_text("placeholder\n")
+    (site / "secrets" / "bmc" / "pve01").chmod(0o600)
+    v = subprocess.run([str(ROOT / "dciab"), "validate", str(site / "dciab.yaml")], capture_output=True, text=True, cwd=ROOT)
+    assert v.returncode == 0, v.stdout + v.stderr
+
+
+def test_the_appliance_site_config_refuses_what_it_cant_use(tmp_path):
+    r = _appliance_site(tmp_path, "--work-disk-serial", "dciab-work")
+    assert r.returncode != 0 and "appliance needs at least one --recipient" in r.stderr
+    r = _appliance_site(tmp_path, "--recipient", AGE[0])
+    assert r.returncode != 0 and "--work-disk-serial" in r.stderr
+
+
+def test_free_node_address_avoids_every_claimed_field():
+    spec = importlib.util.spec_from_file_location("site_config", ROOT / "hack" / "lab" / "site_config.py")
+    sc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sc)
+    s = {"network": {"nodes": {"cidr": "10.0.0.0/29", "gateway": "10.0.0.1"}, "dnsServiceIPs": ["10.0.0.6"]},
+         "bootstrap": {"address": "10.0.0.5"}, "clusters": {"mgmt": {"apiVIP": "10.0.0.2", "nodeIPRange": "10.0.0.3-10.0.0.4"}}}
+    with pytest.raises(SystemExit):
+        sc.free_node_address(s)
+    s["network"]["dnsServiceIPs"] = []
+    assert sc.free_node_address(s) == "10.0.0.6"
+
+
+def test_appliance_workflow_steps_and_cleanup():
+    wf = load("lab-appliance-boot.yml")
+    job = wf["jobs"]["appliance"]
+    steps = job["steps"]
+    runs = [s.get("run", "") for s in steps]
+    order = ["sudo images/bootstrap-bootc/build.sh", "hack/lab/appliance.sh archive", "hack/lab/appliance.sh site",
+             "hack/lab/appliance.sh stick", "hack/lab/appliance.sh vars", "hack/lab/appliance.sh up",
+             "hack/lab/appliance.sh checks", "hack/lab/appliance.sh reboot", "hack/lab/appliance.sh unplug",
+             "hack/lab/appliance.sh report"]
+    assert [r for r in runs if r in order] == order
+    # The installer ISO, not just the image (lab-appliance.yml builds --image-only).
+    assert "--image-only" not in "\n".join(runs)
+    # The checks run after a failed check, but never when the VM wasn't made.
+    for r in ("checks", "reboot", "unplug"):
+        s = next(s for s in steps if s.get("run") == f"hack/lab/appliance.sh {r}")
+        assert s["if"] == "${{ !cancelled() && steps.up.outcome != 'skipped' }}"
+    upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    assert upload["if"] == "always()" and upload["with"]["path"].endswith("/dciab-appliance/report.json")
+    assert steps.index(upload) < len(steps) - 1
+    assert steps[-1]["name"] == "Clean up" and steps[-1]["if"] == "always()"
+    assert steps[-1]["run"] == "hack/lab/appliance.sh down"
+    assert job["permissions"] == {"contents": "read"}
+    # The appliance token is the only Proxmox credential, and only the steps that call the API
+    # get it: lab-pve (as inputs), the credential check, up, reboot, unplug and Clean up.
+    lab_pve = next(s for s in steps if s.get("uses") == "./.github/actions/lab-pve")
+    assert lab_pve["with"]["token-id"] == "${{ secrets.APPLIANCE_TOKEN_ID }}"
+    assert not any(k.startswith(("CAPMOX_", "JANITOR_", "PVE_TOKEN", "APPLIANCE_")) for k in job["env"])
+    with_token = {s.get("run", "").split()[-1] for s in steps if "APPLIANCE_TOKEN_SECRET" in s.get("env", {})}
+    assert with_token == {"APPLIANCE_TOKEN_SECRET", "up", "reboot", "unplug", "down"}, with_token
+
+
+def test_appliance_script_pins_its_tools_and_names_what_it_makes():
+    text = (ROOT / "hack/lab/appliance.sh").read_text()
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())["labTools"]
+    assert re.fullmatch(r"docker\.io/rockylinux/rockylinux:10@sha256:[0-9a-f]{64}", lock["usbBuilder"])
+    assert re.fullmatch(r"[0-9a-f]{64}", lock["pveOvmf"]["sha256"]) and lock["pveOvmf"]["url"].startswith("https://")
+    assert lock["pveOvmf"]["version"] in lock["pveOvmf"]["url"]
+    reqs = (ROOT / lock["requirements"]).read_text()
+    block = re.search(r"^virt-firmware==(\S+) \\\n((?:\s+--hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", reqs, re.M)
+    assert block and block.group(1) == lock["virtFirmware"]["version"]
+    assert f"sha256:{lock['virtFirmware']['sha256']}" in block.group(2)
+    for pkg in re.findall(r"^([A-Za-z0-9_.-]+)==", reqs, re.M):
+        assert re.search(rf"^{re.escape(pkg)}==\S+.*\\\n\s+--hash=sha256:", reqs, re.M), pkg
+    assert "--require-hashes --only-binary :all:" in text and "sha256sum -c" in text
+    # The stick is built in the pinned container (the runner image has no parted), never by hand.
+    assert "lock labTools/usbBuilder" in text and "images/usb/build.sh --size" in text
+    # Secure Boot: method a of handoff 0015, through the API only.
+    assert "--add-db" in text and "pre-enrolled-keys=0,import-from=" in text and "cpu=x86-64-v3" in text
+    assert "/sendkey" in text and "pool=$POOL" in text and "scsihw=virtio-scsi-single" in text
+    # One prefix for the VM and the uploads, which sweep and down look for.
+    assert "PREFIX=dciab-appliance-ci" in text and 'pve_vms_named "$PREFIX-"' in text
+    assert 'name=$PREFIX-$VMID"' in text and '"$PREFIX-vars.raw"' in text and '"$PREFIX-stick.qcow2"' in text
+    assert "lab_get testVM.ip" in text
+    # No VM.Audit on /vms: the free VMID comes from /cluster/nextid, not /cluster/resources.
+    assert "/cluster/nextid?vmid=" in text and "pve_free_vmid" not in re.sub(r"#.*", "", text)
+    assert "/pools?poolid=" in text and 'GET "/pools/' not in text
+    # The USB build container is named per run, and down removes it and any loop device left.
+    assert '--name "$(stick_container)"' in text and 'podman rm -f "$(stick_container)"' in text
+    assert "losetup -l -n -O NAME,BACK-FILE" in text
+    # The admin key and the age identities never leave LAB_DIR; down removes them.
+    assert 'LAB_DIR="${LAB_DIR:-${RUNNER_TEMP:-$HOME}/dciab-appliance}"' in text
+
+
+def _appliance_function(name):
+    text = (ROOT / "hack/lab/appliance.sh").read_text()
+    start = text.index(f"\n{name}() {{")
+    return text[start:text.index("\n}\n", start)]
+
+
+def test_appliance_storage_move_always_undoes_and_checks_the_undo():
+    text = (ROOT / "hack/lab/appliance.sh").read_text()   # the undo's own } would end checks() early
+    move = text[text.index("check storage-move-165"):text.index("# dciab media for real")]
+    assert "trap undo EXIT" in move and move.index("trap undo EXIT") < move.index("dciab media")
+    undo = move[move.index("undo() {"):move.index("trap undo EXIT")]
+    for step in ("rm -f \"$dropin\"", "semanage fcontext -d", "umount", "GraphRoot"):
+        assert step in undo, step
+    # The undo checks itself, rather than hiding a failure.
+    assert "semanage fcontext -l -C" in undo and "(( ok )) || exit 1" in undo
+    assert "|| true" not in undo.replace("ausearch", "")
+
+
+def test_appliance_post_boot_checks_wait_for_readiness():
+    sc = _appliance_function("services_checks")
+    assert "READY_SECONDS" in sc and "activating" in sc and "deadline" in sc
+    assert "time.monotonic() - start > ready" in sc
+    for step in ("reboot_vm", "unplug"):
+        assert "services_checks " in _appliance_function(step), step
+
+
+def test_appliance_never_passes_on_a_missing_reading():
+    text = (ROOT / "hack/lab/appliance.sh").read_text()
+    assert 'before="$(boot_id)" || {' in _appliance_function("api_reboot")
+    link = _appliance_function("site_link_moved")
+    assert '[[ -s "$before" && -s "$after" ]] ||' in link
+    assert "check state-recorded-before state_record before" in text
+    assert "check state-recorded-after state_record after" in text
+    # The copy's executables (#442) is a check that must pass: no modes are put back.
+    assert "check media-copy-executables" in text and "chmod 0755" not in text
+
+
+def test_appliance_runs_the_services_teardown():
+    unplug = _appliance_function("unplug")
+    down = unplug[unplug.index("check services-down"):]
+    assert "services \"$site\" --down" in down and "still open" in down and "units left" in down

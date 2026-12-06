@@ -6,16 +6,20 @@ name: lab
 #             with dciab templates, test a clone                     (task 0006)
 #   cluster   a real cluster on that template                        (task 0003)
 #   mgmt      dciab seed and dciab mgmt                              (task 0007)
+#   appliance the bootstrap appliance from the USB on a Secure Boot VM: install, first boot,
+#             services, reboot, a boot without the stick                (tasks 0005, 0009, 0014)
 # "all" runs them in that order; each later job needs the one before, and skipped earlier
-# stages are fine when you name an existing template. One lab, one set of addresses: the
-# concurrency group serializes whole runs, and the stages never overlap.
+# stages are fine when you name an existing template. The appliance needs no template: it runs
+# after the others, whatever their result, since it shares their addresses (testVM.ip, the DNS
+# service IPs). One lab, one set of addresses: the concurrency group serializes whole runs, and
+# the stages never overlap.
 on:
   workflow_dispatch:
     inputs:
       run:
         description: What to run
         type: choice
-        options: [template, cluster, mgmt, all]
+        options: [template, cluster, mgmt, appliance, all]
         default: template
       node-disk:
         description: template - build the recipe, or publish the disk bundle.lock pins (pinned)
@@ -71,3 +75,9 @@ jobs:
     with:
       template-name: ${{ needs.template.outputs.template-name || inputs.template-name }}
       untaint-control-plane: ${{ inputs.untaint-control-plane }}
+
+  appliance:
+    needs: [template, cluster, mgmt]
+    if: ${{ !cancelled() && contains(fromJSON('["appliance","all"]'), inputs.run) }}
+    uses: ./.github/workflows/lab-appliance-boot.yml
+    secrets: inherit
