@@ -215,13 +215,25 @@ def archive_files(source: Path) -> Dict[str, str]:
     return files
 
 
+def archive_mode(src: Path) -> int:
+    """The mode a copied archive file gets: 0755 for a program (an ELF binary or a script with
+    a #! line), 0644 for anything else, as the archive's own tar sets them (build/package.py).
+    Never the source's mode: a stick's exFAT or FAT partition has no Unix modes, so its files
+    read as whatever the mount's fmask says (0600 on the appliance, #442), and copying that
+    would leave dciab, lib/steps and payload/bin unable to run."""
+    with src.open("rb") as f:
+        head = f.read(4)
+    return 0o755 if head == b"\x7fELF" or head[:2] == b"#!" else 0o644
+
+
 def same_file(src: Path, dst: Path, sha: str) -> bool:
-    """dst is already a correct copy: same size, and the sha256 the MANIFEST lists (or src's)."""
+    """dst is already a correct copy: same size, its archive_mode, and the sha256 the MANIFEST
+    lists (or src's)."""
     try:
         if not dst.is_file() or dst.is_symlink():
             return False
         ds, ss = dst.stat(), src.stat()
-        if ds.st_size != ss.st_size or (ds.st_mode & 0o7777) != (ss.st_mode & 0o7777):
+        if ds.st_size != ss.st_size or (ds.st_mode & 0o7777) != archive_mode(src):
             return False
     except OSError:
         return False
@@ -260,7 +272,8 @@ def check_space(plan: Plan, work: Path, disk_usage=None, extra: int = 0) -> int:
 
 
 def copy_one(src: Path, dst: Path, sha: str) -> None:
-    """Copy to a temporary name beside dst, check the sha256, keep the mode, rename into place."""
+    """Copy to a temporary name beside dst, check the sha256, set its archive_mode, rename into
+    place."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.name + TMP_SUFFIX)
     if tmp.is_symlink() or tmp.exists():
@@ -277,7 +290,7 @@ def copy_one(src: Path, dst: Path, sha: str) -> None:
         if sha and h.hexdigest() != sha:
             raise MediaError(f"{src}: sha256 {h.hexdigest()} doesn't match {verify_mod.MANIFEST} ({sha}); "
                              "the source is damaged")
-        shutil.copymode(src, tmp)
+        os.chmod(tmp, archive_mode(src))
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
