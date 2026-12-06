@@ -141,8 +141,12 @@ def check_proxmox(spec: dict, config_dir: FsPath, timeout: float, fingerprint: O
                 unreadable.append(f"/nodes/{node}/storage (HTTP {status})")
             elif px["storage"] not in {s.get("storage") for s in stores or []}:
                 no_storage.append(node)
-            status, nets = get(f"/nodes/{quote(node)}/network")
-            bridges = {n.get("iface") for n in nets or [] if "bridge" in str(n.get("type", "")) and n.get("iface")}
+            # An SDN VNet (sdnZone) isn't in the node's interfaces file: Proxmox VE lists it, as
+            # type vnet, only with type=any_bridge, and only to a token with SDN.Use or SDN.Audit on it.
+            vnet = (px.get("sdnZone") or "localnetwork") != "localnetwork"
+            status, nets = get(f"/nodes/{quote(node)}/network" + ("?type=any_bridge" if vnet else ""))
+            bridges = {n.get("iface") for n in nets or []
+                       if ("bridge" in str(n.get("type", "")) or (vnet and n.get("type") == "vnet")) and n.get("iface")}
             bridges_seen |= bridges
             if status != 200:
                 unreadable.append(f"/nodes/{node}/network (HTTP {status})")

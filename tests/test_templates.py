@@ -548,11 +548,14 @@ def test_template_grants_are_tight():
         assert all(p not in g.privileges for g in paths.values())
     merged = template_grants(dict(px, storage="local", vlanTag=110))
     assert [g.path for g in merged] == ["/nodes", "/vms/9010", "/storage/local", "/sdn/zones/localnetwork/vmbr0/110"]
+    vnet = template_grants(dict(px, bridge="dcoff", sdnZone="dciab"))
+    assert vnet[-1].path == "/sdn/zones/dciab/dcoff" and vnet[-1].role == "DCiaBTemplateNetwork"
 
 
 def test_proxmox_doc_matches_the_template_grants():
     doc = (ROOT / "docs" / "PROXMOX.md").read_text()
-    px = {"storage": "<storage>", "bridge": "<bridge>", "vlanTag": "<vlanTag>", "templateID": "<templateID>"}
+    px = {"storage": "<storage>", "bridge": "<bridge>", "vlanTag": "<vlanTag>", "templateID": "<templateID>",
+          "sdnZone": "<sdnZone>"}
     for g in template_grants(px):
         row = f"| `{g.role}` | `{g.path}` | {'yes' if g.propagate else 'no'} | " + \
               ", ".join(f"`{p}`" for p in g.privileges)

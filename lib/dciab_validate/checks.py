@@ -652,6 +652,11 @@ class Checker:
             self.error(("spec", "platform", "proxmox", "bridge"), f"{bridge} (with spec.hypervisors.managementVLAN: tagged)",
                        "use vmbr0: with a tagged management VLAN, the installed hosts' first-boot hook makes vmbr0 "
                        "VLAN-aware and puts the management address on vmbr0.<network.nodes.vlan>")
+        zone = px.get("sdnZone")
+        if hv["type"] == "proxmox" and zone not in (None, "localnetwork"):
+            self.error(("spec", "platform", "proxmox", "sdnZone"), f"{zone} (with spec.hypervisors)",
+                       "leave sdnZone out: the hosts dciab hypervisors installs have no SDN zones, and "
+                       "platform.proxmox.bridge is a Linux bridge on them")
         if "bridgeVids" in hv:
             try:
                 vids = nu.parse_vlan_list(hv["bridgeVids"])

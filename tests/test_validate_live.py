@@ -1007,10 +1007,49 @@ def test_pveum_commands_match_the_grants():
                                                             "/sdn/zones/localnetwork/vmbr1"]
 
 
+def test_sdn_zone_moves_the_network_grant():
+    from dciab_validate import proxmox_privs
+    px = {"storage": "local-lvm", "bridge": "dcoff", "sdnZone": "dciab"}
+    assert proxmox_privs.grants(px)[-1].path == "/sdn/zones/dciab/dcoff"
+    assert proxmox_privs.grants(dict(px, sdnZone="localnetwork"))[-1].path == "/sdn/zones/localnetwork/dcoff"
+    assert proxmox_privs.grants(dict(px, vlanTag=7))[-1].path == "/sdn/zones/dciab/dcoff/7"
+    cmds = proxmox_privs.pveum_commands(px, "capmox@pve", "dciab")
+    assert any(c.startswith("pveum acl modify /sdn/zones/dciab/dcoff ") and "DCiaBNetwork" in c for c in cmds)
+
+
+def test_proxmox_bridge_may_be_an_sdn_vnet(cert, servers, monkeypatch, tmp_path):
+    """A VNet is listed (type vnet) only with type=any_bridge: validate asks for that when
+    sdnZone is set, and takes the VNet as the bridge."""
+    monkeypatch.setenv("DCIAB_PVE_TOKEN", TOKEN)
+    routes = pve_routes()
+    spec = proxmox_spec(0, cert["sha256"])
+    px = spec["platform"]["proxmox"]
+    px.update(bridge="dcoff", sdnZone="dciab")
+    for n in ("pve01", "pve02", "pve03"):
+        routes[("GET", f"/api2/json/nodes/{n}/network?type=any_bridge")] = (200, {"data": [
+            {"iface": "vmbr0", "type": "bridge"}, {"iface": "dcoff", "type": "vnet"}]})
+    add_permissions(routes, px)
+    srv = servers(cert, routes, PVE_AUTH)
+    px["url"] = f"https://127.0.0.1:{srv.port}"
+    r = live.check_proxmox(spec, tmp_path, 3)
+    assert r.findings == [], [f.found for f in r.findings]
+    # Without sdnZone a VNet's name isn't a bridge: the plain list has no dcoff.
+    px.pop("sdnZone")
+    r = live.check_proxmox(spec, tmp_path, 3)
+    assert any("dcoff: no such bridge" in f.found for f in r.findings)
+
+
+def test_sdn_zone_is_refused_with_hypervisors(site):
+    doc = load_example("proxmox-bare")
+    doc["spec"]["platform"]["proxmox"]["sdnZone"] = "dciab"
+    code, report = site.validate(doc)
+    assert code == 1 and any(f["path"] == "spec.platform.proxmox.sdnZone" and f["severity"] == "error" for f in report["findings"]), report
+
+
 def test_proxmox_doc_matches_the_grants():
     from dciab_validate.proxmox_privs import grants
     doc = (ROOT / "docs" / "PROXMOX.md").read_text()
-    px = {"storage": "<storage>", "bridge": "<bridge>", "vlanTag": "<vlanTag>"}
+    px = {"storage": "<storage>", "bridge": "<bridge>", "vlanTag": "<vlanTag>", "sdnZone": "<sdnZone>"}
     for g in grants(px):
         row = f"| `{g.role}` | `{g.path}` | {'yes' if g.propagate else 'no'} | " + \
               ", ".join(f"`{p}`" for p in g.privileges)
