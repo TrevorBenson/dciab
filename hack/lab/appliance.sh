@@ -489,7 +489,7 @@ PY
 set -euo pipefail
 printf x | sudo tee "$1/isos/probe.iso" >/dev/null
 deadline=$(( $(date +%s) + $3 ))
-until code="$(curl -s -o /dev/null -w '%{http_code}' "http://$2/isos/probe.iso")"; [[ "$code" == 200 ]] || (( $(date +%s) >= deadline )); do sleep 5; done
+until code="$(curl -s --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' "http://$2/isos/probe.iso")"; [[ "$code" == 200 ]] || (( $(date +%s) >= deadline )); do sleep 5; done
 echo "http://$2/isos/probe.iso -> $code"
 sudo rm -f "$1/isos/probe.iso"
 [[ "$code" == 200 ]]
@@ -608,7 +608,7 @@ sudo mkdir -p "$alt"; sudo mount -o loop "$img" "$alt"
 sudo dciab media "$site/dciab.yaml" --checksums-only --until preload
 sudo ls -Zd "$alt/containers"; sudo ls -Zd "$alt/containers" | grep -q container_var_lib_t
 g="$(sudo podman info --format '{{.Store.GraphRoot}}')"; echo "graphroot: $g"; [[ "$g" == "$alt/containers" ]]
-sudo podman run --rm --network none --pull never "$2" true
+sudo podman run --rm --network none --pull never --entrypoint /usr/bin/true "$2"
 out="$(sudo ausearch -m avc,user_avc -ts recent 2>&1 || true)"; echo "$out" | tail -20
 ! grep -q 'type=' <<<"$out"
 EOF
@@ -848,6 +848,10 @@ if os.path.exists(os.path.join(lab, "env")):
         k, _, v = line.strip().partition("=")
         env[k] = v
 failed = [c for c in checks if c["status"] != "pass"]
+# A run that stopped early (a failed phase records no check of its own) isn't a pass: the last
+# check of the last phase must be there.
+if not any(c["name"] == "services-down" for c in checks):
+    failed.append({"name": "run-incomplete", "step": "-", "status": "fail"})
 report = {
     "workflow": "lab-appliance-boot",
     "run": f"{os.environ.get('GITHUB_SERVER_URL', '')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}",

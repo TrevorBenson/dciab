@@ -3417,3 +3417,14 @@ def test_appliance_units_wait_keeps_polling_until_failed(tmp_path):
     import time
     t0 = time.monotonic()
     assert run("failed active", 20).returncode == 1 and time.monotonic() - t0 < 5   # failed is final at once
+
+
+def test_appliance_report_and_probes_dont_pass_falsely():
+    """CodeRabbit on #441: a run that stopped before its last phase isn't a pass; the chrony
+    image's own entrypoint (chronyd) doesn't run in the storage-move probe; each ISO request is
+    bounded so the readiness deadline holds."""
+    text = (ROOT / "hack" / "lab" / "appliance.sh").read_text()
+    assert 'if not any(c["name"] == "services-down" for c in checks):' in text
+    assert '"run-incomplete"' in text
+    assert '--pull never --entrypoint /usr/bin/true "$2"' in text
+    assert "curl -s --connect-timeout 5 --max-time 10" in text
