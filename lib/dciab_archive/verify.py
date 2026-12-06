@@ -53,6 +53,15 @@ def sha256_file(path: Path) -> str:
         return sha256_stream(f)
 
 
+def is_program(path: Path) -> bool:
+    """A file the archive ships as a program (mode 0755): an ELF binary or a script with a #!
+    line. One rule for the archive's tar (build/package.py) and for dciab media's copy, which
+    can't trust a stick's modes (exFAT has none, #442), so the two always agree."""
+    with path.open("rb") as f:
+        head = f.read(4)
+    return head == b"\x7fELF" or head[:2] == b"#!"
+
+
 def safe_path(rel: str) -> bool:
     p = PurePosixPath(rel)
     return bool(rel) and not p.is_absolute() and ".." not in p.parts and "\\" not in rel

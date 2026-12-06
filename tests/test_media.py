@@ -246,6 +246,27 @@ def test_mode_change_repaired(site):
     assert (work / "dciab-1.2.3/dciab").stat().st_mode & 0o777 == 0o755
 
 
+def test_modes_come_from_content_not_the_stick(site):
+    """#442: a stick's exFAT partition shows every file as 0600 (the appliance's fmask=0177).
+    The copy gets the archive's modes: programs 0755, everything else 0644; a rerun keeps it."""
+    src, work, cfg = site
+    (src / "payload/bin").mkdir(parents=True)
+    (src / "payload/bin/oras").write_bytes(b"\x7fELF" + b"\0" * 60)
+    sums = {str(p.relative_to(src)): verify_mod.sha256_file(p) for p in src.rglob("*")
+            if p.is_file() and p.name != "MANIFEST"}
+    (src / "MANIFEST").write_text(verify_mod.manifest_text(sums))
+    for p in src.rglob("*"):
+        if p.is_file():
+            p.chmod(0o600)
+    assert cli.main(args(src, cfg)) == 0
+    dest = work / "dciab-1.2.3"
+    mode = lambda rel: (dest / rel).stat().st_mode & 0o777  # noqa: E731
+    assert mode("dciab") == mode("payload/bin/oras") == 0o755
+    assert mode("lib/x.py") == mode("VERSION") == mode("MANIFEST") == 0o644
+    assert cli.main(args(src, cfg)) == 0
+    assert mode("dciab") == 0o755
+
+
 def test_site_iso_with_same_name_kept(site, capsys):
     src, work, cfg = site
     (work / "isos").mkdir()

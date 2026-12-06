@@ -58,7 +58,7 @@ def make_repo(tmp: Path, init: bool = True) -> Path:
 def make_payload(tmp: Path) -> Path:
     payload = tmp / "payload"
     (payload / "bin").mkdir(parents=True)
-    (payload / "bin" / "oras").write_bytes(b"oras")
+    (payload / "bin" / "oras").write_bytes(b"\x7fELForas")
     (payload / "bin" / "oras").chmod(0o755)
     (payload / "images.yaml").write_text("images: []\n")
     (payload / ".lock").write_text("")
@@ -514,3 +514,19 @@ def test_payload_files_leave_out_the_layouts_ingest_folder(tmp_path):
     archive.write_sums(payload)
     assert sorted(package.payload_files(payload)) == ["payload/SHA256SUMS", "payload/bin/oras",
                                                       "payload/images.yaml"]
+
+
+def test_tar_modes_come_from_content_as_media_copies_them(tree):
+    """#442: one rule (verify.is_program) for the tar's modes and dciab media's copy. A script
+    whose checkout lost its exec bit ships 0755; an exec bit on a non-program doesn't."""
+    (tree / "repo" / "hack" / "fetch_crds.py").write_text("#!/usr/bin/env python3\n")   # tracked, mode 0644
+    (tree / "repo" / "README.md").chmod(0o755)
+    with tarfile.open(build(tree)) as tar:
+        modes = {m.name.split("/", 1)[-1]: m.mode for m in tar.getmembers() if m.isfile()}
+    assert modes["hack/fetch_crds.py"] == 0o755 and modes["README.md"] == 0o644
+    assert modes["payload/bin/oras"] == 0o755 and modes["payload/images.yaml"] == 0o644
+    from dciab_media.cli import archive_mode
+    for rel, mode in modes.items():
+        src = tree / rel if rel.startswith("payload/") else tree / "repo" / rel
+        if src.is_file():
+            assert archive_mode(src) == mode, rel
