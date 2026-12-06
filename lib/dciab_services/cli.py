@@ -343,6 +343,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     root = Path(args.root).resolve()
+    if args.action == "env" and os.geteuid() != 0:
+        # As for dciab hypervisors and templates --print (#387, #400): on a site with
+        # spec.hypervisors, validation reads the install records in the state folder and fails
+        # closed, so a root-only one would read as "is not valid" (#434). Say what is wrong.
+        from dciab_hypervisors.cli import root_only_state
+        where = root_only_state(Path(args.config), Path(args.state))
+        if where:
+            print(f"dciab services: can't read {where}: permission denied. --print needs no root unless the "
+                  "state folder is root-only, as it is here (try: sudo dciab services --print ...)", file=sys.stderr)
+            return 2
     # A held host doesn't stop DNS, NTP and HTTP: hypervisors --reinstall needs them (the note
     # once per run, from the plan).
     doc = _load(Path(args.config), root, Path(args.state), held_is_pending=True, notes=args.action == "env")
