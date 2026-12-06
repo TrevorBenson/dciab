@@ -289,3 +289,13 @@ def test_publish_leaves_no_draft_behind(wf, tmp_path, earlier, upload_fails):
     assert deleted_after == (["gh api -X DELETE repos/o/dciab/releases/77"] if upload_fails else []), log
     if upload_fails:
         assert "not published; deleting the draft release" in r.stdout + r.stderr
+
+
+def test_release_public_key_fingerprint_matches_releasing_md():
+    """The committed public key is the one whose fingerprint docs/RELEASING.md records: a
+    replaced key must update the doc in the same PR (key rotation, docs/RELEASING.md)."""
+    root = Path(__file__).resolve().parent.parent
+    key = root / "keys" / "dciab-release.pub"
+    digest = hashlib.sha256(key.read_bytes()).hexdigest()
+    assert f"{digest}  keys/dciab-release.pub" in (root / "docs" / "RELEASING.md").read_text()
+    assert key.read_text().startswith("-----BEGIN PUBLIC KEY-----\n")
