@@ -28,6 +28,7 @@ DCiaB is built by a **planner** (Claude in a cloud session: writes the code and 
 | Path | What |
 | --- | --- |
 | `bundle.lock` | Every pinned version and checksum |
+| `keys/` | The release public key (`docs/RELEASING.md`) |
 | `schema/`, `lib/dciab_validate/` | Site config schema and `dciab validate` |
 | `charts/capi-clusterclasses/` | ClusterClasses (vSphere, Proxmox, Metal3), in frozen revisions |
 | `charts/capi-cluster/` | One cluster: Cluster topology + node IP pools |

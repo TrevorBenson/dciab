@@ -1,0 +1,2 @@
+# The release public key is published by its sha256 (docs/RELEASING.md): never convert line endings.
+keys/*.pub -text
