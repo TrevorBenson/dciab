@@ -3343,7 +3343,7 @@ def test_appliance_storage_move_always_undoes_and_checks_the_undo():
 
 def test_appliance_post_boot_checks_wait_for_readiness():
     sc = _appliance_function("services_checks")
-    assert "READY_SECONDS" in sc and "activating" in sc and "deadline" in sc
+    assert "READY_SECONDS" in sc and "grep -qw failed" in sc and "deadline" in sc
     assert "time.monotonic() - start > ready" in sc
     for step in ("reboot_vm", "unplug"):
         assert "services_checks " in _appliance_function(step), step
@@ -3364,3 +3364,56 @@ def test_appliance_runs_the_services_teardown():
     unplug = _appliance_function("unplug")
     down = unplug[unplug.index("check services-down"):]
     assert "services \"$site\" --down" in down and "still open" in down and "units left" in down
+
+
+def _run_appliance_functions(tmp_path, names, stubs, call):
+    """Runs functions of appliance.sh with stubs in place, as check would (errexit off)."""
+    body = "\n".join(_appliance_function(n) + "\n}" for n in names)
+    script = f'. hack/lab/pve.sh\nLAB_DIR="{tmp_path}"\n{stubs}\n{body}\n{call}\n'
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
+                          env={"PATH": "/usr/bin:/bin"})
+
+
+def test_appliance_state_record_fails_on_a_failed_read(tmp_path):
+    ok_on = "on() { cat >/dev/null; echo 'ca: sha256 Fingerprint=AB'; echo 'x  /s/pki/ca.crt'; }"
+    link = "vm_ssh() { echo /var/lib/dciab/site.v2; }"
+    r = _run_appliance_functions(tmp_path, ["state_record"], ok_on + "\n" + link, "state_record before")
+    assert r.returncode == 0 and (tmp_path / "state-before.txt").exists(), r.stdout + r.stderr
+    # The appliance's script fails: no record, and the step says so.
+    r = _run_appliance_functions(tmp_path, ["state_record"], "on() { cat >/dev/null; echo partial; return 1; }\n" + link,
+                                 "state_record after")
+    assert r.returncode == 1 and "can't read the state" in r.stdout and not (tmp_path / "state-after.txt").exists()
+    # The site link can't be read.
+    r = _run_appliance_functions(tmp_path, ["state_record"], ok_on + "\nvm_ssh() { return 255; }", "state_record seed")
+    assert r.returncode == 1 and "can't read the site link" in r.stdout
+    # Comparisons need both records.
+    r = _run_appliance_functions(tmp_path, ["same_state"], "", "same_state before after")
+    assert r.returncode == 1 and "wasn't recorded" in r.stdout
+
+
+def test_appliance_free_vmid_tells_taken_from_refused(tmp_path):
+    taken = """nextid() { if [[ $1 == 9100 ]]; then printf '{"errors":{"vmid":"VM 9100 already exists"},"data":null}\\n400'; \
+else printf '{"data":"%s"}\\n200' "$1"; fi; }"""
+    r = _run_appliance_functions(tmp_path, ["free_vmid"], taken, "free_vmid 9100 9101")
+    assert r.returncode == 0 and r.stdout.strip() == "9101", r.stdout + r.stderr
+    refused = """nextid() { printf '{"data":null}\\n403'; }"""
+    r = _run_appliance_functions(tmp_path, ["free_vmid"], refused, "free_vmid 9100 9101")
+    assert r.returncode == 1 and "HTTP 403" in r.stderr
+
+
+def test_appliance_units_wait_keeps_polling_until_failed(tmp_path):
+    text = (ROOT / "hack/lab/appliance.sh").read_text()
+    wait = text[text.index('check "$tag-units" on "$ready" <<\'EOF\'\n') :].split("\n", 1)[1].split("\nEOF\n", 1)[0]
+    def run(states, deadline):
+        stub = tmp_path / "systemctl"
+        stub.write_text("#!/bin/bash\n[[ $1 == is-active ]] && { printf '%s\\n' " + states + "; exit 3; }\necho status\n")
+        stub.chmod(0o755)
+        return subprocess.run(["bash", "-c", wait, "bash", str(deadline)], capture_output=True, text=True,
+                              env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, timeout=30)
+    assert run("active active", 5).returncode == 0
+    for queued in ("inactive active", "activating inactive"):
+        r = run(queued, 6)
+        assert r.returncode == 1 and "after waiting" in r.stdout   # only at the deadline
+    import time
+    t0 = time.monotonic()
+    assert run("failed active", 20).returncode == 1 and time.monotonic() - t0 < 5   # failed is final at once

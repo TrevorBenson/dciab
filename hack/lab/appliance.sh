@@ -303,12 +303,24 @@ sweep() {
 # needs no VM.Audit on /vms to see the VMs that aren't its own (pve_free_vmid reads
 # /cluster/resources, which lists only those it may audit).
 free_vmid() {
-  local id
-  pve GET /version >/dev/null || lab_die "the Proxmox API doesn't answer: can't look for a free VMID"
+  local id out code body
   for ((id = $1; id <= $2; id++)); do
-    if [[ "$(pve GET "/cluster/nextid?vmid=$id" 2>/dev/null)" == "$id" ]]; then echo "$id"; return 0; fi
+    out="$(nextid "$id")" || lab_die "GET /cluster/nextid?vmid=$id failed: $out"
+    code="${out##*$'\n'}"; body="${out%$'\n'*}"
+    if [[ "$code" == 200 && "$(jq -r '.data' <<<"$body" 2>/dev/null)" == "$id" ]]; then echo "$id"; return 0; fi
+    # Taken: try the next one. Anything else (a refusal, a server error) says what it was.
+    [[ "$code" == 400 ]] && grep -q "already exists" <<<"$body" && continue
+    lab_die "GET /cluster/nextid?vmid=$id answered HTTP $code: $body"
   done
   lab_die "no free VMID between $1 and $2"
+}
+
+# nextid N: GET /cluster/nextid?vmid=N, the body and then the HTTP status on its own line, whatever
+# the status (pve() keeps only a successful call's data). The token goes in a header file.
+nextid() {
+  curl -sS -k --pinnedpubkey "$PVE_PIN" --connect-timeout "${PVE_CONNECT_TIMEOUT:-10}" --max-time "${PVE_MAX_TIME:-120}" \
+    -H @<(printf 'Authorization: PVEAPIToken=%s=%s\n' "$PVE_TOKEN_ID" "$PVE_TOKEN_SECRET") \
+    -w '\n%{http_code}' "$PVE_URL/api2/json/cluster/nextid?vmid=$1" 2>&1
 }
 
 upload() {
@@ -398,8 +410,8 @@ EOF
 
 # services_checks TAG: the full pod's checks (task 0014 part B): units, mounts, labels, ports on
 # the appliance; DNS both ways, NTP and HTTP from the runner, a client on the node network. After
-# a boot the pod may still be starting: the units may be activating and the probes fail for a
-# while, so each check waits up to READY_SECONDS (default 180) for its answer.
+# a boot the pod may still be starting: the units may be activating, or inactive while their start
+# job waits in the queue, and the probes fail for a while, so each check waits up to READY_SECONDS (default 180) for its answer.
 services_checks() {
   local tag="$1" ready="${READY_SECONDS:-180}"
   check "$tag-units" on "$ready" <<'EOF'
@@ -408,7 +420,8 @@ deadline=$(( $(date +%s) + $1 ))
 while :; do
   states="$(systemctl is-active dciab-services.service dciab-services-addresses.service | tr '\n' ' ')"
   [[ "$states" == "active active " ]] && { echo "$states"; exit 0; }
-  if (( $(date +%s) >= deadline )) || grep -qvE '^(active|activating) ?$' <<<"$(tr ' ' '\n' <<<"$states" | grep .)"; then
+  # Only failed is final: inactive is also a start job still queued (After=network-online.target).
+  if (( $(date +%s) >= deadline )) || grep -qw failed <<<"$states"; then
     echo "after waiting: $states"; systemctl status --no-pager dciab-services.service | tail -20; exit 1
   fi
   sleep 5
@@ -643,17 +656,29 @@ EOF
 
 # state_record TAG: the CA's fingerprint, every state file's sha256 (but the services pod's own
 # folder: 0014 checks that), and where the site link points, into LAB_DIR/state-TAG.*.
+# check runs it in a command substitution, where set -e doesn't hold: each step that can fail
+# says so and returns, and a failed read leaves no file behind for a later comparison.
 state_record() {
-  rm -f "$LAB_DIR/state-$1.txt" "$LAB_DIR/site-link-$1.txt"
-  on > "$LAB_DIR/state-$1.txt" <<'EOF'
+  local state="$LAB_DIR/state-$1.txt" link="$LAB_DIR/site-link-$1.txt"
+  rm -f "$state" "$link"
+  on > "$state" <<'EOF' || { rm -f "$state"; echo "can't read the state on the appliance"; return 1; }
 set -euo pipefail
 s=/var/lib/dciab/work/state
-echo "ca: $(sudo openssl x509 -in "$s/pki/ca.crt" -noout -fingerprint -sha256)"
+ca="$(sudo openssl x509 -in "$s/pki/ca.crt" -noout -fingerprint -sha256)"
+echo "ca: $ca"
 sudo find "$s" -path "$s/services" -prune -o -type f -print0 | sudo xargs -0 sha256sum | sort -k2
 EOF
-  VM_SSH_TIMEOUT=30 vm_ssh readlink /var/lib/dciab/site > "$LAB_DIR/site-link-$1.txt"
-  [[ -s "$LAB_DIR/site-link-$1.txt" ]] || { echo "the site link reads empty"; return 1; }
-  cat "$LAB_DIR/state-$1.txt" "$LAB_DIR/site-link-$1.txt"
+  grep -q '^ca: ' "$state" || { rm -f "$state"; echo "the state record has no CA fingerprint"; return 1; }
+  VM_SSH_TIMEOUT=30 vm_ssh readlink /var/lib/dciab/site > "$link" || { rm -f "$link"; echo "can't read the site link"; return 1; }
+  [[ -s "$link" ]] || { rm -f "$link"; echo "the site link reads empty"; return 1; }
+  cat "$state" "$link"
+}
+
+# same_state A B: both state records exist and are identical.
+same_state() {
+  local a="$LAB_DIR/state-$1.txt" b="$LAB_DIR/state-$2.txt"
+  [[ -s "$a" && -s "$b" ]] || { echo "the state wasn't recorded both $1 and $2"; return 1; }
+  diff "$a" "$b" && echo "the state and the CA are unchanged ($1 -> $2)"
 }
 
 # The site link names another versioned copy than before the reboot; both reads must exist.
@@ -668,8 +693,10 @@ site_link_moved() {
 # ca.crt. It exists only in this pipe.
 ca_key_opens() {
   local key cert
-  key="$(VM_SSH_TIMEOUT=60 vm_ssh sudo cat /var/lib/dciab/work/state/pki/ca.key.age | "$LAB_DIR/age" -d -i "$LAB_DIR/age2.key" | openssl pkey -pubout)"
-  cert="$(VM_SSH_TIMEOUT=60 vm_ssh sudo openssl x509 -in /var/lib/dciab/work/state/pki/ca.crt -noout -pubkey)"
+  key="$(VM_SSH_TIMEOUT=60 vm_ssh sudo cat /var/lib/dciab/work/state/pki/ca.key.age | "$LAB_DIR/age" -d -i "$LAB_DIR/age2.key" | openssl pkey -pubout)" \
+    || { echo "can't open ca.key.age with the second recipient's identity"; return 1; }
+  cert="$(VM_SSH_TIMEOUT=60 vm_ssh sudo openssl x509 -in /var/lib/dciab/work/state/pki/ca.crt -noout -pubkey)" \
+    || { echo "can't read ca.crt's public key"; return 1; }
   [[ -n "$key" && "$key" == "$cert" ]] && echo "ca.key.age opens with the second recipient's identity and matches ca.crt"
 }
 
@@ -697,7 +724,7 @@ sudo journalctl -b -u dciab-bootstrap-setup --no-pager | tail -20 | tee /dev/std
 EOF
   check state-recorded-after state_record after
   check site-link-moved site_link_moved
-  check state-unchanged diff "$LAB_DIR/state-before.txt" "$LAB_DIR/state-after.txt"
+  check state-unchanged same_state before after
   check seed-pki-unchanged on "$W/dciab-$VERSION/dciab" "$SITE" <<'EOF'
 set -euo pipefail
 out="$(sudo "$1" seed "$2" --until pki 2>&1)"; echo "$out"
@@ -716,7 +743,7 @@ out="$(sudo "$1" seed "$2" --until pki 2>&1)"; echo "$out"
 grep -q "pki: unchanged" <<<"$out"
 EOF
   check state-recorded-after-seed state_record after-seed
-  check state-unchanged-after-seed diff "$LAB_DIR/state-before.txt" "$LAB_DIR/state-after-seed.txt"
+  check state-unchanged-after-seed same_state before after-seed
   # Task 0014 part B: the pod, its addresses and ports came back by themselves.
   services_checks after-reboot
   # #81: NetworkManager drops the addresses it didn't configure; a pod restart puts them back.
@@ -784,7 +811,8 @@ EOF
 set -euo pipefail
 dciab="$1" site="$2" w="$3" mac="$4"; shift 4
 sudo "$dciab" services "$site" --down --state "$w/state"
-left="$(sudo ls /etc/containers/systemd /etc/systemd/system | grep dciab-services || true)"
+# Units left anywhere, enablement links in *.wants/ included.
+left="$(sudo find /etc/containers/systemd /etc/systemd/system -name 'dciab-services*' 2>/dev/null)"
 [[ -z "$left" ]] || { echo "units left: $left"; exit 1; }
 for u in dciab-services.service dciab-services-addresses.service; do
   ! systemctl is-active --quiet "$u" || { echo "$u still runs"; exit 1; }
