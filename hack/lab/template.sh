@@ -10,11 +10,11 @@
 #   hack/lab/template.sh test NAME                  clone, grow, boot, check, reboot, delete; on a failure, print
 #                                                   the clone's cloud-init state before it is deleted
 #   hack/lab/template.sh delete NAME                delete a template (by name)
-#   hack/lab/template.sh replace                    #291: dciab templates --replace with the template tokens
-#                                                   (TEMPLATE_EXACT_TOKEN_*, TEMPLATE_REPLACE_TOKEN_*) at
-#                                                   vmid.templateReplace, from TEMPLATE_PAYLOAD (kept by dciab
-#                                                   when set); deletes that VM at the end
-#   hack/lab/template.sh replace-cleanup            delete the VM at vmid.templateReplace, if it's DCiaB's
+#   hack/lab/template.sh replace                    #291: dciab templates --replace with the template tokens at
+#                                                   vmid.templateReplace's fixture, from TEMPLATE_PAYLOAD (kept by
+#                                                   dciab when set): the exact token must stop; with REPLACE_TEST=1
+#                                                   the replace token must replace (then re-grant: README)
+#   hack/lab/template.sh replace-cleanup            put right what a cancelled replace run made at that VMID
 #
 # Environment: PVE_* (hack/lab/pve.sh: the publisher token, which `dciab` gets as the site's
 # templateImport token), CAPMOX_TOKEN_ID (the site's CAPMOX token ID; dciab templates never
@@ -146,7 +146,7 @@ dciab_publish() {
   # TEMPLATE_PAYLOAD keeps the payload for a later step of the job (replace_test); the job's
   # $RUNNER_TEMP goes with the job. Else it goes with the work folder.
   payload="${TEMPLATE_PAYLOAD:-$work/payload}"
-  [[ -z "${TEMPLATE_PAYLOAD:-}" ]] || rm -rf "${TEMPLATE_PAYLOAD:?}"
+  [[ -z "${TEMPLATE_PAYLOAD:-}" ]] || sudo rm -rf "${TEMPLATE_PAYLOAD:?}"   # root may have written in it
   if [[ "$disk" == --pinned ]]; then
     # The published disk, as the full archive build takes it: pulled by digest and checked against
     # bundle.lock's sha256. The packages are public, so oras pulls anonymously, from an empty
@@ -202,32 +202,48 @@ payload_sha() {
 # #291: dciab templates --replace against the real /access/permissions, with two tokens made to
 # docs/PROXMOX.md's template grants for vmid.templateReplace (one user, dciab-template@pve):
 # TEMPLATE_EXACT_TOKEN_* has exactly those grants, TEMPLATE_REPLACE_TOKEN_* has DCiaBTemplateVM on
-# /vms, propagated, as well. From the payload the publish step kept (TEMPLATE_PAYLOAD):
-#   1. the exact token holds exactly template_grants (token_exact.py --template), then publishes
-#      the template at vmid.templateReplace (or keeps the one there);
-#   2. the template is marked as another node disk's (its description's sha256), as a new
-#      archive finds it; --replace with the exact token must stop before deleting anything
-#      (can_recreate: Proxmox VE drops /vms/<vmid>'s ACLs with the VM), the template unchanged;
-#   3. --replace with the replace token deletes it and publishes a new one there;
-#   4. the VM at vmid.templateReplace is deleted, always (replace_cleanup, also its own step).
-# Proxmox VE drops the tokens' /vms/<vmid> ACLs when step 3 deletes the VM, so the exact token's
-# must be set again before the next run (step 1 says how; hack/lab/README.md).
+# /vms, propagated, as well. From the payload the publish step kept (TEMPLATE_PAYLOAD).
+#
+# vmid.templateReplace holds a persistent fixture: a node template named FIXTURE_NAME whose
+# description says it is another node disk's (FIXTURE_NOTE), as a new archive's disk finds an old
+# template. Proxmox VE drops a VM's own ACLs when it destroys the VM, so a routine run never
+# deletes it, and the exact token's /vms/<vmid> grant survives from run to run. Every run:
+#   1. stop unless that VMID is empty or holds the fixture (nothing else there is touched);
+#   2. the exact token holds exactly template_grants (token_exact.py --template);
+#   3. no fixture yet: publish the template there with the exact token, and make it the fixture;
+#   4. --replace with the exact token must stop before deleting anything (can_recreate), the
+#      fixture unchanged.
+# With REPLACE_TEST=1 (lab-template.yml's replace-test input) also:
+#   5. --replace with the replace token deletes the fixture and publishes a new template there,
+#      which becomes the fixture again. That delete took the exact token's /vms/<vmid> ACL with
+#      it: the run ends by printing the pveum line to run before the next routine run.
+FIXTURE_NAME=dciab-replace-fixture
+FIXTURE_NOTE="the --replace test's fixture (hack/lab/template.sh replace, #291), marked as another node disk's"
 replace_test() {
-  local root vmid payload sha work cfg out before after rc
-  root="$(cd "$HERE/../.." && pwd)"
-  : "${TEMPLATE_EXACT_TOKEN_ID:?}" "${TEMPLATE_EXACT_TOKEN_SECRET:?}" "${TEMPLATE_REPLACE_TOKEN_ID:?}" "${TEMPLATE_REPLACE_TOKEN_SECRET:?}"
+  local vmid payload sha work cfg out before after rc state
+  : "${TEMPLATE_EXACT_TOKEN_ID:?}" "${TEMPLATE_EXACT_TOKEN_SECRET:?}"
+  [[ "${REPLACE_TEST:-}" != 1 ]] || : "${TEMPLATE_REPLACE_TOKEN_ID:?}" "${TEMPLATE_REPLACE_TOKEN_SECRET:?}"
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    echo "::add-mask::$TEMPLATE_EXACT_TOKEN_SECRET"; echo "::add-mask::$TEMPLATE_REPLACE_TOKEN_SECRET"
+    echo "::add-mask::$TEMPLATE_EXACT_TOKEN_SECRET"
+    [[ -z "${TEMPLATE_REPLACE_TOKEN_SECRET:-}" ]] || echo "::add-mask::$TEMPLATE_REPLACE_TOKEN_SECRET"
   fi
   vmid="$(lab_get vmid.templateReplace)"
   payload="${TEMPLATE_PAYLOAD:?set TEMPLATE_PAYLOAD to the payload the publish step kept}"
   [[ -s "$payload/nodes/nodes.yaml" ]] || lab_die "no payload at $payload: the publish step makes it"
   sha="$(payload_sha "$payload")"
+
+  lab_log "1. VM $vmid is empty or the --replace test's fixture"
+  state="$(replace_vm_state "$vmid" "$sha")" || lab_die "can't tell what VM $vmid is (above)"
+  case "$state" in
+    absent|fixture) echo "VM $vmid: $state" ;;
+    made) make_fixture "$vmid"; state=fixture ;;   # this test's, from a run that stopped before it was marked
+    *) lab_die "VM $vmid is $state, not the --replace test's fixture ($FIXTURE_NAME): nothing was touched. vmid.templateReplace is the test's alone; delete that VM by hand if it may go" ;;
+  esac
   REPLACE_WORK="$(mktemp -d)"; work="$REPLACE_WORK"
-  trap replace_cleanup EXIT
+  trap replace_finish EXIT
   ssh-keygen -q -t ed25519 -N '' -f "$work/admin-key" >/dev/null
 
-  lab_log "1. the exact token ($TEMPLATE_EXACT_TOKEN_ID) holds exactly docs/PROXMOX.md's template grants for $vmid"
+  lab_log "2. the exact token ($TEMPLATE_EXACT_TOKEN_ID) holds exactly docs/PROXMOX.md's template grants for $vmid"
   cfg="$work/exact.yaml"
   ( PVE_TOKEN_ID="$TEMPLATE_EXACT_TOKEN_ID"; lab_site_config templates "$vmid" "$work/admin-key.pub" ) > "$cfg" \
     || lab_die "can't write the exact token's site config"
@@ -236,19 +252,25 @@ replace_test() {
   if ! out="$(python3 "$HERE/token_exact.py" "$work/exact-perms.json" "$cfg" "$TEMPLATE_EXACT_TOKEN_ID" --template 2>&1)"; then
     echo "$out" >&2
     if grep -q "missing on /vms/$vmid" <<<"$out"; then
-      lab_die "$TEMPLATE_EXACT_TOKEN_ID has nothing on /vms/$vmid: Proxmox VE drops a VM's ACLs when it deletes the VM, as the last run's --replace did. Set them again, as root on $PVE_NODE: pveum acl modify /vms/$vmid --users ${TEMPLATE_EXACT_TOKEN_ID%%!*} --tokens '$TEMPLATE_EXACT_TOKEN_ID,$TEMPLATE_REPLACE_TOKEN_ID' --roles DCiaBTemplateVM --propagate 0 (hack/lab/README.md)"
+      lab_die "$TEMPLATE_EXACT_TOKEN_ID has nothing on /vms/$vmid: Proxmox VE drops a VM's ACLs when it deletes the VM, as a replace-test run does. Set them again, as root on $PVE_NODE: $(regrant_line "$vmid") (hack/lab/README.md)"
     fi
     lab_die "$TEMPLATE_EXACT_TOKEN_ID doesn't hold exactly docs/PROXMOX.md's template grants (above)"
   fi
   echo "$out"
-  out="$(run_templates "$cfg" "$TEMPLATE_EXACT_TOKEN_SECRET")" || { echo "$out" >&2; lab_die "dciab templates with the exact token failed"; }
-  echo "$out"
-  grep -Eq "^template $vmid on $PVE_NODE: (published|kept)$" <<<"$out" || lab_die "dciab templates didn't publish or keep template $vmid"
-  template_holds "$vmid" "$sha" || lab_die "VM $vmid isn't a template holding this disk (sha256 $sha)"
 
-  lab_log "2. marked as another node disk's, --replace with the exact token must stop before deleting it"
-  pve PUT "$Q/$vmid/config" --data-urlencode "description=$(printf 'DCiaB node template (dciab templates). Do not edit.\nsha256: %064d\nfrom: hack/lab/template.sh replace (#291): marked as another disk' 0)" >/dev/null
-  before="$(pve GET "$Q/$vmid/config")"
+  if [[ "$state" == absent ]]; then
+    lab_log "3. no fixture yet: publish the template at $vmid with the exact token, then make it the fixture"
+    out="$(run_templates "$cfg" "$TEMPLATE_EXACT_TOKEN_SECRET")" || { echo "$out" >&2; lab_die "dciab templates with the exact token failed"; }
+    echo "$out"
+    grep -qx "template $vmid on $PVE_NODE: published" <<<"$out" || lab_die "dciab templates didn't publish template $vmid"
+    template_holds "$vmid" "$sha" || lab_die "VM $vmid isn't a template holding this disk (sha256 $sha)"
+    make_fixture "$vmid"
+  else
+    lab_log "3. the fixture is there: nothing to publish"
+  fi
+
+  lab_log "4. --replace with the exact token must stop before deleting the fixture"
+  before="$(pve GET "$Q/$vmid/config")" || lab_die "can't read VM $vmid's config"
   rc=0; out="$(run_templates "$cfg" "$TEMPLATE_EXACT_TOKEN_SECRET" --replace)" || rc=$?
   echo "$out"
   (( rc != 0 )) || lab_die "--replace with the exact token succeeded: it should have stopped before deleting VM $vmid"
@@ -256,11 +278,12 @@ replace_test() {
     lab_die "--replace with the exact token failed, but not with can_recreate's refusal (above)"
   fi
   after="$(pve GET "$Q/$vmid/config")" || lab_die "VM $vmid is gone: --replace with the exact token deleted it"
-  [[ "$(jq -r .digest <<<"$after")" == "$(jq -r .digest <<<"$before")" && "$(jq -r '.template // 0' <<<"$after")" == 1 ]] \
+  [[ "$(jq -r .digest <<<"$after")" == "$(jq -r .digest <<<"$before")" ]] \
     || lab_die "VM $vmid changed although --replace with the exact token stopped"
-  echo "the exact token stopped before deleting: template $vmid unchanged (digest $(jq -r .digest <<<"$after"))"
+  echo "the exact token stopped before deleting: VM $vmid unchanged (digest $(jq -r .digest <<<"$after"))"
 
-  lab_log "3. --replace with the replace token ($TEMPLATE_REPLACE_TOKEN_ID) replaces it"
+  [[ "${REPLACE_TEST:-}" == 1 ]] || { echo "replace-test is off: the replace token's --replace isn't run (it would drop the exact token's ACL)"; return 0; }
+  lab_log "5. --replace with the replace token ($TEMPLATE_REPLACE_TOKEN_ID) replaces the fixture"
   cfg="$work/replace.yaml"
   ( PVE_TOKEN_ID="$TEMPLATE_REPLACE_TOKEN_ID"; lab_site_config templates "$vmid" "$work/admin-key.pub" ) > "$cfg" \
     || lab_die "can't write the replace token's site config"
@@ -269,10 +292,46 @@ replace_test() {
   if ! { grep -q -- "--replace: deleting VM $vmid" <<<"$out" && grep -qx "template $vmid on $PVE_NODE: published" <<<"$out"; }; then
     lab_die "--replace with the replace token didn't delete and publish template $vmid"
   fi
-  after="$(pve GET "$Q/$vmid/config")" || lab_die "no VM $vmid after --replace"
-  [[ "$(jq -r .digest <<<"$after")" != "$(jq -r .digest <<<"$before")" ]] || lab_die "VM $vmid's config didn't change"
   template_holds "$vmid" "$sha" || lab_die "VM $vmid isn't a template holding this disk (sha256 $sha) after --replace"
   echo "--replace: VM $vmid is a new template holding sha256 $sha"
+  make_fixture "$vmid"
+  echo "::warning::the replace-test deleted VM $vmid, and Proxmox VE dropped its ACLs: before the next lab run, as root on $PVE_NODE: $(regrant_line "$vmid")"
+}
+
+# regrant_line VMID: the pveum line that gives the template tokens their /vms/VMID grant back.
+regrant_line() {
+  local tokens="$TEMPLATE_EXACT_TOKEN_ID"
+  [[ -z "${TEMPLATE_REPLACE_TOKEN_ID:-}" ]] || tokens+=",$TEMPLATE_REPLACE_TOKEN_ID"
+  echo "pveum acl modify /vms/$1 --users ${TEMPLATE_EXACT_TOKEN_ID%%!*} --tokens '$tokens' --roles DCiaBTemplateVM --propagate 0"
+}
+
+# replace_vm_state VMID SHA256: what is at VMID on $PVE_NODE, from the node's own VM list (a list
+# that can't be read fails, never reads as "absent"): absent; fixture (FIXTURE_NAME, FIXTURE_NOTE);
+# made (a template dciab templates made from this payload's disk: only this test puts one there,
+# find_disk_template never uses that VMID); half (such a VM, not a template); or what else it is.
+replace_vm_state() {
+  local vms conf
+  vms="$(pve_vms "$PVE_NODE")" || return 1
+  jq -e --argjson id "$1" 'any(.[]; (.vmid | tonumber) == $id)' >/dev/null <<<"$vms" || { echo absent; return 0; }
+  conf="$(pve GET "$Q/$1/config")" || { echo "lab: can't read VM $1's config" >&2; return 1; }
+  if jq -e --arg n "$FIXTURE_NAME" --arg note "$FIXTURE_NOTE" \
+      '.name == $n and (.template // 0) == 1 and ((.description // "") | contains($note))' >/dev/null <<<"$conf"; then
+    echo fixture
+  elif jq -e --arg line "sha256: $2" '(.description // "") | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | index($line)' >/dev/null <<<"$conf"; then
+    if [[ "$(jq -r '.template // 0' <<<"$conf")" == 1 ]]; then echo made; else echo half; fi
+  else
+    jq -r '"\(.name // "a VM with no name") (template \(.template // 0))"' <<<"$conf"
+  fi
+}
+
+# make_fixture VMID: the template there becomes the fixture: FIXTURE_NAME, and a description that
+# dciab templates reads as another node disk's template (its sha256 line), as a new archive's disk
+# finds an old one. The publisher token (VM.Config.Options on /vms).
+make_fixture() {
+  pve PUT "$Q/$1/config" --data-urlencode "name=$FIXTURE_NAME" \
+    --data-urlencode "description=$(printf 'DCiaB node template (dciab templates). Do not edit.\nsha256: %064d\nfrom: %s' 0 "$FIXTURE_NOTE")" >/dev/null \
+    || lab_die "can't make VM $1 the --replace test's fixture"
+  echo "VM $1 is the --replace test's fixture ($FIXTURE_NAME)"
 }
 
 # run_templates CONFIG SECRET [--replace]: dciab templates as root with CONFIG (its templateImport
@@ -302,22 +361,28 @@ exact_token_tree() (
   lab_retry_once pve GET /access/permissions
 )
 
-# The --replace test's VM, always: vmid.templateReplace is deleted (with the publisher token,
-# which holds VM.Allocate on /vms) when it's a DCiaB node template or VM, and left alone, with
-# a warning, when it's anything else.
+# What a run of this test made at vmid.templateReplace, put right (the EXIT trap, and the job's
+# "if: always()" step for a cancelled run): a template made from this payload's disk becomes the
+# fixture; such a VM that isn't a template (dciab templates stopped part-way) is deleted. The
+# fixture and an empty VMID are left as they are, and so is anything else, with a warning. Only
+# VMs made from this payload's disk are touched: only this test puts one at that VMID. A VM list
+# or config that can't be read fails, never reads as "nothing there".
 REPLACE_WORK=""
-replace_cleanup() {
-  local vmid conf
+replace_finish() {
+  local rc=$? vmid sha state
   [[ -z "$REPLACE_WORK" ]] || sudo rm -rf "$REPLACE_WORK"
   REPLACE_WORK=""
   vmid="$(lab_get vmid.templateReplace)"
-  conf="$(pve GET "$Q/$vmid/config" 2>/dev/null)" || { echo "no VM $vmid to clean up"; return 0; }
-  if ! jq -e '((.name // "") | startswith("dciab-node-")) or ((.description // "") | contains("dciab templates"))' >/dev/null <<<"$conf"; then
-    echo "::warning::VM $vmid isn't a DCiaB node template: left alone (vmid.templateReplace must be kept for hack/lab/template.sh replace)"
-    return 0
-  fi
-  lab_log "deleting VM $vmid (the --replace test's)"
-  task "$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" 600
+  sha="$(payload_sha "${TEMPLATE_PAYLOAD:?}")" || { echo "lab: no payload: can't tell what this test made at VM $vmid" >&2; exit 1; }
+  state="$(replace_vm_state "$vmid" "$sha")" || { echo "lab: can't tell what VM $vmid is" >&2; exit 1; }
+  case "$state" in
+    absent|fixture) echo "VM $vmid: $state" ;;
+    made) make_fixture "$vmid" ;;
+    half) lab_log "deleting VM $vmid (made part-way by this test)"
+          task "$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" 600 ;;
+    *) echo "::warning::VM $vmid is $state, not the --replace test's: left alone" ;;
+  esac
+  return "$rc"
 }
 
 # SSH to the clone with a throwaway key; the key never leaves the runner.
@@ -392,6 +457,6 @@ case "${1:-}" in
   test) shift; test_template "$@" ;;
   delete) shift; delete_template "$@" ;;
   replace) replace_test ;;
-  replace-cleanup) replace_cleanup ;;
+  replace-cleanup) replace_finish ;;
   *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

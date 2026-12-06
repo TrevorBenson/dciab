@@ -11,8 +11,8 @@
 #   hack/lab/mgmt.sh mgmt                       dciab mgmt (root), each step line timed
 #   hack/lab/mgmt.sh checks                     MGMT manages itself, keeps no volumes and trusts the site's
 #                                               OIDC issuer with the platform roles; replace a control plane Machine
-#   hack/lab/mgmt.sh egress                     from each MGMT node: pve1 on the VNet answers; the lab gateway,
-#                                               pve1's lab address and the internet don't (#421)
+#   hack/lab/mgmt.sh egress                     from each MGMT node: the runner and pve1 on the VNet answer; the
+#                                               runner's uplink counts no VNet packet; nothing else answers (#421)
 #   hack/lab/mgmt.sh rerun                      dciab mgmt again: no step changes, no Machine rolls
 #   hack/lab/mgmt.sh denials                    no Proxmox permission failure in CAPMOX's logs (task 0008)
 #   hack/lab/mgmt.sh down                       delete MGMT, the bootstrap cluster and what seed added, then
@@ -238,53 +238,118 @@ oidc() {
   echo "MGMT trusts $issuer; the platform roles are bound to its site: groups"
 }
 
-# MGMT's nodes reach the VNet and nothing beyond it (#421). From each node's own network namespace
-# (its Cilium agent, a hostNetwork pod whose image the seed registry already holds, so nothing is
-# pulled), with bash's /dev/tcp: a TCP connection to pve1 on the VNet (offline.pveURL) must open,
-# which shows the probe works; connections to the lab gateway (network.gateway, DNS over TCP),
-# to pve1's lab address (PVE_URL: only the VNet firewall keeps the VNet from it) and to a public
-# address (OFFLINE_CANARY's, default 1.1.1.1:443) must not.
+# MGMT's nodes reach the VNet and nothing beyond it (#421). Probes from each node's own network
+# namespace (its Cilium agent, a hostNetwork pod whose image the seed registry already holds, so
+# nothing is pulled), with bash's /dev/tcp, IP literals only (no DNS):
+#   - the proof that pve1 forwards nothing off the VNet: while each node connects to the runner's
+#     lab address (port 22), a counter on the runner's uplink for packets from the VNet's subnet
+#     must stay 0. The runner and pve1 share the lab network, so a packet pve1 forwarded would
+#     arrive there whatever happened to its reply (SNAT is off on the VNet). Control: the same
+#     probe to offline.runner must connect.
+#   - pve1 on the VNet (offline.pveURL) must connect: the probe works.
+#   - pve1's lab address (PVE_URL) must time out: pve1 answers it itself (no routing, so a reply
+#     would come back), and only the VNet firewall keeps it away.
+#   - the lab gateway (TCP 53) and a public address (1.1.1.1:443) must time out. With SNAT off,
+#     no reply could come back even if pve1 forwarded them, so these only show nothing answers;
+#     the counter above is what shows nothing leaves.
+# The counter lives in the offline cut's table (inet dciab_offline, which must be loaded: the
+# workflow cuts before this), so offline.sh restore and the runner loop's cleanup remove it with
+# the table if this step can't; it removes its own chain and counter when it ends.
+EGRESS_NODES=3
+LEAK_CHAIN=vnet_leak
 egress() {
-  local pods pod node vnet_pve lab_pve gw public target want got failed=0 n=0
-  vnet_pve="$(url_hostport "$(lab_get offline.pveURL)")"; lab_pve="$(url_hostport "$PVE_URL")"
-  gw="$(lab_get network.gateway):53"; public="$(url_hostport "${OFFLINE_CANARY:-https://1.1.1.1}")"
+  local pods pod node vnet_pve lab_pve gw public runner_lab runner_vnet subnet uplinks target want got failed=0 n=0 leaked
+  vnet_pve="$(url_hostport "$(lab_get offline.pveURL)")" || lab_die "egress probes take IP addresses only (above)"
+  lab_pve="$(url_hostport "$PVE_URL")" || lab_die "egress probes take IP addresses only (above)"
+  public="$(url_hostport "${OFFLINE_CANARY:-https://1.1.1.1}")" || lab_die "egress probes take IP addresses only (above)"
+  gw="$(lab_get network.gateway):53"
+  runner_lab="$(lab_route_to_gateway src)" || true
+  [[ -n "$runner_lab" ]] || lab_die "can't find the runner's lab address"
+  runner_lab+=":22"; runner_vnet="$(lab_get offline.runner):22"
+  subnet="$(python3 -c 'import ipaddress, sys; print(ipaddress.ip_interface(sys.argv[1] + "/" + sys.argv[2]).network)' \
+    "$(lab_get offline.gateway)" "$(lab_get offline.prefix)")"
+  uplinks="$(ip -j -4 route show default | jq -r '[.[] | (.dev // (.nexthops[]?.dev)) // empty] | unique | map("\"" + . + "\"") | join(", ")')"
+  [[ -n "$uplinks" ]] || lab_die "no default route on the runner: no uplink to count on"
   pods="$(sk mgmt --request-timeout=30s -n kube-system get pods -l k8s-app=cilium \
     -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}')" || lab_die "can't list MGMT's Cilium agents"
-  [[ -n "$pods" ]] || lab_die "MGMT has no Cilium agent to probe from"
+  (( $(grep -c . <<<"$pods") == EGRESS_NODES )) || lab_die "want $EGRESS_NODES Cilium agents on MGMT to probe from, found: $(paste -sd, <<<"$pods")"
+  leak_counter_add "$uplinks" "$subnet"
+  trap leak_counter_remove EXIT
   while read -r pod node; do
     [[ -n "$pod" ]] || continue
     n=$((n + 1))
-    for target in "$vnet_pve open" "$gw closed" "$lab_pve closed" "$public closed"; do
+    for target in "$runner_vnet open" "$runner_lab timeout" "$vnet_pve open" "$lab_pve timeout" "$gw timeout" "$public timeout"; do
       want="${target#* }"; target="${target% *}"
-      got="$(tcp_probe "$pod" "$target")" || lab_die "can't run the probe in $pod on $node"
+      got="$(tcp_probe "$pod" "$target")" || lab_die "the probe in $pod on $node to $target couldn't run: $got"
       if [[ "$got" == "$want" ]]; then
         echo "$node: $target $got"
       else
-        echo "lab: $node: TCP to $target is $got, want $want" >&2; failed=1
+        echo "lab: $node: TCP to $target: $got, want $want" >&2; failed=1
       fi
     done
   done <<<"$pods"
-  (( ! failed )) || lab_die "MGMT's nodes reach beyond the offline VNet, or not pve1 on it (above): check pve1's firewall (hack/lab/README.md, \"The offline VNet\")"
-  echo "MGMT's $n node(s) reach pve1 on the VNet and nothing outside it"
+  (( n == EGRESS_NODES )) || lab_die "probed from $n node(s), want $EGRESS_NODES"
+  leaked="$(leak_counter_read)" || lab_die "can't read the runner's $LEAK_CHAIN counter"
+  if (( leaked > 0 )); then
+    echo "lab: $leaked packet(s) from $subnet reached the runner by its uplink ($uplinks): pve1 forwards the VNet's packets onto the lab network" >&2
+    failed=1
+  else
+    echo "the runner's uplink ($uplinks) saw 0 packets from $subnet: pve1 forwarded none of the probes to its lab address"
+  fi
+  (( ! failed )) || lab_die "MGMT's nodes reach beyond the offline VNet, or not the VNet itself (above): check pve1's firewall (hack/lab/README.md, \"The offline VNet\")"
+  echo "MGMT's $n nodes reach the runner and pve1 on the VNet, and nothing outside it"
 }
 
-# url_hostport URL: host:port of an https URL (port 443 when it has none).
+# leak_counter_add UPLINKS SUBNET: count, as early as the kernel sees them (prerouting, raw: before
+# rp_filter could drop them), packets from SUBNET arriving by the runner's uplink(s), in the offline
+# cut's table. Fails when that table isn't loaded.
+leak_counter_add() {
+  sudo nft list table inet dciab_offline >/dev/null 2>&1 \
+    || lab_die "the offline cut (table inet dciab_offline) isn't loaded: run hack/lab/offline.sh cut first"
+  sudo nft -f - <<EOF || lab_die "can't add the $LEAK_CHAIN counter"
+add counter inet dciab_offline $LEAK_CHAIN
+add chain inet dciab_offline $LEAK_CHAIN { type filter hook prerouting priority raw; policy accept; }
+add rule inet dciab_offline $LEAK_CHAIN iifname { $1 } ip saddr $2 counter name $LEAK_CHAIN
+EOF
+}
+
+leak_counter_read() {
+  sudo nft -j list counter inet dciab_offline "$LEAK_CHAIN" | jq -er '[.nftables[] | .counter? | select(.) | .packets][0]'
+}
+
+# The chain (it uses the counter) first, then the counter; gone already is fine.
+leak_counter_remove() {
+  sudo nft delete chain inet dciab_offline "$LEAK_CHAIN" 2>/dev/null || true
+  sudo nft delete counter inet dciab_offline "$LEAK_CHAIN" 2>/dev/null || true
+}
+
+# url_hostport URL: IP:port of an https URL (port 443 when it has none); fails on a host that
+# isn't an IP address, since a name would need DNS on the node, which isn't what is probed.
 url_hostport() {
-  python3 -c 'import sys; from urllib.parse import urlsplit; u = urlsplit(sys.argv[1]); print(f"{u.hostname}:{u.port or 443}")' "$1"
+  python3 -c 'import ipaddress, sys; from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+try:
+    ipaddress.ip_address(u.hostname or "")
+except ValueError:
+    sys.exit(f"lab: {sys.argv[1]}: not an IP address")
+print(f"{u.hostname}:{u.port or 443}")' "$1"
 }
 
-# tcp_probe POD HOST:PORT: "open" or "closed", a TCP connection from POD's cilium-agent container
-# (the node's network namespace), 5 seconds at most. Fails when kubectl exec itself does, so an
-# exec that can't run is never read as "closed".
+# tcp_probe POD IP:PORT: a TCP connection from POD's cilium-agent container (the node's network
+# namespace), 5 seconds at most: prints "open", "timeout" (nothing answered) or "refused"
+# (something answered with a reset: reachable). Anything else (kubectl exec failing, a missing
+# tool, another error) prints what happened and fails, so it is never read as "closed".
 tcp_probe() {
   local out
+  [[ "$2" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]+$ ]] || { echo "not an IPv4 address and port: $2"; return 1; }
   # The script runs in the pod; $0 and $1 are its arguments there.
   # shellcheck disable=SC2016
   out="$(sk mgmt --request-timeout=60s -n kube-system exec "$1" -c cilium-agent -- bash -c \
-    'if timeout 5 bash -c "exec 3<>/dev/tcp/$0/$1" 2>/dev/null; then echo open; else echo closed; fi' \
-    "${2%:*}" "${2##*:}")" || return 1
-  [[ "$out" == open || "$out" == closed ]] || return 1
-  echo "$out"
+    'out="$(timeout 5 bash -c "exec 3<>/dev/tcp/$0/$1" 2>&1)"; rc=$?
+     if (( rc == 0 )); then echo open; elif (( rc == 124 )); then echo timeout
+     elif [[ "$out" == *"Connection refused"* ]]; then echo refused; else echo "error $rc: $out"; fi' \
+    "${2%:*}" "${2##*:}" 2>&1)" || { echo "kubectl exec failed: $out"; return 1; }
+  case "$out" in open|timeout|refused) echo "$out" ;; *) echo "$out"; return 1 ;; esac
 }
 
 rerun() {

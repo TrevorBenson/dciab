@@ -1695,8 +1695,7 @@ def triggers_paths(workflow):
 
 CREDENTIALS = {
     "lab-template.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
-                         "TEMPLATE_EXACT_TOKEN_ID", "TEMPLATE_EXACT_TOKEN_SECRET", "TEMPLATE_REPLACE_TOKEN_ID",
-                         "TEMPLATE_REPLACE_TOKEN_SECRET"],
+                         "TEMPLATE_EXACT_TOKEN_ID", "TEMPLATE_EXACT_TOKEN_SECRET"],
     "lab-cluster.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
                         "CAPMOX_TOKEN_SECRET", "JANITOR_TOKEN_ID", "JANITOR_TOKEN_SECRET"],
     "lab-mgmt.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
@@ -1720,7 +1719,9 @@ def test_each_lab_job_checks_every_credential_it_uses_first(name):
     for env in [job.get("env", {})] + [s.get("env", {}) for s in steps]:
         used |= {k for k, v in env.items() if re.search(r"\$\{\{ (secrets|vars)\.", str(v)) and k != "GH_TOKEN"}
     # (lab-template maps CAPMOX_TOKEN_SECRET, but dciab templates never uses it: template.sh's ${...:-}.)
-    optional = {"CAPMOX_TOKEN_SECRET"} if name == "lab-template.yml" else set()
+    # (and the replace token only with replace-test: its own check, "The replace token is set").
+    optional = {"CAPMOX_TOKEN_SECRET", "TEMPLATE_REPLACE_TOKEN_ID", "TEMPLATE_REPLACE_TOKEN_SECRET"} \
+        if name == "lab-template.yml" else set()
     assert used - optional == set(names), (name, used ^ set(names))
     # ...and reaches the check: from the job's environment or the step's own.
     available = set(job.get("env", {})) | set(steps[i].get("env", {}))
@@ -2710,6 +2711,7 @@ def test_check_network_holds_the_offline_vnet_apart_and_whole():
         (lambda d: d["offline"].update(pveURL="https://198.51.100.11:8006"), "offline.pveURL"),
         (lambda d: d["offline"].update(pveURL="http://203.0.113.1:8006"), "offline.pveURL: 'http://"),
         (lambda d: d["offline"]["infra"].pop("lbPool"), "offline.infra.lbPool: missing"),
+        (lambda d: d["offline"].update(zone="dciab-offline"), "offline.zone: 'dciab-offline' isn't a Proxmox VE SDN zone ID"),
     ]:
         doc = yaml.safe_load(Path(LAB_NETWORK).read_text())
         change(doc)
@@ -2777,6 +2779,10 @@ def test_vnet_firewall_passes_the_findings_setup_and_notes_what_it_cant_read(tmp
                      {"pos": 1, "type": "forward", "action": "DROP", "source": "203.0.113.0/24", "enable": 1},
                      {"pos": 2, "type": "forward", "action": "DROP", "dest": "203.0.113.0/24", "enable": 1}]},
      "forward ACCEPT at pos 0"),                                           # accepted before the drop
+    ({"node_rules": [{"pos": 0, "type": "group", "action": "lab", "enable": 1},
+                     {"pos": 1, "type": "forward", "action": "DROP", "source": "203.0.113.0/24", "enable": 1},
+                     {"pos": 2, "type": "forward", "action": "DROP", "dest": "203.0.113.0/24", "enable": 1}]},
+     "security group 'lab' at pos 0"),                                     # its rules may accept the subnet
     ({**GOOD_VNET, "cluster": {"enable": 0}}, "the datacenter firewall is off"),
     ({**GOOD_VNET, "vopts": {"enable": 1, "policy_forward": "ACCEPT"}}, "policy_forward is ACCEPT, not DROP"),
     ({**GOOD_VNET, "vrules": []}, "no enabled forward ACCEPT -source 203.0.113.0/24 -dest 203.0.113.0/24"),
@@ -2823,44 +2829,84 @@ def test_mgmt_vnet_checks_the_runner_then_reads_pve1s_firewall(tmp_path):
 
 
 def _egress(tmp_path, **env):
-    fakes = r'''set -euo pipefail
+    fakes = r"""set -euo pipefail
 . hack/lab/pve.sh
 sk() {
   case "$*" in
-    *"get pods -l k8s-app=cilium"*) printf 'cilium-a mgmt-cp-1\ncilium-b mgmt-cp-2\n';;
+    *"get pods -l k8s-app=cilium"*) printf '%s' "${PODS:-cilium-a mgmt-cp-1
+cilium-b mgmt-cp-2
+cilium-c mgmt-cp-3
+}";;
     *" exec "*)
       local host="${*: -2:1}" port="${*: -1}" pod
       pod="$(sed -n 's/.* exec \([^ ]*\) .*/\1/p' <<<"$*")"
-      [[ "${EXEC_FAILS:-}" != "$pod" ]] || return 1
-      if [[ " ${OPEN:-203.0.113.1:8006} " == *" $host:$port "* ]]; then echo open; else echo closed; fi;;
+      [[ "${EXEC_FAILS:-}" != "$pod" ]] || { echo "error: unable to upgrade connection"; return 1; }
+      case " ${OPEN:-203.0.113.2:22 203.0.113.1:8006} " in *" $host:$port "*) echo open; return 0;; esac
+      case " ${REFUSED:-} " in *" $host:$port "*) echo refused; return 0;; esac
+      case " ${ERRORS:-} " in *" $host:$port "*) echo "error 127: bash: timeout: command not found"; return 0;; esac
+      echo timeout;;
     *) return 1;;
   esac
 }
+lab_route_to_gateway() { echo 198.51.100.73; }
+ip() { echo '[{"dst":"default","dev":"eth0"}]'; }
+sudo() {
+  case "$*" in
+    "nft list table inet dciab_offline") [[ -z "${NO_CUT:-}" ]];;
+    "nft -f -") cat >> "$NFT"; echo ADDED >> "$LOG";;
+    "nft -j list counter inet dciab_offline vnet_leak") echo "{\"nftables\":[{\"counter\":{\"packets\":${LEAK:-0}}}]}";;
+    "nft delete chain inet dciab_offline vnet_leak") echo "REMOVED chain" >> "$LOG";;
+    "nft delete counter inet dciab_offline vnet_leak") echo "REMOVED counter" >> "$LOG";;
+    *) echo "unexpected sudo $*" >&2; return 1;;
+  esac
+}
 PVE_URL=https://198.51.100.11:8006
-''' + _functions_in("mgmt.sh", "egress", "url_hostport", "tcp_probe") + "egress\n"
-    return _run_lab(fakes, **env)
+""" + _functions_in("mgmt.sh", "egress", "leak_counter_add", "leak_counter_read", "leak_counter_remove",
+                    "url_hostport", "tcp_probe") + "EGRESS_NODES=3; LEAK_CHAIN=vnet_leak\negress\n"
+    log, nft = tmp_path / "log", tmp_path / "nft"
+    log.write_text("")
+    nft.write_text("")
+    r = _run_lab(fakes, LOG=str(log), NFT=str(nft), **env)
+    return r, log.read_text().splitlines(), nft.read_text()
 
 
-def test_mgmt_egress_needs_pve1_on_the_vnet_and_nothing_beyond(tmp_path):
-    r = _egress(tmp_path)
+def test_mgmt_egress_needs_the_vnet_and_nothing_beyond(tmp_path):
+    r, log, nft = _egress(tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
-    for line in ("mgmt-cp-1: 203.0.113.1:8006 open", "mgmt-cp-2: 198.51.100.1:53 closed",
-                 "mgmt-cp-1: 198.51.100.11:8006 closed", "mgmt-cp-2: 1.1.1.1:443 closed"):
+    for line in ("mgmt-cp-1: 203.0.113.2:22 open", "mgmt-cp-1: 198.51.100.73:22 timeout",
+                 "mgmt-cp-3: 203.0.113.1:8006 open", "mgmt-cp-2: 198.51.100.1:53 timeout",
+                 "mgmt-cp-1: 198.51.100.11:8006 timeout", "mgmt-cp-2: 1.1.1.1:443 timeout",
+                 "saw 0 packets from 203.0.113.0/24"):
         assert line in r.stdout, r.stdout
-    for env, why in [({"OPEN": "203.0.113.1:8006 1.1.1.1:443"}, "TCP to 1.1.1.1:443 is open, want closed"),
-                     ({"OPEN": "203.0.113.1:8006 198.51.100.11:8006"}, "TCP to 198.51.100.11:8006 is open"),
-                     ({"OPEN": "203.0.113.1:8006 198.51.100.1:53"}, "TCP to 198.51.100.1:53 is open"),
-                     ({"OPEN": "none"}, "TCP to 203.0.113.1:8006 is closed, want open"),
-                     ({"EXEC_FAILS": "cilium-b"}, "can't run the probe in cilium-b")]:
-        r = _egress(tmp_path, **env)
+    # The counter: on the uplink, from the VNet's subnet, before rp_filter; removed at the end.
+    assert 'iifname { "eth0" } ip saddr 203.0.113.0/24 counter name vnet_leak' in nft
+    assert "hook prerouting priority raw" in nft
+    assert log == ["ADDED", "REMOVED chain", "REMOVED counter"], log
+    for env, why in [({"LEAK": "4"}, "4 packet(s) from 203.0.113.0/24 reached the runner by its uplink"),
+                     ({"OPEN": "203.0.113.2:22 203.0.113.1:8006 198.51.100.73:22"}, "TCP to 198.51.100.73:22: open, want timeout"),
+                     ({"OPEN": "203.0.113.1:8006"}, "TCP to 203.0.113.2:22: timeout, want open"),
+                     ({"REFUSED": "1.1.1.1:443"}, "TCP to 1.1.1.1:443: refused, want timeout"),
+                     ({"OPEN": "203.0.113.2:22 203.0.113.1:8006 198.51.100.11:8006"}, "TCP to 198.51.100.11:8006: open"),
+                     ({"ERRORS": "198.51.100.1:53"}, "couldn't run: error 127: bash: timeout: command not found"),
+                     ({"EXEC_FAILS": "cilium-b"}, "the probe in cilium-b on mgmt-cp-2 to 203.0.113.2:22 couldn't run"),
+                     ({"PODS": "cilium-a mgmt-cp-1\n"}, "want 3 Cilium agents on MGMT"),
+                     ({"NO_CUT": "1"}, "the offline cut (table inet dciab_offline) isn't loaded")]:
+        r, log, _ = _egress(tmp_path, **env)
         assert r.returncode == 1 and why in r.stderr, (env, r.stdout, r.stderr)
+        if "ADDED" in log:
+            assert log[-2:] == ["REMOVED chain", "REMOVED counter"], (env, log)   # always removed
+
+
+def test_mgmt_egress_takes_ip_literals_only(tmp_path):
+    r, _, _ = _egress(tmp_path, OFFLINE_CANARY="https://one.one.one.one")
+    assert r.returncode == 1 and "not an IP address" in r.stderr
 
 
 def test_mgmt_egress_probes_from_the_node_with_what_the_seed_holds():
     body = _functions_in("mgmt.sh", "tcp_probe")
     # The Cilium agent: a hostNetwork pod (the node's own namespace) whose image is already there.
     assert "exec \"$1\" -c cilium-agent" in body and "/dev/tcp/" in body and "timeout 5" in body
-    assert "kubectl debug" not in body and "--image" not in body
+    assert "rc == 124" in body and "kubectl debug" not in body and "--image" not in body
 
 
 def test_lab_mgmt_checks_the_vnet_first_and_the_nodes_egress_after_mgmt():
@@ -2965,37 +3011,55 @@ def test_token_exact_template_mode_checks_the_template_grants(tmp_path):
     assert r.returncode == 1 and "missing on /vms/9099" in r.stderr
 
 
-def test_lab_template_runs_the_replace_test_after_its_own_and_always_cleans_up():
-    steps = load("lab-template.yml")["jobs"]["template"]["steps"]
+def test_lab_template_runs_the_replace_test_after_its_own_and_puts_right_what_it_left():
+    wf = load("lab-template.yml")
+    assert wf[True]["workflow_call"]["inputs"]["replace-test"] == {
+        "description": wf[True]["workflow_call"]["inputs"]["replace-test"]["description"], "type": "boolean", "default": False}
+    lab = load("lab.yml")
+    assert lab[True]["workflow_dispatch"]["inputs"]["replace-test"]["default"] is False
+    assert lab["jobs"]["template"]["with"]["replace-test"] == "${{ inputs.replace-test }}"
+    steps = wf["jobs"]["template"]["steps"]
     runs = [s.get("run", "") for s in steps]
     i_delete = next(i for i, s in enumerate(steps) if s.get("name") == "Delete a template that failed its test")
     i_replace = runs.index("hack/lab/template.sh replace")
     i_cleanup = runs.index("hack/lab/template.sh replace-cleanup")
     # After the failure-only delete, so a failed --replace test never deletes the template that passed.
     assert i_delete < i_replace < i_cleanup == len(steps) - 1
-    assert "if" not in steps[i_replace]
+    assert "if" not in steps[i_replace] and "continue-on-error" not in steps[i_replace]
     assert steps[i_cleanup]["if"] == "always() && steps.replace.outcome != 'skipped'" and steps[i_replace]["id"] == "replace"
+    env = steps[i_replace]["env"]
     publish = next(s for s in steps if s.get("id") == "publish")
-    assert publish["env"]["TEMPLATE_PAYLOAD"] == steps[i_replace]["env"]["TEMPLATE_PAYLOAD"] == "${{ runner.temp }}/template-payload"
-    # The template tokens are on the credentials check and the --replace test only.
-    job = load("lab-template.yml")["jobs"]["template"]
+    assert publish["env"]["TEMPLATE_PAYLOAD"] == env["TEMPLATE_PAYLOAD"] == steps[i_cleanup]["env"]["TEMPLATE_PAYLOAD"] \
+        == "${{ runner.temp }}/template-payload"
+    assert env["REPLACE_TEST"] == "${{ inputs.replace-test && '1' || '' }}"
+    # The replace token reaches the step only with replace-test; its own check runs only then.
+    assert env["TEMPLATE_REPLACE_TOKEN_SECRET"] == "${{ inputs.replace-test && secrets.TEMPLATE_REPLACE_TOKEN_SECRET || '' }}"
+    check = next(s for s in steps if s.get("name") == "The replace token is set (replace-test)")
+    assert check["if"] == "inputs.replace-test"
+    assert check["run"] == "hack/lab/check-credentials.sh TEMPLATE_REPLACE_TOKEN_ID TEMPLATE_REPLACE_TOKEN_SECRET"
+    job = wf["jobs"]["template"]
     assert not any(k.startswith("TEMPLATE_") for k in job["env"])
     for s in steps:
-        if any(k.startswith("TEMPLATE_EXACT") for k in s.get("env", {})):
-            assert s.get("name") == "Every credential this job uses is set" or s.get("id") == "replace", s.get("name")
+        if any(k.startswith("TEMPLATE_EXACT") or k.startswith("TEMPLATE_REPLACE") for k in s.get("env", {})):
+            assert s.get("name") in ("Every credential this job uses is set", "The replace token is set (replace-test)") \
+                or s.get("id") == "replace", s.get("name")
 
 
-def _replace_test(tmp_path, **env):
-    """template.sh replace_test with a fake Proxmox (VM 9099's state in files), a fake dciab that
-    acts as dciab templates does for each token, and the real token_exact.py."""
+FIXTURE_NOTE = "the --replace test's fixture (hack/lab/template.sh replace, #291), marked as another node disk's"
+
+
+def _replace_test(tmp_path, cmd="replace_test", **env):
+    """template.sh's replace test with a fake Proxmox (VM 9099's state in a file: absent, fixture,
+    made, half or other), a fake dciab that answers as dciab templates does for each token, and
+    the real token_exact.py."""
     import json
+    tmp_path.mkdir(parents=True, exist_ok=True)
     work = tmp_path / "root"
     (work / "hack" / "lab").mkdir(parents=True)
-    for f in ("token_exact.py",):
-        (work / "hack" / "lab" / f).symlink_to(ROOT / "hack" / "lab" / f)
+    (work / "hack" / "lab" / "token_exact.py").symlink_to(ROOT / "hack" / "lab" / "token_exact.py")
     (work / "lib").symlink_to(ROOT / "lib")
     state = tmp_path / "state"
-    state.write_text(env.pop("START", "none"))
+    state.write_text(env.pop("START", "absent"))
     (tmp_path / "digest").write_text("1")
     payload = tmp_path / "payload"
     (payload / "nodes").mkdir(parents=True)
@@ -3006,27 +3070,25 @@ def _replace_test(tmp_path, **env):
     if env.pop("NO_VM_ACL", ""):
         del tree["/vms/9099"]
     (tmp_path / "tree.json").write_text(json.dumps(tree))
-    # dciab templates, as the product answers each case (lib/dciab_templates/publish.py).
-    (work / "dciab").write_text(r'''#!/bin/bash
+    (work / "dciab").write_text(r"""#!/bin/bash
 cfg="$2"; st="$(cat "$STATE")"; replace=""; [[ " $* " == *" --replace "* ]] && replace=1
 tok="$(sed -n 's/.*tokenID: //p' "$cfg" | tail -1)"
-echo "DCIAB $tok ${replace:+--replace}" >> "$LOG"
+echo "DCIAB $tok${replace:+ --replace}" >> "$LOG"
 if [[ -z "$replace" ]]; then
-  case "$st" in none) echo ours > "$STATE"; echo "template 9099 on pve: published";;
-                ours) echo "  template 9099 on pve holds this disk: kept"; echo "template 9099 on pve: kept";;
+  case "$st" in absent) echo "${PUBLISH_AS:-made}" > "$STATE"; echo "template 9099 on pve: published";;
                 *) echo "dciab templates: VM 9099 is a template of another DCiaB node disk. Nothing was changed." >&2; exit 1;; esac
   exit 0
 fi
 if [[ "$tok" == *exact && -z "${EXACT_REPLACES:-}" ]]; then
   echo "dciab templates: VM 9099 (x) on pve is a template of another DCiaB node disk, and would be deleted, but this login couldn't create the new template there afterwards: it holds ... Nothing was changed." >&2; exit 1
 fi
-[[ -z "${REPLACE_FAILS:-}" ]] || { echo "dciab templates: upload failed" >&2; exit 1; }
+[[ -z "${REPLACE_FAILS:-}" ]] || { echo half > "$STATE"; echo "dciab templates: converting failed" >&2; exit 1; }
 echo "  --replace: deleting VM 9099 (x) on pve (a template of another DCiaB node disk)"
-echo ours > "$STATE"; echo $(( $(cat "$DIGEST") + 1 )) > "$DIGEST"
+echo made > "$STATE"; echo $(( $(cat "$DIGEST") + 1 )) > "$DIGEST"
 echo "template 9099 on pve: published"
-''')
+""")
     (work / "dciab").chmod(0o755)
-    fakes = r'''set -euo pipefail
+    fakes = r"""set -euo pipefail
 . hack/lab/pve.sh
 PVE_NODE=pve; Q=/nodes/pve/qemu
 sudo() { if [[ "$1" == --preserve-env=* ]]; then shift; fi; "$@"; }
@@ -3035,69 +3097,97 @@ task() { :; }
 pve_init() { :; }
 lab_site_config() { printf 'spec:\n  platform:\n    proxmox:\n      storage: pool0\n      bridge: vmbr0\n      templateID: %s\n      templateImport:\n        credentials:\n          tokenID: %s\n' "$2" "$PVE_TOKEN_ID"; }
 pve() {
-  local st; st="$(cat "$STATE")"
+  local st d; st="$(cat "$STATE")"; d="$(cat "$DIGEST")"
   case "$1 $2" in
     "GET /access/permissions") cat "$TREE";;
+    "GET /nodes/pve/qemu") [[ -z "${LIST_FAILS:-}" ]] || return 22
+      if [[ "$st" == absent ]]; then echo '[{"vmid":100}]'; else echo '[{"vmid":100},{"vmid":9099}]'; fi;;
     "GET $Q/9099/config")
       case "$st" in
-        none) return 22;;
-        ours) printf '{"template":1,"name":"dciab-node-abab","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: %s\\n"}\n' "$(cat "$DIGEST")" "$SHA";;
-        stale) printf '{"template":1,"name":"dciab-node-abab","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: 000\\n"}\n' "$(cat "$DIGEST")";;
+        absent) return 22;;
+        fixture) printf '{"template":1,"name":"dciab-replace-fixture","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: 000\\nfrom: %s"}\n' "$d" "$NOTE";;
+        made) printf '{"template":1,"name":"dciab-node-abab","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: %s\\n"}\n' "$d" "$SHA";;
+        half) printf '{"template":0,"name":"dciab-node-abab","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: %s\\n"}\n' "$d" "$SHA";;
+        other) echo '{"template":0,"name":"someones-vm","description":"mine"}';;
       esac;;
-    "PUT $Q/9099/config") echo stale > "$STATE"; echo $(( $(cat "$DIGEST") + 1 )) > "$DIGEST";;
-    "DELETE $Q/9099?purge=1&destroy-unreferenced-disks=1") echo none > "$STATE"; echo "DELETED 9099" >> "$LOG"; echo UPID;;
+    "PUT $Q/9099/config") echo fixture > "$STATE"; echo $(( d + 1 )) > "$DIGEST"; echo "MARKED 9099" >> "$LOG";;
+    "DELETE $Q/9099?purge=1&destroy-unreferenced-disks=1") echo absent > "$STATE"; echo "DELETED 9099" >> "$LOG"; echo UPID;;
     *) echo "unexpected pve $*" >&2; return 1;;
   esac
 }
-''' + f'HERE="{work}/hack/lab"\n' + _functions("payload_sha", "replace_test", "run_templates", "template_holds") \
-        + _functions_in("template.sh", "replace_cleanup") \
-        + (ROOT / "hack/lab/template.sh").read_text().split("\nexact_token_tree() (", 1)[1].split("\n)\n", 1)[0].join(
-            ["exact_token_tree() (", "\n)\n"]) + 'REPLACE_WORK=""\nreplace_test\n'
+""" + f'HERE="{work}/hack/lab"\n' + _functions("payload_sha", "replace_test", "regrant_line", "replace_vm_state",
+                                              "make_fixture", "run_templates", "template_holds") \
+        + _functions_in("template.sh", "replace_finish") \
+        + "exact_token_tree() (\n" + (ROOT / "hack/lab/template.sh").read_text().split("\nexact_token_tree() (\n", 1)[1].split("\n)\n", 1)[0] + "\n)\n" \
+        + f'FIXTURE_NAME=dciab-replace-fixture\nFIXTURE_NOTE="{FIXTURE_NOTE}"\nREPLACE_WORK=""\n{cmd}\n'
     log = tmp_path / "log"
     log.touch()
     base = {"STATE": str(state), "DIGEST": str(tmp_path / "digest"), "TREE": str(tmp_path / "tree.json"), "SHA": sha,
-            "LOG": str(log), "TEMPLATE_PAYLOAD": str(payload), "PVE_TOKEN_ID": "pub@pve!ci",
-            "TEMPLATE_EXACT_TOKEN_ID": "dciab-template@pve!exact", "TEMPLATE_EXACT_TOKEN_SECRET": "e",
-            "TEMPLATE_REPLACE_TOKEN_ID": "dciab-template@pve!replace", "TEMPLATE_REPLACE_TOKEN_SECRET": "r"}
-    r = _run_lab(fakes, **base, **env)
+            "NOTE": FIXTURE_NOTE, "LOG": str(log), "TEMPLATE_PAYLOAD": str(payload), "PVE_TOKEN_ID": "pub@pve!ci",
+            "TEMPLATE_EXACT_TOKEN_ID": "dciab-template@pve!exact", "TEMPLATE_EXACT_TOKEN_SECRET": "e"}
+    if env.get("REPLACE_TEST"):
+        base.update(TEMPLATE_REPLACE_TOKEN_ID="dciab-template@pve!replace", TEMPLATE_REPLACE_TOKEN_SECRET="r")
+    r = _run_lab(fakes, **{**base, **env})
     return r, log.read_text().splitlines(), state.read_text().strip()
 
 
-def test_replace_test_exact_stops_then_replace_replaces_then_cleans_up(tmp_path):
-    r, log, state = _replace_test(tmp_path)
+def test_replace_test_routine_runs_keep_the_fixture_and_its_acl(tmp_path):
+    # First run: nothing there, so the exact token publishes it, and it becomes the fixture.
+    r, log, state = _replace_test(tmp_path / "first")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert log == ["DCIAB dciab-template@pve!exact ", "DCIAB dciab-template@pve!exact --replace",
-                   "DCIAB dciab-template@pve!replace --replace", "DELETED 9099"], log
-    assert "the exact token stopped before deleting: template 9099 unchanged" in r.stdout
-    assert "VM 9099 is a new template holding sha256" in r.stdout
-    assert state == "none"                              # the EXIT trap deleted it
-    # An existing template of this disk is kept, not published again.
-    r, log, _ = _replace_test(tmp_path / "kept", START="ours")
-    assert r.returncode == 0 and "template 9099 on pve: kept" in r.stdout, r.stderr
+    assert log == ["DCIAB dciab-template@pve!exact", "MARKED 9099", "DCIAB dciab-template@pve!exact --replace"], log
+    assert state == "fixture" and "the exact token stopped before deleting" in r.stdout
+    assert "replace-test is off" in r.stdout
+    # Later runs: the fixture is there; nothing is published, marked or deleted.
+    r, log, state = _replace_test(tmp_path / "later", START="fixture")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log == ["DCIAB dciab-template@pve!exact --replace"] and state == "fixture", log
+    assert not any("DELETED" in line for line in log)
 
 
-@pytest.mark.parametrize("env,why", [
-    ({"NO_VM_ACL": "1"}, "pveum acl modify /vms/9099 --users dciab-template@pve --tokens "
-                         "'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0"),
-    ({"EXACT_REPLACES": "1"}, "--replace with the exact token succeeded"),
-    ({"REPLACE_FAILS": "1"}, "--replace with the replace token failed"),
-    ({"START": "stale"}, "dciab templates with the exact token failed"),
+def test_replace_test_with_replace_test_replaces_and_says_to_regrant(tmp_path):
+    r, log, state = _replace_test(tmp_path, START="fixture", REPLACE_TEST="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log == ["DCIAB dciab-template@pve!exact --replace", "DCIAB dciab-template@pve!replace --replace",
+                   "MARKED 9099"], log
+    assert state == "fixture" and "VM 9099 is a new template holding sha256" in r.stdout
+    assert ("::warning::the replace-test deleted VM 9099, and Proxmox VE dropped its ACLs: before the next lab run, "
+            "as root on pve: pveum acl modify /vms/9099 --users dciab-template@pve --tokens "
+            "'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0") in r.stdout
+    # Without its credentials it doesn't start.
+    r, _, _ = _replace_test(tmp_path / "nocreds", START="fixture", REPLACE_TEST="1", TEMPLATE_REPLACE_TOKEN_ID="")
+    assert r.returncode != 0
+
+
+@pytest.mark.parametrize("env,why,end", [
+    ({"START": "fixture", "NO_VM_ACL": "1"}, "pveum acl modify /vms/9099 --users dciab-template@pve --tokens "
+     "'dciab-template@pve!exact' --roles DCiaBTemplateVM --propagate 0", "fixture"),
+    ({"START": "fixture", "EXACT_REPLACES": "1"}, "--replace with the exact token succeeded", "made"),
+    ({"START": "fixture", "REPLACE_TEST": "1", "REPLACE_FAILS": "1"}, "--replace with the replace token failed", "absent"),
+    ({"START": "other"}, "VM 9099 is someones-vm (template 0), not the --replace test's fixture", "other"),
+    ({"START": "half"}, "VM 9099 is half, not the --replace test's fixture", "half"),
+    ({"START": "fixture", "LIST_FAILS": "1"}, "can't tell what VM 9099 is", "fixture"),
 ])
-def test_replace_test_fails_saying_why_and_still_cleans_up(tmp_path, env, why):
+def test_replace_test_fails_saying_why_and_touches_only_its_own(tmp_path, env, why, end):
     r, log, state = _replace_test(tmp_path, **env)
     assert r.returncode == 1 and why in r.stderr, r.stdout + r.stderr
-    # Always deleted, whatever failed; the missing ACL fails before anything is made.
-    assert state == "none" and ("DELETED 9099" in log) is ("NO_VM_ACL" not in env), log
-    assert not any(l.startswith("DCIAB") for l in log) or "NO_VM_ACL" not in env
+    # EXACT_REPLACES: the fake made a new template from this payload; the exit trap left it as is?
+    if end == "made":
+        assert state == "fixture" and "MARKED 9099" in log           # made from this payload: back to the fixture
+    elif end == "absent":
+        assert state == "absent" and "DELETED 9099" in log           # half-made by the test: deleted
+    else:
+        assert state == end and "DELETED 9099" not in log and "MARKED 9099" not in log, log
 
 
-def test_replace_cleanup_leaves_a_vm_that_isnt_dciabs():
-    script = (ROOT / "hack/lab/pve.sh").read_text() + r'''
-Q=/nodes/pve/qemu
-pve() { case "$1" in GET) echo '{"name":"someones-vm","description":"mine"}';; DELETE) echo "DELETED" >&2;; esac; }
-task() { :; }
-REPLACE_WORK=""
-''' + _functions_in("template.sh", "replace_cleanup") + "replace_cleanup\n"
-    r = _run_lab(script)
-    assert r.returncode == 0 and "::warning::VM 9099 isn't a DCiaB node template: left alone" in r.stdout
-    assert "DELETED" not in r.stderr
+def test_replace_cleanup_puts_right_only_what_the_test_made(tmp_path):
+    for start, end, line in [("made", "fixture", "MARKED 9099"), ("half", "absent", "DELETED 9099"),
+                             ("fixture", "fixture", None), ("absent", "absent", None), ("other", "other", None)]:
+        r, log, state = _replace_test(tmp_path / start, cmd="replace_finish", START=start)
+        assert r.returncode == 0 and state == end, (start, r.stdout, r.stderr)
+        assert (line in log) if line else log == [], (start, log)
+        if start == "other":
+            assert "::warning::VM 9099 is someones-vm (template 0), not the --replace test's: left alone" in r.stdout
+    # A VM list that can't be read fails the cleanup, never reads as "nothing there".
+    r, log, _ = _replace_test(tmp_path / "fails", cmd="replace_finish", START="half", LIST_FAILS="1")
+    assert r.returncode == 1 and "can't tell what VM 9099 is" in r.stderr and log == []

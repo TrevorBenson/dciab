@@ -9,6 +9,7 @@ in whichever step reads it first. REQUIRED lists every key hack/lab/ reads (lab_
 scripts, site_config.py and cluster.sh's lab_values); tests/test_lab_workflows.py checks that.
 """
 import ipaddress
+import re
 import sys
 
 import yaml
@@ -143,6 +144,9 @@ def _offline_problems(doc) -> list:
     o = doc["offline"]
     subnet = ipaddress.ip_interface(f"{o['gateway']}/{o['prefix']}").network
     lab = ipaddress.ip_interface(f"{_get(doc, 'network.gateway')}/{_get(doc, 'network.prefix')}").network
+    if not re.fullmatch(r"[a-z][a-z0-9]{0,7}", str(o["zone"])):
+        out.append(f"offline.zone: {o['zone']!r} isn't a Proxmox VE SDN zone ID (a lowercase letter, then up to 7 "
+                   "lowercase letters or digits)")
     if subnet.overlaps(lab):
         out.append(f"offline: {subnet} overlaps the lab network {lab}; the VNet must be a subnet of its own")
     hosts = {"offline.pveURL": o["pveURL"].split("://", 1)[1].split("/", 1)[0].rsplit(":", 1)[0].strip("[]"),

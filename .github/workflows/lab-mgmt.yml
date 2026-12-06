@@ -86,7 +86,7 @@ jobs:
         run: hack/lab/mgmt.sh mgmt
       - name: MGMT manages itself, keeps no volumes, trusts the site OIDC issuer, and replaces a node
         run: hack/lab/mgmt.sh checks
-      - name: "Offline VNet: MGMT's nodes reach pve1 there and nothing beyond it"
+      - name: "Offline VNet: MGMT's nodes reach the runner and pve1 there, and nothing beyond it"
         run: hack/lab/mgmt.sh egress
       - name: dciab mgmt again changes nothing
         run: hack/lab/mgmt.sh rerun

@@ -14,8 +14,8 @@ gateway forwards the VNet's packets by the host's routes, so they meet only the 
   - /nodes/NODE/firewall/options: nftables 1 (the nftables backend; without it PVE 9 stays on
     iptables, where host forward rules don't apply) and the host firewall not disabled
   - /nodes/NODE/firewall/rules: an enabled forward DROP with source SUBNET and one with dest
-    SUBNET, on every protocol, port and interface, and no enabled forward ACCEPT before either
-    that could match the subnet's packets
+    SUBNET, on every protocol, port and interface, and no enabled forward ACCEPT or security
+    group before either that could match the subnet's packets
   - /cluster/firewall/options: enable 1 (nothing filters without it)
   - /cluster/sdn/vnets/VNET/firewall/options and rules: enable 1, policy_forward DROP, and the
     forward ACCEPT within SUBNET that lets the VNet's guests reach each other
@@ -89,7 +89,11 @@ def host_problems(options, rules, subnet, node):
                        "they leave pve1)")
             continue
         for r in rules[:i]:
-            if _is(r, "forward", "ACCEPT") and _may_match(r.get(src), subnet):
+            if _enabled(r) and r.get("type") == "group":
+                # A security group's rules aren't in this answer: any of them may accept the subnet.
+                out.append(f"/nodes/{node}/firewall/rules: security group {r.get('action')!r} at pos {r.get('pos')} "
+                           f"comes before {what}, and its rules may match the VNet's packets (move the DROP first)")
+            elif _is(r, "forward", "ACCEPT") and _may_match(r.get(src), subnet):
                 out.append(f"/nodes/{node}/firewall/rules: forward ACCEPT at pos {r.get('pos')} "
                            f"(source {r.get('source') or 'any'}, dest {r.get('dest') or 'any'}) comes before {what} "
                            "and may match the VNet's packets")
