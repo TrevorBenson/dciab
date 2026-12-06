@@ -2,7 +2,7 @@
 """The lab's exact token check (task 0008, #253): the CAPMOX token holds docs/PROXMOX.md's
 privileges and nothing else.
 
-    python3 hack/lab/token_exact.py PERMISSIONS.json CONFIG TOKEN_ID [--also-network ZONE/BRIDGE]...
+    python3 hack/lab/token_exact.py PERMISSIONS.json CONFIG TOKEN_ID [--also-network ZONE/BRIDGE]... [--template]
 
 PERMISSIONS.json is the token's own effective permissions, the whole tree (GET
 /access/permissions with the token, no path): {path: {privilege: propagate}}. CONFIG is the
@@ -17,6 +17,9 @@ refuses every extra one (lab CI only, not in the product).
 on two networks, as the lab's capmox token does (lab01 on the lab bridge, MGMT on the offline
 VNet, #421). Each one adds exactly that grant, which the token must then hold too.
 
+--template checks the node template's token instead (template_grants: dciab templates'
+templateImport token, #291), the same way.
+
 Each grant's propagate flag is compared too (#408): at a grant's own path the tree's value is the
 effective propagate flag for that privilege (ORed across the roles granted at the path, ANDed
 between the user's and the token's), so a grant set with --propagate 1 where docs/PROXMOX.md says
@@ -30,7 +33,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from dciab_validate.proxmox_privs import grants, sdn_path  # noqa: E402
+from dciab_validate.proxmox_privs import grants, sdn_path, template_grants  # noqa: E402
 
 # False: a propagate mismatch is printed as a ::warning:: and the check still passes. Set it to
 # True once a lab run of lab-mgmt.yml shows no "propagate on" warning (#408).
@@ -78,28 +81,31 @@ def propagate_findings(want, tree: dict) -> list:
     return out
 
 
-def expected(px: dict, networks=()) -> list:
-    """The grants for px, plus the network grant for each ZONE/BRIDGE in networks (the same grant
-    CONFIG would have on that bridge), without repeats."""
-    want = grants(px)
+def expected(px: dict, networks=(), template: bool = False) -> list:
+    """The grants for px (the node template token's with template), plus the network grant for
+    each ZONE/BRIDGE in networks (the same grant CONFIG would have on that bridge), without repeats."""
+    of = template_grants if template else grants
+    want = of(px)
     for zb in networks:
         zone, _, bridge = zb.partition("/")
         if not zone or not bridge or "/" in bridge:
             raise ValueError(f"--also-network {zb!r}: want ZONE/BRIDGE, such as localnetwork/vmbr0")
-        other = grants({**px, "sdnZone": zone, "bridge": bridge})
-        net = next(g for g in other if g.path == sdn_path({**px, "sdnZone": zone, "bridge": bridge}))
+        other = {**px, "sdnZone": zone, "bridge": bridge}
+        net = next(g for g in of(other) if g.path == sdn_path(other))
         if all(g.path != net.path for g in want):
             want.append(net)
     return want
 
 
 def main(argv) -> int:
-    args, networks = [], []
+    args, networks, template = [], [], False
     rest = list(argv[1:])
     while rest:
         a = rest.pop(0)
         if a == "--also-network" and rest:
             networks.append(rest.pop(0))
+        elif a == "--template":
+            template = True
         elif a.startswith("--"):
             args = []
             break
@@ -119,7 +125,7 @@ def main(argv) -> int:
         print(f"lab: {perms} isn't a permission tree ({{path: {{privilege: propagate}}}})", file=sys.stderr)
         return 1
     try:
-        want = expected(px, networks)
+        want = expected(px, networks, template)
     except ValueError as e:
         print(f"lab: {e}", file=sys.stderr)
         return 2

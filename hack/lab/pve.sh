@@ -110,12 +110,15 @@ pve_wait() {
 # pve_vmid_free VMID: succeeds when no VM or template has that ID.
 pve_vmid_free() { ! pve GET "/cluster/resources?type=vm" | jq -e --argjson id "$1" 'any(.[]; .vmid == $id)' >/dev/null; }
 
-# pve_free_vmid FIRST LAST: prints the first unused VMID in the range.
+# pve_free_vmid FIRST LAST [SKIP...]: prints the first unused VMID in the range that isn't a SKIP
+# (a VMID kept for one job, such as vmid.templateReplace).
 pve_free_vmid() {
-  local used id
+  local used id first="$1" last="$2"
+  shift 2
   used="$(pve GET "/cluster/resources?type=vm" | jq -r '.[].vmid')"
-  for ((id = $1; id <= $2; id++)); do grep -qx "$id" <<<"$used" || { echo "$id"; return 0; }; done
-  lab_die "no free VMID between $1 and $2"
+  used+=$'\n'"$(printf '%s\n' "$@")"
+  for ((id = first; id <= last; id++)); do grep -qx "$id" <<<"$used" || { echo "$id"; return 0; }; done
+  lab_die "no free VMID between $first and $last${*:+ (kept: $*)}"
 }
 
 # pve_vms [NODE]: prints one JSON array of every VM and template on NODE, else on every online

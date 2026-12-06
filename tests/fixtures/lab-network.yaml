@@ -13,6 +13,7 @@ network:
 vmid:
   template: {first: 9000, last: 9099}
   test: {first: 9100, last: 9199}
+  templateReplace: 9099
 backup:
   site: nfs://198.51.100.11:/exports/longhorn
 testVM:

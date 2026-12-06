@@ -8,6 +8,10 @@ name: lab template
 # node-disk: pinned skips the build and publishes the disk bundle.lock pins
 # (nodeImages.published.disks.proxmox), pulled and checked as the full archive build does
 # (build/archive.py nodes --require-built): the end-to-end test of the published disk.
+# Then (#291) dciab templates --replace with two tokens made to docs/PROXMOX.md's template grants,
+# at LAB_NETWORK's vmid.templateReplace only: the exact one must stop before deleting anything,
+# the one with DCiaBTemplateVM on /vms too must replace (hack/lab/template.sh replace). That VM is
+# always deleted afterwards.
 # The caller sets the concurrency group (a reusable workflow that repeats its caller's group
 # is cancelled), and the lab-write Environment holds the credentials: the publisher token is
 # the lab site's templateImport token.
@@ -30,7 +34,7 @@ jobs:
   template:
     runs-on: [self-hosted, dciab-lab]
     environment: lab-write
-    timeout-minutes: 75
+    timeout-minutes: 105   # the --replace test (#291) uploads the node disk twice more
     outputs:
       name: ${{ steps.publish.outputs.name }}
     env:
@@ -51,8 +55,14 @@ jobs:
           token-secret: ${{ secrets.PVE_TOKEN_SECRET }}
       # Every credential the job uses, before it touches the lab: lab-pve checked only the
       # publisher's pair (#257). dciab templates never uses the CAPMOX token's secret.
+      # The template tokens (#291) are only on this step and the --replace test's.
       - name: Every credential this job uses is set
-        run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID
+        env:
+          TEMPLATE_EXACT_TOKEN_ID: ${{ secrets.TEMPLATE_EXACT_TOKEN_ID }}
+          TEMPLATE_EXACT_TOKEN_SECRET: ${{ secrets.TEMPLATE_EXACT_TOKEN_SECRET }}
+          TEMPLATE_REPLACE_TOKEN_ID: ${{ secrets.TEMPLATE_REPLACE_TOKEN_ID }}
+          TEMPLATE_REPLACE_TOKEN_SECRET: ${{ secrets.TEMPLATE_REPLACE_TOKEN_SECRET }}
+        run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID TEMPLATE_EXACT_TOKEN_ID TEMPLATE_EXACT_TOKEN_SECRET TEMPLATE_REPLACE_TOKEN_ID TEMPLATE_REPLACE_TOKEN_SECRET
       - name: Build the node image (root, rootful podman)
         if: inputs.node-disk != 'pinned'
         run: sudo images/node-bootc/build.sh --type qcow2
@@ -62,6 +72,7 @@ jobs:
         # deletes what it made itself (its EXIT trap), so a failed publish leaves nothing behind.
         env:
           NODE_DISK: ${{ inputs.node-disk }}
+          TEMPLATE_PAYLOAD: ${{ runner.temp }}/template-payload   # kept for the --replace test
         run: |
           set -euo pipefail
           case "$NODE_DISK" in
@@ -80,3 +91,17 @@ jobs:
         env:
           TEMPLATE_NAME: ${{ steps.publish.outputs.name }}
         run: hack/lab/template.sh delete "$TEMPLATE_NAME"
+      # #291: after the delete above, so a failure here never deletes the template that passed its test.
+      - name: "dciab templates --replace with the template tokens: the exact one stops, the one with /vms replaces"
+        id: replace
+        env:
+          TEMPLATE_PAYLOAD: ${{ runner.temp }}/template-payload
+          TEMPLATE_EXACT_TOKEN_ID: ${{ secrets.TEMPLATE_EXACT_TOKEN_ID }}
+          TEMPLATE_EXACT_TOKEN_SECRET: ${{ secrets.TEMPLATE_EXACT_TOKEN_SECRET }}
+          TEMPLATE_REPLACE_TOKEN_ID: ${{ secrets.TEMPLATE_REPLACE_TOKEN_ID }}
+          TEMPLATE_REPLACE_TOKEN_SECRET: ${{ secrets.TEMPLATE_REPLACE_TOKEN_SECRET }}
+        run: hack/lab/template.sh replace
+      # Also when the job is cancelled during it (its own EXIT trap may not run then).
+      - name: Delete the --replace test's template
+        if: always() && steps.replace.outcome != 'skipped'
+        run: hack/lab/template.sh replace-cleanup

@@ -42,7 +42,7 @@ Settled for the offline site config (`site_config.py mgmt`):
 | Workflow | Kind | What it does | Task |
 | --- | --- | --- | --- |
 | `lab.yml` | entry, run by hand from the Actions tab | `run`: `template`, `cluster`, `mgmt` or `all`, in that order; `node-disk`: `build` (the recipe, built on the runner) or `pinned` (the published disk `bundle.lock` pins) | all |
-| `lab-template.yml` | reusable | build the node image (root), lay it out as an archive payload (`build/archive.py nodes --local-disk`; with `node-disk: pinned`, pull the pinned disk instead, as the full archive build does: `build/archive.py nodes --require-built`), publish it with `dciab templates` (the publisher token as the site's `templateImport` token) and again (it must be kept), test a 25G clone (growth, SELinux module, `guest-exec cloud-init status`, iSCSI, reboot); on a failure, the clone's cloud-init diagnosis before it is dropped | 0006 |
+| `lab-template.yml` | reusable | build the node image (root), lay it out as an archive payload (`build/archive.py nodes --local-disk`; with `node-disk: pinned`, pull the pinned disk instead, as the full archive build does: `build/archive.py nodes --require-built`), publish it with `dciab templates` (the publisher token as the site's `templateImport` token) and again (it must be kept), test a 25G clone (growth, SELinux module, `guest-exec cloud-init status`, iSCSI, reboot); on a failure, the clone's cloud-init diagnosis before it is dropped; then `dciab templates --replace` with the template tokens ([below](#the---replace-test-291)) | 0006 |
 | `lab-cluster.yml` | reusable | kind management cluster, `lab01` (3 control plane + 1 worker), Cilium, checks, replace a worker and a control plane node, scale the workers 1 → 0 → 1 (the general pool's count patched in the Cluster's topology: down first, so `lab01` never has more than its four VMs, and nothing checks the cluster while it has no worker), no permission failure in CAPMOX's logs, always clean up | 0003, 0008 |
 | `lab-mgmt.yml` | reusable | the offline VNet checked first ([above](#the-offline-vnet): the runner on it, `pve1`'s firewall), payload (cached by `bundle.lock`), the capmox token checked live (`validate --live`) and, in the lab only, for any privilege beyond `docs/PROXMOX.md` in its whole permission tree, and for each grant's propagate flag at its own path (`hack/lab/token_exact.py`; a propagate mismatch is a warning until a lab run shows the lab's tokens have none, #408), `dciab seed` twice, `dciab mgmt` with each step timed, MGMT manages itself, replace a node on MGMT, MGMT's nodes reach `pve1` on the VNet and nothing beyond it, re-run changes nothing, no permission failure in CAPMOX's logs, always clean up and check that nothing is left; MGMT on the offline VNet, and from the payload on, the offline proof (below) | 0007, 0008 |
 | `lab-appliance.yml` | on a push to `main` or by hand | build the bootstrap appliance's bootc image (no installer ISO) and check it | |
@@ -135,12 +135,29 @@ The check runs after the last step that uses DCiaB, also after a failed one, and
 
 A hosted runner is throwaway, so the expiry timer only matters while the job runs, and the job's timeout ends it first.
 
+## The `--replace` test (#291)
+
+`dciab templates` refuses to delete what is at `templateID` when the login couldn't create the new template there afterwards (`can_recreate`: Proxmox VE drops `/vms/<vmid>`'s ACLs with the VM, so a token made exactly to [docs/PROXMOX.md](../../docs/PROXMOX.md#the-node-templates-token) would be left with nothing there). The emulated e2e runs as `root@pam`, so only the lab checks that against the real `/access/permissions`. `lab-template.yml`'s last steps (`template.sh replace`), after its own template passed its test, from the payload the publish step kept (`TEMPLATE_PAYLOAD`), at `vmid.templateReplace` only:
+
+1. The `exact` token holds exactly the template grants for that VMID (`token_exact.py --template`: the whole tree, nothing more), then `dciab templates` with it publishes the template there, or keeps the one there. This is also the first run of a token made exactly to the template grants.
+2. The template's description is marked as another node disk's (its `sha256:` line), as a new archive's disk finds it, and `dciab templates --replace` with the `exact` token must fail with `can_recreate`'s refusal ("couldn't create the new template there afterwards", "Nothing was changed"), the template still there with the same config digest.
+3. `dciab templates --replace` with the `replace` token must delete it and publish a new one there: a template whose description holds the disk's sha256, with a new config digest.
+4. The VM at `vmid.templateReplace` is deleted with the publisher token, whatever happened (the script's exit trap, and `Delete the --replace test's template`, `if: always()`), but only when it is a DCiaB node template: anything else there is left, with a warning.
+
+**Before each run, one manual step.** Step 3 deletes the VM, and Proxmox VE removes `/vms/9099`'s ACLs with it, for the user and both tokens. The `replace` token keeps working (its `/vms` grant), but the `exact` token is left with nothing on `/vms/9099`, so the next run's step 1 fails, printing the line that restores it. As root on `pve1`:
+
+```console
+pveum acl modify /vms/9099 --users dciab-template@pve --tokens 'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0
+```
+
+No CI token may change permissions, so CI can't do this itself; it is the same step docs/TEMPLATES.md asks of a site that replaces its template with such a token.
+
 ## Environments, secrets and variables
 
 | Where | Reviewers | Used by | Secrets | Variables |
 | --- | --- | --- | --- | --- |
 | Repository | | the lab workflows | | `LAB_NETWORK` (below) |
-| Environment `lab-write` | TrevorBenson (each job waits for approval) | `lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml` | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET` (capmox), `JANITOR_TOKEN_ID/SECRET` (janitor: `cluster.sh sweep`) | `PVE_URL` (`https://192.168.186.11:8006`), `PVE_TLS_FINGERPRINT` |
+| Environment `lab-write` | TrevorBenson (each job waits for approval) | `lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml` | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET` (capmox), `JANITOR_TOKEN_ID/SECRET` (janitor: `cluster.sh sweep`), `TEMPLATE_EXACT_TOKEN_ID/SECRET` and `TEMPLATE_REPLACE_TOKEN_ID/SECRET` (the template tokens: `template.sh replace`) | `PVE_URL` (`https://192.168.186.11:8006`), `PVE_TLS_FINGERPRINT` |
 | Environment `lab-read` | none | nothing yet (meant for smoke checks and `validate --live`) | `PVE_TOKEN_ID/SECRET` (audit) | the same two |
 
 Both environments deploy from `main` only. Nothing here uses SSH to a Proxmox host.
@@ -153,15 +170,17 @@ One user and privilege-separated token per purpose, each with only the privilege
 | --- | --- | --- | --- |
 | capmox | `capmox@pve!dciab` | exactly [docs/PROXMOX.md](../../docs/PROXMOX.md), with `SDN.Use` (`DCiaBNetwork`) on both `/sdn/zones/localnetwork/vmbr0` (lab01) and `/sdn/zones/dciab/dcoff` (MGMT, the offline VNet); `token_exact.py` expects both (`--also-network`) | CAPMOX and `dciab mgmt`, the clusters (`lab-write`) |
 | publisher | `dciab-publisher@pve!ci` | the same as capmox, a separate identity | publish node templates, test clones (`lab-write`) |
+| template (exact) | `dciab-template@pve!exact` | exactly the node template token's grants in [docs/PROXMOX.md](../../docs/PROXMOX.md#the-node-templates-token) for `vmid.templateReplace` (roles `DCiaBTemplateNodes`, `DCiaBTemplateVM`, `DCiaBTemplateStorage`, `DCiaBTemplateUpload`, `DCiaBTemplateNetwork` on `/nodes`, `/vms/9099`, `/storage/pool0`, `/storage/local`, `/sdn/zones/localnetwork/vmbr0`) | `dciab templates` as a site's `templateImport` token; `--replace` must stop (`lab-write`) |
+| template (replace) | `dciab-template@pve!replace` | the same, and `DCiaBTemplateVM` on `/vms`, propagated (as the user) | `dciab templates --replace` must replace (`lab-write`) |
 | janitor | `dciab-janitor@pve!ci` | `VM.Audit,VM.Allocate,VM.PowerMgmt` on `/vms`; delete on `/storage/local`; free space on `/storage/pool0` | remove leftover CI VMs and `user-data-*.iso` (`lab-write`) |
 | audit | `dciab-audit@pve!ci` | `PVEAuditor` on `/` | read-only checks (`lab-read`) |
 | netadmin | `dciab-netadmin@pve!setup` | `PVESDNAdmin` on `/sdn`; `Sys.Audit,Sys.Modify` on `/nodes`; `PVEPoolAdmin` on `/pool` | one-time network setup (SDN, EVPN, pools); expires 2026-12-23; in no environment |
 
-Roles: `DCiaBNodes`, `DCiaBVMs`, `DCiaBStorage`, `DCiaBBootstrapISO`, `DCiaBNetwork`, `DCiaBJanitorVMs`, `DCiaBJanitorISO`, `DCiaBNetAdmin`. Other users and tokens on this Proxmox VE belong to other projects; leave them alone.
+Roles: `DCiaBNodes`, `DCiaBVMs`, `DCiaBStorage`, `DCiaBBootstrapISO`, `DCiaBNetwork`, `DCiaBTemplateNodes`, `DCiaBTemplateVM`, `DCiaBTemplateStorage`, `DCiaBTemplateUpload`, `DCiaBTemplateNetwork`, `DCiaBJanitorVMs`, `DCiaBJanitorISO`, `DCiaBNetAdmin`. Other users and tokens on this Proxmox VE belong to other projects; leave them alone.
 
 ## The lab's network settings
 
-The lab's fixed, non-secret addresses and IDs (the Proxmox node, storage and bridge, the node network, the VMID ranges CI may use, each cluster's VIP, node range and CIDRs, the site backup target, and the offline VNet's block, `offline`: its zone, VNet, subnet, `pve1`'s URL and the runner's address there, its backup target, DNS service addresses and MGMT's and INFRA's addresses) are one YAML document in the repository variable **`LAB_NETWORK`**. `.github/actions/lab-pve` writes it to `$RUNNER_TEMP/lab-network.yaml`, exports `LAB_NETWORK` with that path for the job's later steps, and checks it with `hack/lab/check-network.py`, which lists every key the scripts read and fails the job on a missing or mistyped one before anything is created. The scripts read it through `lab_get` (`hack/lab/pve.sh`); `site_config.py` and `cluster.sh values` read the same file.
+The lab's fixed, non-secret addresses and IDs (the Proxmox node, storage and bridge, the node network, the VMID ranges CI may use and the one VMID the `--replace` test uses (`vmid.templateReplace`, never handed out by `template.sh` otherwise), each cluster's VIP, node range and CIDRs, the site backup target, and the offline VNet's block, `offline`: its zone, VNet, subnet, `pve1`'s URL and the runner's address there, its backup target, DNS service addresses and MGMT's and INFRA's addresses) are one YAML document in the repository variable **`LAB_NETWORK`**. `.github/actions/lab-pve` writes it to `$RUNNER_TEMP/lab-network.yaml`, exports `LAB_NETWORK` with that path for the job's later steps, and checks it with `hack/lab/check-network.py`, which lists every key the scripts read and fails the job on a missing or mistyped one before anything is created. The scripts read it through `lab_get` (`hack/lab/pve.sh`); `site_config.py` and `cluster.sh values` read the same file.
 
 To run a script by hand, save the variable's value to a file and export `LAB_NETWORK=<file>`. `tests/fixtures/lab-network.yaml` is a stand-in with documentation addresses, for the hosted tests only.
 

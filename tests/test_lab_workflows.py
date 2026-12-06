@@ -362,10 +362,11 @@ FAKE_PVE = r'''
 set -euo pipefail
 PVE_NODE=pve; Q=/nodes/pve/qemu
 lab_log() { echo "== $*"; }
-lab_get() { case "$1" in vmid.template.first) echo 9000;; vmid.template.last) echo 9099;; esac; }
+lab_get() { case "$1" in vmid.template.first) echo 9000;; vmid.template.last) echo 9099;; vmid.templateReplace) echo 9005;; esac; }
 pve() {
   case "$1 $2" in
     "GET /cluster/resources?type=vm") echo '[{"vmid":9001,"node":"pve","name":"dciab-node-aaaaaaaaaaaa","template":1},
+      {"vmid":9005,"node":"pve","name":"dciab-node-dddddddddddd","template":1},
       {"vmid":9003,"node":"pve","template":1},{"vmid":9002,"node":"pve","name":"dciab-node-bbbbbbbbbbbb","template":0},
       {"vmid":9004,"node":"other","template":1},{"vmid":100,"node":"pve","template":1},
       {"vmid":9000,"node":"pve","name":"dciab-node-bbbbbbbbbbbb","template":0}]';;
@@ -373,6 +374,7 @@ pve() {
     "GET /nodes/pve/qemu/9001/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: aaaa\nfrom: x","template":1}';;
     "GET /nodes/pve/qemu/9003/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: cccc\n","template":1}';;
     "GET /nodes/pve/qemu/9002/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: bbbb\n","template":0}';;
+    "GET /nodes/pve/qemu/9005/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: dddd\n","template":1}';;
     "GET /nodes/pve/qemu/9004/config"|"GET /nodes/pve/qemu/100/config") echo '{"description":"sha256: cccc"}';;
     "DELETE "*) echo "DELETED $2" >&2; echo UPID;;
     *) return 1;;
@@ -389,7 +391,7 @@ echo "a=$(find_disk_template aaaa)"; echo "b=$(find_disk_template bbbb)"; echo "
 echo "d=$(find_disk_template dddd)"'''
     out = _bash(script).split()
     # Matched by the description's sha256 (a lagging /cluster/resources has no name for a new one),
-    # in CI's range on the node only.
+    # in CI's range on the node only, and never vmid.templateReplace (9005 here: the --replace test's).
     assert out == ["a=9001", "1", "b=9002", "0", "c=9003", "1", "d="]
 
 
@@ -1692,7 +1694,9 @@ def triggers_paths(workflow):
 # --- #257: every credential a lab job uses, up front -----------------------------------------
 
 CREDENTIALS = {
-    "lab-template.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID"],
+    "lab-template.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
+                         "TEMPLATE_EXACT_TOKEN_ID", "TEMPLATE_EXACT_TOKEN_SECRET", "TEMPLATE_REPLACE_TOKEN_ID",
+                         "TEMPLATE_REPLACE_TOKEN_SECRET"],
     "lab-cluster.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
                         "CAPMOX_TOKEN_SECRET", "JANITOR_TOKEN_ID", "JANITOR_TOKEN_SECRET"],
     "lab-mgmt.yml": ["PVE_URL", "PVE_TLS_FINGERPRINT", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "CAPMOX_TOKEN_ID",
@@ -2910,3 +2914,190 @@ def test_token_exact_accepts_both_lab_networks_and_nothing_more(tmp_path):
     for bad in (["--also-network", "vmbr0"], ["--also-network"]):
         assert subprocess.run(cli + bad, capture_output=True, text=True).returncode == 2
     assert '--also-network "localnetwork/$(lab_get proxmox.bridge)"' in _functions_in("mgmt.sh", "token")
+
+
+# --- #291: dciab templates --replace with the template tokens ---------------------------------
+
+def test_free_vmid_never_picks_the_replace_tests_vmid():
+    script = (ROOT / "hack" / "lab" / "pve.sh").read_text() + r'''
+pve() { echo '[{"vmid":9000},{"vmid":9001}]'; }
+pve_free_vmid 9000 9003 9002; pve_free_vmid 9000 9002
+'''
+    assert _bash(script).split() == ["9003", "9002"]
+    r = _run_lab((ROOT / "hack" / "lab" / "pve.sh").read_text() + "pve() { echo '[{\"vmid\":9000}]'; }\npve_free_vmid 9000 9001 9001\n")
+    assert r.returncode == 1 and "no free VMID between 9000 and 9001 (kept: 9001)" in r.stderr
+    text = (ROOT / "hack" / "lab" / "template.sh").read_text()
+    calls = re.findall(r"pve_free_vmid [^\n]*vmid\.template\.first[^\n]*", text)
+    assert len(calls) == 2 and all('"$(lab_get vmid.templateReplace)"' in c for c in calls), calls
+
+
+def test_check_network_keeps_the_replace_vmid_out_of_the_test_range():
+    cn = _check_network()
+    doc = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    assert doc["vmid"]["templateReplace"] == 9099 and cn.problems(doc) == []
+    doc["vmid"]["templateReplace"] = 9150
+    assert any(p.startswith("vmid.templateReplace: 9150") for p in cn.problems(doc))
+    del doc["vmid"]["templateReplace"]
+    assert "vmid.templateReplace: missing" in cn.problems(doc)
+
+
+def test_token_exact_template_mode_checks_the_template_grants(tmp_path):
+    import json
+    te = _token_exact()
+    px = dict(PX, templateID=9099)
+    tree = {g.path: {p: int(g.propagate) for p in g.privileges} for g in te.template_grants(px)}
+    assert sorted(tree) == ["/nodes", "/sdn/zones/localnetwork/vmbr0", "/storage/local", "/storage/pool0", "/vms/9099"]
+    perms, cfg = tmp_path / "perms.json", tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump({"spec": {"platform": {"proxmox": px}}}))
+    perms.write_text(json.dumps(tree))
+    cli = [sys.executable, str(ROOT / "hack/lab/token_exact.py"), str(perms), str(cfg), "dciab-template@pve!exact"]
+    assert subprocess.run(cli + ["--template"], capture_output=True, text=True).returncode == 0
+    assert subprocess.run(cli, capture_output=True, text=True).returncode == 1      # not CAPMOX's grants
+    # The replace token's extra DCiaBTemplateVM on /vms is beyond the exact grants.
+    tree["/vms"] = dict(tree["/vms/9099"])
+    perms.write_text(json.dumps(tree))
+    r = subprocess.run(cli + ["--template"], capture_output=True, text=True)
+    assert r.returncode == 1 and "extra on /vms: " in r.stderr
+    # What the last run's --replace leaves: nothing on /vms/9099.
+    del tree["/vms"], tree["/vms/9099"]
+    perms.write_text(json.dumps(tree))
+    r = subprocess.run(cli + ["--template"], capture_output=True, text=True)
+    assert r.returncode == 1 and "missing on /vms/9099" in r.stderr
+
+
+def test_lab_template_runs_the_replace_test_after_its_own_and_always_cleans_up():
+    steps = load("lab-template.yml")["jobs"]["template"]["steps"]
+    runs = [s.get("run", "") for s in steps]
+    i_delete = next(i for i, s in enumerate(steps) if s.get("name") == "Delete a template that failed its test")
+    i_replace = runs.index("hack/lab/template.sh replace")
+    i_cleanup = runs.index("hack/lab/template.sh replace-cleanup")
+    # After the failure-only delete, so a failed --replace test never deletes the template that passed.
+    assert i_delete < i_replace < i_cleanup == len(steps) - 1
+    assert "if" not in steps[i_replace]
+    assert steps[i_cleanup]["if"] == "always() && steps.replace.outcome != 'skipped'" and steps[i_replace]["id"] == "replace"
+    publish = next(s for s in steps if s.get("id") == "publish")
+    assert publish["env"]["TEMPLATE_PAYLOAD"] == steps[i_replace]["env"]["TEMPLATE_PAYLOAD"] == "${{ runner.temp }}/template-payload"
+    # The template tokens are on the credentials check and the --replace test only.
+    job = load("lab-template.yml")["jobs"]["template"]
+    assert not any(k.startswith("TEMPLATE_") for k in job["env"])
+    for s in steps:
+        if any(k.startswith("TEMPLATE_EXACT") for k in s.get("env", {})):
+            assert s.get("name") == "Every credential this job uses is set" or s.get("id") == "replace", s.get("name")
+
+
+def _replace_test(tmp_path, **env):
+    """template.sh replace_test with a fake Proxmox (VM 9099's state in files), a fake dciab that
+    acts as dciab templates does for each token, and the real token_exact.py."""
+    import json
+    work = tmp_path / "root"
+    (work / "hack" / "lab").mkdir(parents=True)
+    for f in ("token_exact.py",):
+        (work / "hack" / "lab" / f).symlink_to(ROOT / "hack" / "lab" / f)
+    (work / "lib").symlink_to(ROOT / "lib")
+    state = tmp_path / "state"
+    state.write_text(env.pop("START", "none"))
+    (tmp_path / "digest").write_text("1")
+    payload = tmp_path / "payload"
+    (payload / "nodes").mkdir(parents=True)
+    sha = "ab" * 32
+    (payload / "nodes" / "nodes.yaml").write_text(yaml.safe_dump({"disks": [{"sha256": sha}]}))
+    px = dict(PX, templateID=9099)
+    tree = {g.path: {p: int(g.propagate) for p in g.privileges} for g in _token_exact().template_grants(px)}
+    if env.pop("NO_VM_ACL", ""):
+        del tree["/vms/9099"]
+    (tmp_path / "tree.json").write_text(json.dumps(tree))
+    # dciab templates, as the product answers each case (lib/dciab_templates/publish.py).
+    (work / "dciab").write_text(r'''#!/bin/bash
+cfg="$2"; st="$(cat "$STATE")"; replace=""; [[ " $* " == *" --replace "* ]] && replace=1
+tok="$(sed -n 's/.*tokenID: //p' "$cfg" | tail -1)"
+echo "DCIAB $tok ${replace:+--replace}" >> "$LOG"
+if [[ -z "$replace" ]]; then
+  case "$st" in none) echo ours > "$STATE"; echo "template 9099 on pve: published";;
+                ours) echo "  template 9099 on pve holds this disk: kept"; echo "template 9099 on pve: kept";;
+                *) echo "dciab templates: VM 9099 is a template of another DCiaB node disk. Nothing was changed." >&2; exit 1;; esac
+  exit 0
+fi
+if [[ "$tok" == *exact && -z "${EXACT_REPLACES:-}" ]]; then
+  echo "dciab templates: VM 9099 (x) on pve is a template of another DCiaB node disk, and would be deleted, but this login couldn't create the new template there afterwards: it holds ... Nothing was changed." >&2; exit 1
+fi
+[[ -z "${REPLACE_FAILS:-}" ]] || { echo "dciab templates: upload failed" >&2; exit 1; }
+echo "  --replace: deleting VM 9099 (x) on pve (a template of another DCiaB node disk)"
+echo ours > "$STATE"; echo $(( $(cat "$DIGEST") + 1 )) > "$DIGEST"
+echo "template 9099 on pve: published"
+''')
+    (work / "dciab").chmod(0o755)
+    fakes = r'''set -euo pipefail
+. hack/lab/pve.sh
+PVE_NODE=pve; Q=/nodes/pve/qemu
+sudo() { if [[ "$1" == --preserve-env=* ]]; then shift; fi; "$@"; }
+ssh-keygen() { : > "${*: -1}"; : > "${*: -1}.pub"; }
+task() { :; }
+pve_init() { :; }
+lab_site_config() { printf 'spec:\n  platform:\n    proxmox:\n      storage: pool0\n      bridge: vmbr0\n      templateID: %s\n      templateImport:\n        credentials:\n          tokenID: %s\n' "$2" "$PVE_TOKEN_ID"; }
+pve() {
+  local st; st="$(cat "$STATE")"
+  case "$1 $2" in
+    "GET /access/permissions") cat "$TREE";;
+    "GET $Q/9099/config")
+      case "$st" in
+        none) return 22;;
+        ours) printf '{"template":1,"name":"dciab-node-abab","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: %s\\n"}\n' "$(cat "$DIGEST")" "$SHA";;
+        stale) printf '{"template":1,"name":"dciab-node-abab","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: 000\\n"}\n' "$(cat "$DIGEST")";;
+      esac;;
+    "PUT $Q/9099/config") echo stale > "$STATE"; echo $(( $(cat "$DIGEST") + 1 )) > "$DIGEST";;
+    "DELETE $Q/9099?purge=1&destroy-unreferenced-disks=1") echo none > "$STATE"; echo "DELETED 9099" >> "$LOG"; echo UPID;;
+    *) echo "unexpected pve $*" >&2; return 1;;
+  esac
+}
+''' + f'HERE="{work}/hack/lab"\n' + _functions("payload_sha", "replace_test", "run_templates", "template_holds") \
+        + _functions_in("template.sh", "replace_cleanup") \
+        + (ROOT / "hack/lab/template.sh").read_text().split("\nexact_token_tree() (", 1)[1].split("\n)\n", 1)[0].join(
+            ["exact_token_tree() (", "\n)\n"]) + 'REPLACE_WORK=""\nreplace_test\n'
+    log = tmp_path / "log"
+    log.touch()
+    base = {"STATE": str(state), "DIGEST": str(tmp_path / "digest"), "TREE": str(tmp_path / "tree.json"), "SHA": sha,
+            "LOG": str(log), "TEMPLATE_PAYLOAD": str(payload), "PVE_TOKEN_ID": "pub@pve!ci",
+            "TEMPLATE_EXACT_TOKEN_ID": "dciab-template@pve!exact", "TEMPLATE_EXACT_TOKEN_SECRET": "e",
+            "TEMPLATE_REPLACE_TOKEN_ID": "dciab-template@pve!replace", "TEMPLATE_REPLACE_TOKEN_SECRET": "r"}
+    r = _run_lab(fakes, **base, **env)
+    return r, log.read_text().splitlines(), state.read_text().strip()
+
+
+def test_replace_test_exact_stops_then_replace_replaces_then_cleans_up(tmp_path):
+    r, log, state = _replace_test(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log == ["DCIAB dciab-template@pve!exact ", "DCIAB dciab-template@pve!exact --replace",
+                   "DCIAB dciab-template@pve!replace --replace", "DELETED 9099"], log
+    assert "the exact token stopped before deleting: template 9099 unchanged" in r.stdout
+    assert "VM 9099 is a new template holding sha256" in r.stdout
+    assert state == "none"                              # the EXIT trap deleted it
+    # An existing template of this disk is kept, not published again.
+    r, log, _ = _replace_test(tmp_path / "kept", START="ours")
+    assert r.returncode == 0 and "template 9099 on pve: kept" in r.stdout, r.stderr
+
+
+@pytest.mark.parametrize("env,why", [
+    ({"NO_VM_ACL": "1"}, "pveum acl modify /vms/9099 --users dciab-template@pve --tokens "
+                         "'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0"),
+    ({"EXACT_REPLACES": "1"}, "--replace with the exact token succeeded"),
+    ({"REPLACE_FAILS": "1"}, "--replace with the replace token failed"),
+    ({"START": "stale"}, "dciab templates with the exact token failed"),
+])
+def test_replace_test_fails_saying_why_and_still_cleans_up(tmp_path, env, why):
+    r, log, state = _replace_test(tmp_path, **env)
+    assert r.returncode == 1 and why in r.stderr, r.stdout + r.stderr
+    # Always deleted, whatever failed; the missing ACL fails before anything is made.
+    assert state == "none" and ("DELETED 9099" in log) is ("NO_VM_ACL" not in env), log
+    assert not any(l.startswith("DCIAB") for l in log) or "NO_VM_ACL" not in env
+
+
+def test_replace_cleanup_leaves_a_vm_that_isnt_dciabs():
+    script = (ROOT / "hack/lab/pve.sh").read_text() + r'''
+Q=/nodes/pve/qemu
+pve() { case "$1" in GET) echo '{"name":"someones-vm","description":"mine"}';; DELETE) echo "DELETED" >&2;; esac; }
+task() { :; }
+REPLACE_WORK=""
+''' + _functions_in("template.sh", "replace_cleanup") + "replace_cleanup\n"
+    r = _run_lab(script)
+    assert r.returncode == 0 and "::warning::VM 9099 isn't a DCiaB node template: left alone" in r.stdout
+    assert "DELETED" not in r.stderr

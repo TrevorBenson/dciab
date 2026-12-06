@@ -10,6 +10,11 @@
 #   hack/lab/template.sh test NAME                  clone, grow, boot, check, reboot, delete; on a failure, print
 #                                                   the clone's cloud-init state before it is deleted
 #   hack/lab/template.sh delete NAME                delete a template (by name)
+#   hack/lab/template.sh replace                    #291: dciab templates --replace with the template tokens
+#                                                   (TEMPLATE_EXACT_TOKEN_*, TEMPLATE_REPLACE_TOKEN_*) at
+#                                                   vmid.templateReplace, from TEMPLATE_PAYLOAD (kept by dciab
+#                                                   when set); deletes that VM at the end
+#   hack/lab/template.sh replace-cleanup            delete the VM at vmid.templateReplace, if it's DCiaB's
 #
 # Environment: PVE_* (hack/lab/pve.sh: the publisher token, which `dciab` gets as the site's
 # templateImport token), CAPMOX_TOKEN_ID (the site's CAPMOX token ID; dciab templates never
@@ -79,7 +84,7 @@ publish() {
   [[ -z "$existing" ]] || lab_die "a VM or template called $name already exists"
   pve GET "/storage/$IMPORT" | jq -e '.content | split(",") | index("import")' >/dev/null \
     || lab_die "storage '$IMPORT' does not allow the content type 'import'. One-time fix, as a Proxmox admin: pvesm set $IMPORT --content <current list>,import"
-  vmid="$(pve_free_vmid "$(lab_get vmid.template.first)" "$(lab_get vmid.template.last)")"
+  vmid="$(pve_free_vmid "$(lab_get vmid.template.first)" "$(lab_get vmid.template.last)" "$(lab_get vmid.templateReplace)")"
   IMPORT_FILE="$name.qcow2"; file="$IMPORT_FILE"
   lab_log "upload $disk as $IMPORT:import/$file"
   # The disk goes up in this one call: give it 30 minutes, not pve's 2.
@@ -105,11 +110,13 @@ publish() {
 # Proxmox VE already runs (templateImport: the publisher token). Run twice: the second must keep it.
 # find_disk_template SHA256: the VMID in CI's template range on $PVE_NODE whose description holds
 # this disk's sha256 (what dciab templates writes), lowest first; "VMID template" (1 or 0), or nothing.
+# Never vmid.templateReplace: that one is the --replace test's (replace_test), deleted after it.
 find_disk_template() {
   local sha="$1" id conf
   for id in $(pve GET "/cluster/resources?type=vm" | jq -r --arg node "$PVE_NODE" \
       --argjson first "$(lab_get vmid.template.first)" --argjson last "$(lab_get vmid.template.last)" \
-      '[.[] | select(.node == $node and .vmid >= $first and .vmid <= $last) | .vmid] | sort | .[]'); do
+      --argjson kept "$(lab_get vmid.templateReplace)" \
+      '[.[] | select(.node == $node and .vmid >= $first and .vmid <= $last and .vmid != $kept) | .vmid] | sort | .[]'); do
     conf="$(pve GET "$Q/$id/config" 2>/dev/null)" || continue
     if jq -e --arg line "sha256: $sha" '(.description // "") | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | index($line)' \
         >/dev/null <<<"$conf"; then
@@ -131,23 +138,26 @@ dciab_publish_cleanup() {
 }
 
 dciab_publish() {
-  local disk="${1:?disk, or --pinned}" cfg name sha found root
+  local disk="${1:?disk, or --pinned}" cfg name sha found root payload
   [[ "$disk" == --pinned || -f "$disk" ]] || lab_die "no such file: $disk"
   root="$(cd "$HERE/../.." && pwd)"
   PUB_WORK="$(mktemp -d)"; local work="$PUB_WORK"; mkdir -p "$work/site"
   trap dciab_publish_cleanup EXIT
+  # TEMPLATE_PAYLOAD keeps the payload for a later step of the job (replace_test); the job's
+  # $RUNNER_TEMP goes with the job. Else it goes with the work folder.
+  payload="${TEMPLATE_PAYLOAD:-$work/payload}"
+  [[ -z "${TEMPLATE_PAYLOAD:-}" ]] || rm -rf "${TEMPLATE_PAYLOAD:?}"
   if [[ "$disk" == --pinned ]]; then
     # The published disk, as the full archive build takes it: pulled by digest and checked against
     # bundle.lock's sha256. The packages are public, so oras pulls anonymously, from an empty
     # config of its own: a saved GHCR login holds an expired token, refused even for a public
     # package (#299).
     mkdir -p "$work/docker"; echo '{}' > "$work/docker/config.json"
-    DOCKER_CONFIG="$work/docker" python3 "$root/build/archive.py" nodes --out "$work/payload" --require-built >&2
+    DOCKER_CONFIG="$work/docker" python3 "$root/build/archive.py" nodes --out "$payload" --require-built >&2
   else
-    python3 "$root/build/archive.py" nodes --out "$work/payload" --local-disk "proxmox=$disk" >&2
+    python3 "$root/build/archive.py" nodes --out "$payload" --local-disk "proxmox=$disk" >&2
   fi
-  sha="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["disks"][0]["sha256"])' \
-    "$work/payload/nodes/nodes.yaml")"
+  sha="$(payload_sha "$payload")"
   name="dciab-node-${sha:0:12}"
   # The same disk as an earlier run: its template's VMID, so dciab templates keeps it (or finishes
   # it) instead of a second template with the same name at a new VMID.
@@ -157,7 +167,7 @@ dciab_publish() {
     [[ "${found#* }" == 1 ]] && PUB_REUSED=1
     lab_log "VM $PUB_VMID already holds this disk ($name): using it" >&2
   else
-    PUB_VMID="$(pve_free_vmid "$(lab_get vmid.template.first)" "$(lab_get vmid.template.last)")"
+    PUB_VMID="$(pve_free_vmid "$(lab_get vmid.template.first)" "$(lab_get vmid.template.last)" "$(lab_get vmid.templateReplace)")"
   fi
   local vmid="$PUB_VMID"
   ssh-keygen -q -t ed25519 -N '' -f "$work/admin-key" >/dev/null
@@ -169,7 +179,7 @@ dciab_publish() {
   export DCIAB_PVE_TOKEN="${CAPMOX_TOKEN_SECRET:-}" DCIAB_TEMPLATE_TOKEN="$PVE_TOKEN_SECRET"
   # shellcheck disable=SC2054  # sudo's --preserve-env takes a comma-separated list
   local run=(sudo --preserve-env=DCIAB_PVE_TOKEN,DCIAB_TEMPLATE_TOKEN "$root/dciab" templates "$cfg"
-             --state "$work/state" --payload "$work/payload")
+             --state "$work/state" --payload "$payload")
   # Any failure from here on exits through dciab_publish_cleanup (the EXIT trap).
   "${run[@]}" >&2 || lab_die "dciab templates failed"
   lab_log "dciab templates again: the template must be kept" >&2
@@ -182,6 +192,132 @@ dciab_publish() {
     || lab_die "VM $vmid isn't a template called $name"
   PUB_DONE=1
   echo "$name"
+}
+
+# payload_sha PAYLOAD: the Proxmox VE node disk's sha256, as the payload's nodes.yaml lists it.
+payload_sha() {
+  python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["disks"][0]["sha256"])' "$1/nodes/nodes.yaml"
+}
+
+# #291: dciab templates --replace against the real /access/permissions, with two tokens made to
+# docs/PROXMOX.md's template grants for vmid.templateReplace (one user, dciab-template@pve):
+# TEMPLATE_EXACT_TOKEN_* has exactly those grants, TEMPLATE_REPLACE_TOKEN_* has DCiaBTemplateVM on
+# /vms, propagated, as well. From the payload the publish step kept (TEMPLATE_PAYLOAD):
+#   1. the exact token holds exactly template_grants (token_exact.py --template), then publishes
+#      the template at vmid.templateReplace (or keeps the one there);
+#   2. the template is marked as another node disk's (its description's sha256), as a new
+#      archive finds it; --replace with the exact token must stop before deleting anything
+#      (can_recreate: Proxmox VE drops /vms/<vmid>'s ACLs with the VM), the template unchanged;
+#   3. --replace with the replace token deletes it and publishes a new one there;
+#   4. the VM at vmid.templateReplace is deleted, always (replace_cleanup, also its own step).
+# Proxmox VE drops the tokens' /vms/<vmid> ACLs when step 3 deletes the VM, so the exact token's
+# must be set again before the next run (step 1 says how; hack/lab/README.md).
+replace_test() {
+  local root vmid payload sha work cfg out before after rc
+  root="$(cd "$HERE/../.." && pwd)"
+  : "${TEMPLATE_EXACT_TOKEN_ID:?}" "${TEMPLATE_EXACT_TOKEN_SECRET:?}" "${TEMPLATE_REPLACE_TOKEN_ID:?}" "${TEMPLATE_REPLACE_TOKEN_SECRET:?}"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    echo "::add-mask::$TEMPLATE_EXACT_TOKEN_SECRET"; echo "::add-mask::$TEMPLATE_REPLACE_TOKEN_SECRET"
+  fi
+  vmid="$(lab_get vmid.templateReplace)"
+  payload="${TEMPLATE_PAYLOAD:?set TEMPLATE_PAYLOAD to the payload the publish step kept}"
+  [[ -s "$payload/nodes/nodes.yaml" ]] || lab_die "no payload at $payload: the publish step makes it"
+  sha="$(payload_sha "$payload")"
+  REPLACE_WORK="$(mktemp -d)"; work="$REPLACE_WORK"
+  trap replace_cleanup EXIT
+  ssh-keygen -q -t ed25519 -N '' -f "$work/admin-key" >/dev/null
+
+  lab_log "1. the exact token ($TEMPLATE_EXACT_TOKEN_ID) holds exactly docs/PROXMOX.md's template grants for $vmid"
+  cfg="$work/exact.yaml"
+  ( PVE_TOKEN_ID="$TEMPLATE_EXACT_TOKEN_ID"; lab_site_config templates "$vmid" "$work/admin-key.pub" ) > "$cfg" \
+    || lab_die "can't write the exact token's site config"
+  exact_token_tree > "$work/exact-perms.json" \
+    || lab_die "can't read $TEMPLATE_EXACT_TOKEN_ID's own permissions (GET /access/permissions)"
+  if ! out="$(python3 "$HERE/token_exact.py" "$work/exact-perms.json" "$cfg" "$TEMPLATE_EXACT_TOKEN_ID" --template 2>&1)"; then
+    echo "$out" >&2
+    if grep -q "missing on /vms/$vmid" <<<"$out"; then
+      lab_die "$TEMPLATE_EXACT_TOKEN_ID has nothing on /vms/$vmid: Proxmox VE drops a VM's ACLs when it deletes the VM, as the last run's --replace did. Set them again, as root on $PVE_NODE: pveum acl modify /vms/$vmid --users ${TEMPLATE_EXACT_TOKEN_ID%%!*} --tokens '$TEMPLATE_EXACT_TOKEN_ID,$TEMPLATE_REPLACE_TOKEN_ID' --roles DCiaBTemplateVM --propagate 0 (hack/lab/README.md)"
+    fi
+    lab_die "$TEMPLATE_EXACT_TOKEN_ID doesn't hold exactly docs/PROXMOX.md's template grants (above)"
+  fi
+  echo "$out"
+  out="$(run_templates "$cfg" "$TEMPLATE_EXACT_TOKEN_SECRET")" || { echo "$out" >&2; lab_die "dciab templates with the exact token failed"; }
+  echo "$out"
+  grep -Eq "^template $vmid on $PVE_NODE: (published|kept)$" <<<"$out" || lab_die "dciab templates didn't publish or keep template $vmid"
+  template_holds "$vmid" "$sha" || lab_die "VM $vmid isn't a template holding this disk (sha256 $sha)"
+
+  lab_log "2. marked as another node disk's, --replace with the exact token must stop before deleting it"
+  pve PUT "$Q/$vmid/config" --data-urlencode "description=$(printf 'DCiaB node template (dciab templates). Do not edit.\nsha256: %064d\nfrom: hack/lab/template.sh replace (#291): marked as another disk' 0)" >/dev/null
+  before="$(pve GET "$Q/$vmid/config")"
+  rc=0; out="$(run_templates "$cfg" "$TEMPLATE_EXACT_TOKEN_SECRET" --replace)" || rc=$?
+  echo "$out"
+  (( rc != 0 )) || lab_die "--replace with the exact token succeeded: it should have stopped before deleting VM $vmid"
+  if ! { grep -q "couldn't create the new template there afterwards" <<<"$out" && grep -q "Nothing was changed" <<<"$out"; }; then
+    lab_die "--replace with the exact token failed, but not with can_recreate's refusal (above)"
+  fi
+  after="$(pve GET "$Q/$vmid/config")" || lab_die "VM $vmid is gone: --replace with the exact token deleted it"
+  [[ "$(jq -r .digest <<<"$after")" == "$(jq -r .digest <<<"$before")" && "$(jq -r '.template // 0' <<<"$after")" == 1 ]] \
+    || lab_die "VM $vmid changed although --replace with the exact token stopped"
+  echo "the exact token stopped before deleting: template $vmid unchanged (digest $(jq -r .digest <<<"$after"))"
+
+  lab_log "3. --replace with the replace token ($TEMPLATE_REPLACE_TOKEN_ID) replaces it"
+  cfg="$work/replace.yaml"
+  ( PVE_TOKEN_ID="$TEMPLATE_REPLACE_TOKEN_ID"; lab_site_config templates "$vmid" "$work/admin-key.pub" ) > "$cfg" \
+    || lab_die "can't write the replace token's site config"
+  out="$(run_templates "$cfg" "$TEMPLATE_REPLACE_TOKEN_SECRET" --replace)" || { echo "$out" >&2; lab_die "--replace with the replace token failed"; }
+  echo "$out"
+  if ! { grep -q -- "--replace: deleting VM $vmid" <<<"$out" && grep -qx "template $vmid on $PVE_NODE: published" <<<"$out"; }; then
+    lab_die "--replace with the replace token didn't delete and publish template $vmid"
+  fi
+  after="$(pve GET "$Q/$vmid/config")" || lab_die "no VM $vmid after --replace"
+  [[ "$(jq -r .digest <<<"$after")" != "$(jq -r .digest <<<"$before")" ]] || lab_die "VM $vmid's config didn't change"
+  template_holds "$vmid" "$sha" || lab_die "VM $vmid isn't a template holding this disk (sha256 $sha) after --replace"
+  echo "--replace: VM $vmid is a new template holding sha256 $sha"
+}
+
+# run_templates CONFIG SECRET [--replace]: dciab templates as root with CONFIG (its templateImport
+# token's secret through the environment, never a command line); its output on stdout.
+run_templates() {
+  local cfg="$1" secret="$2" root; shift 2
+  root="$(cd "$HERE/../.." && pwd)"
+  # shellcheck disable=SC2054  # sudo's --preserve-env takes a comma-separated list
+  DCIAB_PVE_TOKEN="${CAPMOX_TOKEN_SECRET:-}" DCIAB_TEMPLATE_TOKEN="$secret" \
+    sudo --preserve-env=DCIAB_PVE_TOKEN,DCIAB_TEMPLATE_TOKEN "$root/dciab" templates "$cfg" \
+    --state "$REPLACE_WORK/state" --payload "$TEMPLATE_PAYLOAD" "$@" 2>&1
+}
+
+# template_holds VMID SHA256: VMID on $PVE_NODE is a template whose description holds SHA256.
+template_holds() {
+  pve GET "$Q/$1/config" | jq -e --arg line "sha256: $2" \
+    '(.template // 0) == 1 and ((.description // "") | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | index($line))' >/dev/null
+}
+
+# exact_token_tree: the exact template token's own effective permissions, the whole tree, read
+# with that token (a subshell: pve_init's lab_die and the token stay in it; its ::add-mask:: line
+# goes to stderr, outside the tree).
+exact_token_tree() (
+  # shellcheck disable=SC2034  # read by pve_init and pve (hack/lab/pve.sh)
+  local PVE_TOKEN_ID="$TEMPLATE_EXACT_TOKEN_ID" PVE_TOKEN_SECRET="$TEMPLATE_EXACT_TOKEN_SECRET"
+  pve_init >&2
+  lab_retry_once pve GET /access/permissions
+)
+
+# The --replace test's VM, always: vmid.templateReplace is deleted (with the publisher token,
+# which holds VM.Allocate on /vms) when it's a DCiaB node template or VM, and left alone, with
+# a warning, when it's anything else.
+REPLACE_WORK=""
+replace_cleanup() {
+  local vmid conf
+  [[ -z "$REPLACE_WORK" ]] || sudo rm -rf "$REPLACE_WORK"
+  REPLACE_WORK=""
+  vmid="$(lab_get vmid.templateReplace)"
+  conf="$(pve GET "$Q/$vmid/config" 2>/dev/null)" || { echo "no VM $vmid to clean up"; return 0; }
+  if ! jq -e '((.name // "") | startswith("dciab-node-")) or ((.description // "") | contains("dciab templates"))' >/dev/null <<<"$conf"; then
+    echo "::warning::VM $vmid isn't a DCiaB node template: left alone (vmid.templateReplace must be kept for hack/lab/template.sh replace)"
+    return 0
+  fi
+  lab_log "deleting VM $vmid (the --replace test's)"
+  task "$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" 600
 }
 
 # SSH to the clone with a throwaway key; the key never leaves the runner.
@@ -255,5 +391,7 @@ case "${1:-}" in
   publish) shift; publish "$@" ;;
   test) shift; test_template "$@" ;;
   delete) shift; delete_template "$@" ;;
-  *) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  replace) replace_test ;;
+  replace-cleanup) replace_cleanup ;;
+  *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

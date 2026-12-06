@@ -27,6 +27,7 @@ REQUIRED = {
     "vmid.template.last": int,
     "vmid.test.first": int,
     "vmid.test.last": int,
+    "vmid.templateReplace": int,      # #291: dciab templates --replace with the template tokens, only here
     "testVM.ip": "ip",
     "clusters.lab01.apiVIP": "ip",
     "clusters.lab01.nodeIPRange": str,
@@ -116,6 +117,9 @@ def problems(doc) -> list:
         out.append(f"vmid: template {t0}-{t1} and test {s0}-{s1} must be in order, apart, and within 900-9899")
     if _get(doc, "clusters.lab01") != _get(doc, "clusters.mgmt"):
         out.append("clusters: lab01 and mgmt must be the same addresses (they never run at the same time)")
+    r = _get(doc, "vmid.templateReplace")
+    if not 900 <= r < 9900 or s0 <= r <= s1:
+        out.append(f"vmid.templateReplace: {r} must be within 900-9899 and outside the test range {s0}-{s1}")
     out += _offline_problems(doc)
     return out
 
