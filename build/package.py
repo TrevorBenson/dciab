@@ -55,7 +55,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 import archive  # noqa: E402
 from archive import ArchiveError, Runner, replace_dir, sha256_file, staging  # noqa: E402
 from dciab_archive import verify as verify_mod  # noqa: E402
-from dciab_archive.verify import MANIFEST, SIGNATURE, manifest_text  # noqa: E402
+from dciab_archive.verify import MANIFEST, SIGNATURE, is_program, manifest_text  # noqa: E402
 
 # The allowlist: everything the archive carries from this repository, relative to its
 # root. Nothing else ships. Each entry is something the shipped dciab reads at run time,
@@ -441,7 +441,7 @@ def write_tar(dest: Path, prefix: str, files: Dict[str, Path], mtime: int) -> No
                 continue
             st = path.stat()
             with path.open("rb") as f:
-                tar.addfile(tar_info(name, mtime, st.st_size, bool(st.st_mode & 0o111)), f)
+                tar.addfile(tar_info(name, mtime, st.st_size, is_program(path)), f)
     os.replace(tmp, dest)
 
 

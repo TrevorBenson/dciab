@@ -216,14 +216,12 @@ def archive_files(source: Path) -> Dict[str, str]:
 
 
 def archive_mode(src: Path) -> int:
-    """The mode a copied archive file gets: 0755 for a program (an ELF binary or a script with
-    a #! line), 0644 for anything else, as the archive's own tar sets them (build/package.py).
-    Never the source's mode: a stick's exFAT or FAT partition has no Unix modes, so its files
-    read as whatever the mount's fmask says (0600 on the appliance, #442), and copying that
-    would leave dciab, lib/steps and payload/bin unable to run."""
-    with src.open("rb") as f:
-        head = f.read(4)
-    return 0o755 if head == b"\x7fELF" or head[:2] == b"#!" else 0o644
+    """The mode a copied archive file gets, the one the archive's own tar gives it: 0755 for a
+    program (verify.is_program), 0644 for anything else. Never the source's mode: a stick's exFAT
+    or FAT partition has no Unix modes, so its files read as whatever the mount's fmask says
+    (0600 on the appliance, #442), and copying that would leave dciab, lib/steps and payload/bin
+    unable to run."""
+    return 0o755 if verify_mod.is_program(src) else 0o644
 
 
 def same_file(src: Path, dst: Path, sha: str) -> bool:
