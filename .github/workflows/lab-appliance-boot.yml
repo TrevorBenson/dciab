@@ -1,0 +1,103 @@
+name: lab appliance boot
+
+# Reusable: the bootstrap appliance from the DCiaB USB to a reboot without it, on a Secure Boot VM
+# on the lab's Proxmox VE, through the API only (issue #247; handoff tasks 0005, 0009 and 0014,
+# and #165's and #81's checks). Run it from lab.yml (run: appliance, or all).
+#   1. The appliance's installer ISO (images/bootstrap-bootc/build.sh), a small archive (the Day 0
+#      images, binaries, charts, providers; unsigned), the stick's dciab.yaml (site_config.py
+#      appliance: spec.hypervisors, so the full services pod), then the USB image
+#      (images/usb/build.sh) in a throwaway container that has parted, with the config and the
+#      archive on its DCIAB partition.
+#   2. Secure Boot vars: Proxmox VE's Microsoft-enrolled OVMF vars with Ventoy's CA added to db
+#      (handoff 0015, method a), so Ventoy runs with Secure Boot enforced and no MokManager.
+#   3. A VM (q35, OVMF with those vars, x86-64-v3, the stick and a blank work disk with its serial,
+#      on the lab bridge at testVM.ip); Ventoy's menu through sendkey; the unattended install.
+#   4. Checks: Secure Boot, first boot from dciab.yaml, SELinux, graphroot labels, no denials,
+#      dciab media and its storage move on a second filesystem, dciab services (DNS, NTP, HTTP),
+#      dciab seed --until pki; a reboot through the API (the pod, the addresses, the state and the
+#      CA unchanged, a seed rerun changes nothing, #81's reapply); then a boot without the stick.
+#   5. report.json as an artifact; the VM and the uploads are always deleted.
+# The caller sets the concurrency group. The appliance token (APPLIANCE_TOKEN_*, lab-write) is the
+# job's only Proxmox credential: hack/lab/README.md lists its grants.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  appliance:
+    runs-on: [self-hosted, dciab-lab]
+    environment: lab-write
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    # The appliance token only reaches the steps that call the Proxmox API (lab-pve gets it as
+    # inputs): the builds, the checks over SSH and the report never see it.
+    env:
+      PVE_URL: ${{ vars.PVE_URL }}
+      PVE_TLS_FINGERPRINT: ${{ vars.PVE_TLS_FINGERPRINT }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: ./.github/actions/lab-pve
+        with:
+          network: ${{ vars.LAB_NETWORK }}
+          url: ${{ vars.PVE_URL }}
+          fingerprint: ${{ vars.PVE_TLS_FINGERPRINT }}
+          token-id: ${{ secrets.APPLIANCE_TOKEN_ID }}
+          token-secret: ${{ secrets.APPLIANCE_TOKEN_SECRET }}
+      # Every credential the job uses, before it touches the lab (#257).
+      - name: Every credential this job uses is set
+        env:
+          APPLIANCE_TOKEN_ID: ${{ secrets.APPLIANCE_TOKEN_ID }}
+          APPLIANCE_TOKEN_SECRET: ${{ secrets.APPLIANCE_TOKEN_SECRET }}
+        run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT APPLIANCE_TOKEN_ID APPLIANCE_TOKEN_SECRET
+      - name: Build the appliance's installer ISO (root, rootful podman)
+        run: sudo images/bootstrap-bootc/build.sh
+      - name: A small archive for the stick (Day 0 images, binaries, charts, providers; unsigned)
+        run: hack/lab/appliance.sh archive
+      - name: The stick's dciab.yaml, an admin key and two age identities (kept in RUNNER_TEMP)
+        run: hack/lab/appliance.sh site
+      - name: The USB image, in a container with parted; the config and the archive on DCIAB
+        run: hack/lab/appliance.sh stick
+      - name: Secure Boot vars (Microsoft's keys, plus Ventoy's CA in db)
+        run: hack/lab/appliance.sh vars
+      - name: Create the VM, choose the installer in Ventoy's menu, wait for the installed appliance
+        id: up
+        env:
+          APPLIANCE_TOKEN_ID: ${{ secrets.APPLIANCE_TOKEN_ID }}
+          APPLIANCE_TOKEN_SECRET: ${{ secrets.APPLIANCE_TOKEN_SECRET }}
+        run: hack/lab/appliance.sh up
+      # The checks run once the VM was created, also after a failed check, so one run shows all.
+      - name: First boot, dciab media (and #165's storage move), dciab services, dciab seed --until pki
+        if: ${{ !cancelled() && steps.up.outcome != 'skipped' }}
+        run: hack/lab/appliance.sh checks
+      - name: Reboot through the API; the services, the state and the CA come back (0014, 0009, #81)
+        if: ${{ !cancelled() && steps.up.outcome != 'skipped' }}
+        env:
+          APPLIANCE_TOKEN_ID: ${{ secrets.APPLIANCE_TOKEN_ID }}
+          APPLIANCE_TOKEN_SECRET: ${{ secrets.APPLIANCE_TOKEN_SECRET }}
+        run: hack/lab/appliance.sh reboot
+      - name: Detach the stick and boot; the appliance runs from its copy
+        if: ${{ !cancelled() && steps.up.outcome != 'skipped' }}
+        env:
+          APPLIANCE_TOKEN_ID: ${{ secrets.APPLIANCE_TOKEN_ID }}
+          APPLIANCE_TOKEN_SECRET: ${{ secrets.APPLIANCE_TOKEN_SECRET }}
+        run: hack/lab/appliance.sh unplug
+      - name: report.json
+        if: always()
+        run: hack/lab/appliance.sh report
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: appliance-report
+          path: ${{ runner.temp }}/dciab-appliance/report.json
+          if-no-files-found: warn
+      # Deletes the VM and any dciab-appliance-ci-* upload, checks nothing is left on Proxmox, and
+      # removes the builds, the stick, the identities and the admin key from the runner.
+      - name: Clean up
+        if: always()
+        env:
+          APPLIANCE_TOKEN_ID: ${{ secrets.APPLIANCE_TOKEN_ID }}
+          APPLIANCE_TOKEN_SECRET: ${{ secrets.APPLIANCE_TOKEN_SECRET }}
+        run: hack/lab/appliance.sh down

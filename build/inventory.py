@@ -74,7 +74,7 @@ def unpublished(lock: dict) -> List[str]:
 # hack/check_image_digests.py, which checks them: node images are built by CI, never at the
 # site), and node disks (OCI artifacts that archive.py nodes copies into payload/nodes/, not
 # container images).
-NOT_SHIPPED = ("labRunner", *BUILD_INPUTS, "nodeImages.published.disks")
+NOT_SHIPPED = ("labRunner", "labTools", *BUILD_INPUTS, "nodeImages.published.disks")
 
 
 def shipped(path: str) -> bool:
