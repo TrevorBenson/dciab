@@ -1,7 +1,7 @@
 ---
 id: "0015"
 title: "Spike: a Proxmox VM whose Secure Boot vars already trust Ventoy (no MokManager)"
-status: open
+status: done
 runner: workstation
 depends: []
 report: handoff/reports/0015-secure-boot-vars-spike.md
