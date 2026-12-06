@@ -31,48 +31,52 @@ Read first: `docs/adr/0002-bootstrap-appliance-on-ventoy.md` (decision 4) and th
 - **One free VMID** from `LAB_NETWORK`'s `vmid.test` range. Use the same one throughout.
 - **A way to see the VM's screen.** Use whichever of these works, and record which:
   - the web console (noVNC) on pve1;
-  - `qm monitor <vmid>` then `screendump`, over SSH as root on pve1, read-only.
+  - over SSH as root on pve1, `echo 'screendump /tmp/dciab-sbspike-<n>.ppm' | qm monitor <vmid>`, then copy the file back. This writes only those files, which step 6 removes.
 
   If neither works, stop and ask Trevor.
+
+**Run settings.** `<storage>` below is `LAB_NETWORK`'s `proxmox.storage`. Name every VM `dciab-sbspike-<n>`. The disks attach with `<storage>:0,import-from=…`, the only form the API accepts with `import-from` (as `hack/lab/template.sh` does). This spike attaches the Ventoy image as a SCSI disk; #247's job will attach it as a USB disk. Say so in the report.
 
 **Pre-approved:** creating and deleting VMs at that one VMID, and uploading and deleting files named `dciab-sbspike-*` on `local`. Everything else counts as creating infrastructure: ask first.
 
 ## Steps
 
 1. **A Ventoy disk image with Secure Boot support.**
-   - In a 2 GiB file on a loop device, run `sudo ./Ventoy2Disk.sh -i -s -g /dev/loopN` (GPT, Secure Boot support).
+   - Make a 2 GiB file and attach it with `sudo losetup --find --show --partscan`. Install Ventoy the way `images/usb/build.sh` does, non-interactively: `printf 'y\ny\n' | sudo ./Ventoy2Disk.sh -I -g <loop>` (GPT; Secure Boot support is Ventoy's default). Then `partprobe` and `udevadm settle`.
    - Copy the Rocky ISO onto partition 1.
    - From the VTOYEFI partition, copy out `ENROLL_THIS_KEY_IN_MOKMANAGER.cer` and convert it to PEM.
    - Record the certificate's subject and its sha256.
 
    Pass: the image and the certificate exist. Upload the image to `local` as content type `import` (`dciab-sbspike-ventoy.raw`).
 2. **Baseline: the gate exists.** Through the API, create a VM:
-   - `bios: ovmf`, `machine: q35`, `efidisk0: <storage>:1,efitype=4m,pre-enrolled-keys=1`
-   - the Ventoy image as `scsi1` (`import-from=local:import/dciab-sbspike-ventoy.raw`), boot from `scsi1`
+   - `bios: ovmf`, `machine: q35`, `scsihw: virtio-scsi-single`, `efidisk0: <storage>:1,efitype=4m,pre-enrolled-keys=1`
+   - the Ventoy image as `scsi1: <storage>:0,import-from=local:import/dciab-sbspike-ventoy.raw`, `boot: order=scsi1`
    - no network
 
-   Start it. Pass: the screen shows shim's verification failure or MokManager instead of Ventoy's menu. That proves Secure Boot is enforced with only Microsoft's keys. Delete the VM.
+      Record the efidisk's `ms-cert` value from the VM's config. Start it. Pass: the screen shows shim's verification failure or MokManager instead of Ventoy's menu. That proves Secure Boot is enforced with only Microsoft's keys. A "no bootable device" screen is not a pass: check the disk and boot order before you conclude anything.
+
+   Before deleting it, keep a copy of this VM's efidisk if you can read it (read-only over SSH: `qm config` names its volume). Step 3 starts from it, so that steps 2 and 4 differ only by Ventoy's certificate. Then delete the VM.
 3. **Vars that trust Ventoy, built offline.**
-   - Start from the 4 MiB vars template with Microsoft's keys. Prefer pve1's own (`/usr/share/pve-edk2-firmware/OVMF_VARS_4M.ms.fd`, read over SSH or from the `pve-edk2-firmware` package). Otherwise use the workstation's edk2 `OVMF_VARS_4M.secboot.fd`, and record which.
+   - Start from step 2's efidisk copy. Without one, use pve1's template (`/usr/share/pve-edk2-firmware/OVMF_VARS_4M.ms.fd`, read over SSH or from the `pve-edk2-firmware` package), and compare its `--print` with step 2's `ms-cert` value. Record which one you used. The input must be raw (`qemu-img convert -O raw` a qcow2 copy).
    - Check it with `virt-fw-vars --input <file> --print`: Secure Boot is on, and PK, KEK and db are present.
    - Try these methods in order, and stop at the first that works:
-     - **a.** Add Ventoy's certificate to `db` (`virt-fw-vars --add-db <guid> ventoy.pem`). Shim also trusts `db`.
-     - **b.** Write it as shim's `MokList`: an X.509 `EFI_SIGNATURE_LIST`, under shim's GUID `605dab50-e046-4300-abb6-3dd810dd8b23`, non-volatile. This is what MokManager itself would store.
+     - **a.** Add Ventoy's certificate to `db`: `virt-fw-vars --input <template> --output dciab-sbspike-vars.raw --add-db $(uuidgen) ventoy.pem` (the GUID is the certificate's owner, any new one). Shim also trusts `db`.
+     - **b.** Write it as shim's `MokList`: `virt-fw-vars --input <template> --output dciab-sbspike-vars.raw --add-mok $(uuidgen) ventoy.pem`. This writes it under shim's GUID with the attributes MokManager itself would use. Don't build the variable by hand.
 
    Pass: a vars file that `--print` shows with Secure Boot still on and the certificate in place.
 4. **Give it to a VM through the API only.**
    - Upload the vars file to `local` as content type `import` (`dciab-sbspike-vars.raw`).
-   - Create the VM as in step 2, but with `efidisk0: <storage>:1,efitype=4m,pre-enrolled-keys=0,import-from=local:import/dciab-sbspike-vars.raw`.
-   - If the API refuses `import-from` on `efidisk0`, record the exact error and stop and ask.
+   - Create the VM as in step 2, but with `efidisk0: <storage>:0,efitype=4m,pre-enrolled-keys=0,import-from=local:import/dciab-sbspike-vars.raw`.
+   - If the API refuses `import-from` on `efidisk0` in that form, record the exact error and stop and ask.
 
    Start the VM. Pass, all of these:
    - Ventoy's menu appears with no MokManager screen.
-   - Choosing the Rocky ISO reaches Rocky's own boot menu, or its kernel.
+   - Choosing the Rocky ISO reaches Rocky's own boot menu, or its kernel. Try Ventoy's normal mode first, then its grub2 mode (report 0005 booted Rocky only in grub2 mode), and record both.
    - After a reset, the menu still appears with no prompt: the vars persisted.
 
-   If method a fails, rebuild with method b and repeat this step.
+   If method a fails, record step 5 for it first, then rebuild with method b and repeat this step. If both fail, do step 5 and step 6 and report `fail`.
 5. **Secure Boot is still enforced on that VM.** Read the VM's efidisk back if you can: `virt-fw-vars --print` on an API download, or read-only over SSH. Otherwise, reason from step 2's baseline and say so. Record whether Secure Boot is on and the certificate is in `db` or `MokList`.
-6. **Clean up.** Delete the VM and both `dciab-sbspike-*` uploads. Keep the scratch files in `~/.dciab/0015/` until the planner has read the report.
+6. **Clean up.** Delete the VM, both `dciab-sbspike-*` uploads and any `/tmp/dciab-sbspike-*` files on pve1. Keep the scratch files in `~/.dciab/0015/` until the planner has read the report.
 
 ## Stop and ask
 
