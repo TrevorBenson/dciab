@@ -1170,17 +1170,41 @@ AGE = ["age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
        "age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj"]
 
 
+# The lab runner's `ip`: enp6s19 on the lab network (its default route), enp6s20 on the offline
+# VNet (#421: net1, never default). ADDRS, VNET_ROUTE_DEV and DEFAULT_DEVS change what it answers.
+FAKE_IP = r'''
+ip() {
+  case "$*" in
+    "-4 route get $GW") echo "$GW dev enp6s19 src $HOST uid 1000";;
+    "-4 route get $OGW") echo "$OGW dev ${VNET_ROUTE_DEV:-enp6s20} src $ORUN uid 1000";;
+    "-j -4 addr show")
+      if [[ -n "${ADDRS:-}" ]]; then echo "$ADDRS"; return 0; fi
+      printf '[{"ifname":"lo","addr_info":[{"local":"127.0.0.1","prefixlen":8}]},'
+      printf '{"ifname":"enp6s19","addr_info":[{"local":"%s","prefixlen":24}]},' "$HOST"
+      printf '{"ifname":"enp6s20","addr_info":[{"local":"%s","prefixlen":24}]}]\n' "$ORUN";;
+    "-j -4 route show default") printf '['; sep=""
+      for d in ${DEFAULT_DEVS:-enp6s19}; do printf '%s{"dst":"default","dev":"%s"}' "$sep" "$d"; sep=,; done; echo ']';;
+    *) return 2;;
+  esac
+}
+'''
+
+
+def _fake_ip_env():
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    gw = n["network"]["gateway"]
+    return {"GW": gw, "HOST": gw.rsplit(".", 1)[0] + ".50", "OGW": n["offline"]["gateway"], "ORUN": n["offline"]["runner"]}
+
+
 def _site(tmp_path, purpose, *recipients, **env):
-    """lab_site_config from pve.sh, with an `ip` that answers as the lab runner's route does."""
+    """lab_site_config from pve.sh, with an `ip` that answers as the lab runner's does."""
     key = tmp_path / "admin-key.pub"
     key.write_text(ADMIN_KEY + "\n")
-    gw = yaml.safe_load(Path(LAB_NETWORK).read_text())["network"]["gateway"]
-    host = gw.rsplit(".", 1)[0] + ".50"
-    fake_ip = 'ip() { [[ "$*" == "-4 route get %s" ]] && echo "%s dev enp6s19 src %s uid 1000"; }\n' % (gw, gw, host)
-    script = ". hack/lab/pve.sh\n" + fake_ip + \
+    host = _fake_ip_env()["HOST"]
+    script = ". hack/lab/pve.sh\n" + FAKE_IP + \
         f"lab_site_config {purpose} 9005 {key} {' '.join(recipients)}\n"
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT,
-                       env={"PATH": "/usr/bin:/bin", **SITE_ENV, **env})
+                       env={"PATH": "/usr/bin:/bin", **SITE_ENV, **_fake_ip_env(), **env})
     return r, host
 
 
@@ -1205,11 +1229,29 @@ def test_the_site_configs_share_the_lab_and_differ_only_where_their_runs_do(tmp_
         s, px = c["spec"], c["spec"]["platform"]["proxmox"]
         assert px["templateID"] == 9005 and px["nodes"] == [n["proxmox"]["node"]] and "vlanTag" not in px
         assert px["credentials"] == {"tokenID": "capmox@pve!dciab", "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}
-        assert s["bootstrap"]["address"] == host and s["bootstrap"]["interface"] == "enp6s19"
         assert s["identity"]["initialAdmins"][0]["sshPublicKey"] == ADMIN_KEY
-        assert s["network"]["nodes"]["gateway"] == n["network"]["gateway"]
-        assert s["clusters"]["mgmt"]["apiVIP"] == n["clusters"]["mgmt"]["apiVIP"]
         assert s["storage"]["block"]["provider"] == "longhorn"
+    # dciab templates on the lab network, the runner's route there.
+    s, px = tpl["spec"], tpl["spec"]["platform"]["proxmox"]
+    assert s["bootstrap"]["address"] == host and s["bootstrap"]["interface"] == "enp6s19"
+    assert px["url"] == SITE_ENV["PVE_URL"] and px["bridge"] == n["proxmox"]["bridge"] and "sdnZone" not in px
+    assert s["network"]["nodes"]["gateway"] == n["network"]["gateway"]
+    assert s["network"]["upstreamResolvers"] == n["network"]["dns"] and not s["network"].get("isolated")
+    assert s["clusters"]["mgmt"]["apiVIP"] == n["clusters"]["mgmt"]["apiVIP"]
+    assert s["backup"]["targets"]["site"] == {"url": n["backup"]["site"]}
+    # #421: seed and mgmt on the offline VNet, its every address from LAB_NETWORK's offline block.
+    s, px, o = mgmt["spec"], mgmt["spec"]["platform"]["proxmox"], n["offline"]
+    assert s["bootstrap"]["address"] == o["runner"] and s["bootstrap"]["interface"] == "enp6s20"
+    assert px["url"] == o["pveURL"] and px["bridge"] == o["vnet"] and px["sdnZone"] == o["zone"]
+    assert px["tlsFingerprint"] == SITE_ENV["PVE_TLS_FINGERPRINT"]          # pve1's one certificate
+    assert s["network"]["nodes"] == {"cidr": "203.0.113.0/24", "gateway": o["gateway"], "vlan": 1}
+    assert s["network"]["upstreamResolvers"] == [] and s["network"]["isolated"] is True
+    assert s["network"]["dnsServiceIPs"] == o["dnsServiceIPs"]
+    assert s["time"] == {"servedBy": "site", "servers": [o["gateway"]]}
+    assert {k: s["clusters"]["mgmt"][k] for k in ("apiVIP", "nodeIPRange", "lbPool")} == o["mgmt"]
+    assert s["clusters"]["mgmt"]["podCIDR"] == n["clusters"]["mgmt"]["podCIDR"]
+    assert {k: s["clusters"]["infra"][k] for k in ("apiVIP", "nodeIPRange", "lbPool")} == o["infra"]
+    assert s["backup"]["targets"]["site"] == {"url": o["backupSite"]}
     # Only dciab templates gets the publisher token; only seed/mgmt get recipients, MGMT's size and OIDC.
     assert tpl["spec"]["platform"]["proxmox"]["templateImport"]["credentials"]["tokenID"] == "pub@pve!x"
     assert "templateImport" not in mgmt["spec"]["platform"]["proxmox"]
@@ -1304,7 +1346,7 @@ wk() {
 def test_mgmt_down_removes_seeds_units_before_its_containers(tmp_path):
     fakes = r'''set -euo pipefail
 lab_die() { echo "lab: $*" >&2; exit 1; }
-lab_get() { case "$1" in proxmox.node) echo pve;; site.dnsServiceIPs) echo '[]';; network.prefix) echo 24;; esac; }
+lab_get() { case "$1" in proxmox.node) echo pve;; offline.dnsServiceIPs) echo '[]';; offline.prefix) echo 24;; esac; }
 lab_route_to_gateway() { echo eth0; }
 pve_init() { :; }; pve_wait_vms_gone() { :; }; leftovers() { echo LEFTOVERS >>"$LOG"; }
 sk() { return 1; }
@@ -1351,11 +1393,37 @@ sudo() {
 
 # Lab run 46818682301 pointed the site backup target at the gateway (OPNsense), which serves no
 # NFS. The target is LAB_NETWORK's backup.site (the lab's export on pve1).
+# #421: MGMT on the offline VNet backs up to pve1's export there (offline.backupSite).
 def test_lab_site_config_backs_up_to_lab_networks_target(tmp_path):
     n = yaml.safe_load(Path(LAB_NETWORK).read_text())
     r, _ = _site(tmp_path, "mgmt", *AGE)
     assert r.returncode == 0, r.stderr
+    assert yaml.safe_load(r.stdout)["spec"]["backup"]["targets"]["site"] == {"url": n["offline"]["backupSite"]}
+    r, _ = _site(tmp_path, "templates")
+    assert r.returncode == 0, r.stderr
     assert yaml.safe_load(r.stdout)["spec"]["backup"]["targets"]["site"] == {"url": n["backup"]["site"]}
+
+
+# #421: the runner's interface on the VNet is the one that holds offline.runner; anything else
+# about it that would let the run leak out or miss the VNet fails, saying what.
+@pytest.mark.parametrize("env,why", [
+    ({}, None),
+    ({"ADDRS": '[{"ifname":"enp6s19","addr_info":[{"local":"198.51.100.50","prefixlen":24}]}]'},
+     "offline.runner 203.0.113.2/24 is on 0 interfaces here"),
+    ({"ADDRS": '[{"ifname":"a","addr_info":[{"local":"203.0.113.2","prefixlen":24}]},'
+               '{"ifname":"b","addr_info":[{"local":"203.0.113.2","prefixlen":24}]}]'},
+     "is on 2 interfaces here (a,b)"),
+    ({"ADDRS": '[{"ifname":"enp6s20","addr_info":[{"local":"203.0.113.2","prefixlen":16}]}]'},
+     "is on 0 interfaces"),                                        # the wrong prefix isn't the VNet
+    ({"VNET_ROUTE_DEV": "enp6s19"}, "the route to offline.gateway 203.0.113.1 leaves by 'enp6s19', not enp6s20"),
+    ({"DEFAULT_DEVS": "enp6s19 enp6s20"}, "a default route uses enp6s20"),
+])
+def test_lab_offline_iface_is_the_vnets_and_never_the_way_out(env, why):
+    r = _run_lab(". hack/lab/pve.sh\n" + FAKE_IP + "lab_offline_iface\n", **_fake_ip_env(), **env)
+    if why is None:
+        assert r.returncode == 0 and r.stdout.strip() == "enp6s20", r.stderr
+    else:
+        assert r.returncode == 1 and why in r.stderr and not r.stdout, r.stderr
 
 
 # Lab run 46906109955: install.sh --wait ended silently 88s into the node wait: the API dropped
@@ -2470,15 +2538,30 @@ def test_offline_sh_cut_local_checks_its_arguments_before_moving_anything(tmp_pa
     assert (tmp_path / "proc" / "1967" / "cgroup").read_text() == f"0::/{AGENT_CGROUP}\n"
 
 
-def test_offline_lab_ruleset_is_byte_identical_to_before_local_mode():
+def test_offline_allowlist_holds_the_offline_vnet_too():
+    # #421: the VNet's addresses are LAB_NETWORK's like any other. The runner reaches them by its
+    # VNet interface, never the uplink, so the cut doesn't see that traffic; listing them changes
+    # nothing but keeps "every address in LAB_NETWORK" true.
+    off = _offline()
+    n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    lab4 = off.allowlist(n)["lab4"]
+    o = n["offline"]
+    for a in [o["gateway"], o["runner"], *o["dnsServiceIPs"], o["mgmt"]["apiVIP"], o["mgmt"]["nodeIPRange"]]:
+        assert a in lab4, a
+
+
+def test_offline_lab_ruleset_is_byte_identical_to_before_local_mode(tmp_path):
     # The lab's table for the fixture, as hack/lab/offline.py made it before --local existed
     # (#418, PR #425): the hosted-runner mode must never change what the lab loads.
     off = _offline()
     n = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    n.pop("offline")                    # the fixture as it was then; #421 added the offline VNet
+    old = tmp_path / "lab-network.yaml"
+    old.write_text(yaml.safe_dump(n, sort_keys=False))
     rules = off.ruleset(off.allowlist(n, "https://198.51.100.11:8006", ["192.0.2.53"]), ["ens18"])
     assert rules == (ROOT / "tests" / "fixtures" / "lab-offline.nft").read_text()
     # And through the CLI, as offline.sh calls it.
-    r = subprocess.run([sys.executable, str(ROOT / "hack/lab/offline.py"), "rules", "--network", LAB_NETWORK,
+    r = subprocess.run([sys.executable, str(ROOT / "hack/lab/offline.py"), "rules", "--network", str(old),
                         "--uplink", "ens18", "--pve-url", "https://198.51.100.11:8006", "--resolver", "192.0.2.53"],
                        capture_output=True, text=True, check=True)
     assert r.stdout == rules
@@ -2607,3 +2690,223 @@ def test_day0_images_pulls_only_pinned_images(tmp_path):
     assert r.returncode != 0 and "day0.images.nosuch isn't pinned by digest" in r.stderr
     assert subprocess.run([script], capture_output=True, text=True, env=env).returncode == 2
     assert "hack/ci/day0-images.sh" in shellchecked()
+
+
+# --- #421: the offline proof's MGMT on an isolated VNet ---------------------------------------
+
+def test_check_network_holds_the_offline_vnet_apart_and_whole():
+    cn = _check_network()
+    good = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    assert cn.problems(good) == []
+    for change, want in [
+        (lambda d: d["offline"].update(gateway="198.51.100.1"), "overlaps the lab network"),
+        (lambda d: d["offline"].update(runner="198.51.100.2"), "offline.runner: 198.51.100.2 is outside the offline VNet"),
+        (lambda d: d["offline"]["mgmt"].update(nodeIPRange="203.0.113.250-203.0.114.3"), "offline.mgmt.nodeIPRange"),
+        (lambda d: d["offline"].update(backupSite="nfs://198.51.100.11:/exports/longhorn"), "offline.backupSite"),
+        (lambda d: d["offline"].update(pveURL="https://198.51.100.11:8006"), "offline.pveURL"),
+        (lambda d: d["offline"].update(pveURL="http://203.0.113.1:8006"), "offline.pveURL: 'http://"),
+        (lambda d: d["offline"]["infra"].pop("lbPool"), "offline.infra.lbPool: missing"),
+    ]:
+        doc = yaml.safe_load(Path(LAB_NETWORK).read_text())
+        change(doc)
+        found = cn.problems(doc)
+        assert any(want in p for p in found), (want, found)
+
+
+def test_site_config_reads_only_listed_offline_keys():
+    required = set(_check_network().REQUIRED)
+    site = (ROOT / "hack" / "lab" / "site_config.py").read_text()
+    used = {f"offline.{k}" for k in re.findall(r'\bo\["(\w+)"\](?!\[)', site)}
+    used |= {f"offline.mgmt.{k}" for k in re.findall(r'\bo\["mgmt"\]\["(\w+)"\]', site)}
+    used |= {f"offline.infra.{k}" for k in ("apiVIP", "nodeIPRange", "lbPool")} if 'o["infra"][k]' in site else set()
+    assert {"offline.pveURL", "offline.vnet", "offline.zone", "offline.backupSite", "offline.mgmt.apiVIP"} <= used
+    assert used <= required, sorted(used - required)
+
+
+def _vnet_fw(tmp_path, *, node_options=None, node_rules=None, cluster=None, vopts=None, vrules=None):
+    import json
+    subnet = "203.0.113.0/24"
+    files = {}
+    for name, value in [("node-options", node_options if node_options is not None else {"nftables": 1}),
+                        ("node-rules", node_rules if node_rules is not None else [
+                            {"pos": 0, "type": "forward", "action": "DROP", "source": subnet, "enable": 1},
+                            {"pos": 1, "type": "forward", "action": "DROP", "dest": subnet, "enable": 1}]),
+                        ("cluster-options", cluster), ("vnet-options", vopts), ("vnet-rules", vrules)]:
+        if value == "-" or value is None:
+            files[name] = "-"
+        else:
+            f = tmp_path / f"{name}.json"
+            f.write_text(json.dumps(value))
+            files[name] = str(f)
+    args = [sys.executable, str(ROOT / "hack/lab/vnet_firewall.py"), "--subnet", subnet, "--node", "pve1", "--vnet", "dcoff"]
+    for k, v in files.items():
+        args += [f"--{k}", v]
+    return subprocess.run(args, capture_output=True, text=True)
+
+
+GOOD_VNET = {"vopts": {"enable": 1, "policy_forward": "DROP"},
+             "vrules": [{"pos": 0, "type": "forward", "action": "ACCEPT", "source": "203.0.113.0/24",
+                         "dest": "203.0.113.0/24", "enable": 1}],
+             "cluster": {"enable": 1}}
+
+
+def test_vnet_firewall_passes_the_findings_setup_and_notes_what_it_cant_read(tmp_path):
+    r = _vnet_fw(tmp_path)
+    assert r.returncode == 0, r.stderr
+    # The job's token can't read the datacenter's or the VNet's firewall: a notice, never a pass in silence.
+    assert r.stdout.count("::notice::") == 2 and "manual precondition" in r.stdout
+    r = _vnet_fw(tmp_path, **GOOD_VNET)
+    assert r.returncode == 0 and "::notice::" not in r.stdout and "the datacenter firewall is on" in r.stdout
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"node_options": {}}, "nftables isn't 1"),
+    ({"node_options": {"nftables": 1, "enable": 0}}, "the host firewall is off"),
+    ({"node_rules": []}, "no enabled FORWARD DROP -source 203.0.113.0/24"),
+    ({"node_rules": [{"pos": 0, "type": "forward", "action": "DROP", "source": "203.0.113.0/24", "enable": 0},
+                     {"pos": 1, "type": "forward", "action": "DROP", "dest": "203.0.113.0/24", "enable": 1}]},
+     "no enabled FORWARD DROP -source"),                                   # disabled
+    ({"node_rules": [{"pos": 0, "type": "forward", "action": "DROP", "source": "203.0.113.0/24", "proto": "tcp", "enable": 1},
+                     {"pos": 1, "type": "forward", "action": "DROP", "dest": "203.0.113.0/24", "enable": 1}]},
+     "no enabled FORWARD DROP -source"),                                   # only TCP
+    ({"node_rules": [{"pos": 0, "type": "forward", "action": "ACCEPT", "enable": 1},
+                     {"pos": 1, "type": "forward", "action": "DROP", "source": "203.0.113.0/24", "enable": 1},
+                     {"pos": 2, "type": "forward", "action": "DROP", "dest": "203.0.113.0/24", "enable": 1}]},
+     "forward ACCEPT at pos 0"),                                           # accepted before the drop
+    ({**GOOD_VNET, "cluster": {"enable": 0}}, "the datacenter firewall is off"),
+    ({**GOOD_VNET, "vopts": {"enable": 1, "policy_forward": "ACCEPT"}}, "policy_forward is ACCEPT, not DROP"),
+    ({**GOOD_VNET, "vrules": []}, "no enabled forward ACCEPT -source 203.0.113.0/24 -dest 203.0.113.0/24"),
+])
+def test_vnet_firewall_fails_on_what_would_let_the_vnet_out(tmp_path, kw, why):
+    r = _vnet_fw(tmp_path, **kw)
+    assert r.returncode == 1 and why in r.stderr, r.stdout + r.stderr
+
+
+def _mgmt_vnet(tmp_path, codes):
+    """mgmt.sh vnet with lab_offline_iface's fake ip and an API whose answers are CODES (path -> status)."""
+    import json
+    lab = tmp_path / "lab"
+    lab.mkdir(parents=True)
+    fakes = "set -euo pipefail\n. hack/lab/pve.sh\n" + FAKE_IP + r'''
+pve_init() { :; }
+pve_get_status() {
+  local code="${CODES[$1]:-200}"
+  [[ "$code" == 200 ]] && case "$1" in
+    */firewall/options) echo '{"nftables":1,"enable":1,"policy_forward":"DROP"}' > "$2";;
+    /nodes/*/firewall/rules) echo '[{"pos":0,"type":"forward","action":"DROP","source":"203.0.113.0/24","enable":1},{"pos":1,"type":"forward","action":"DROP","dest":"203.0.113.0/24","enable":1}]' > "$2";;
+    */firewall/rules) echo '[{"pos":0,"type":"forward","action":"ACCEPT","source":"203.0.113.0/24","dest":"203.0.113.0/24","enable":1}]' > "$2";;
+  esac
+  echo "$code"
+}
+declare -A CODES=()
+''' + "".join(f'CODES[{p}]={c}\n' for p, c in codes.items()) \
+        + f'ROOT="{ROOT}" LAB_DIR="{lab}"\n' + _functions_in("mgmt.sh", "vnet") + "vnet\n"
+    return _run_lab(fakes, **_fake_ip_env())
+
+
+def test_mgmt_vnet_checks_the_runner_then_reads_pve1s_firewall(tmp_path):
+    r = _mgmt_vnet(tmp_path / "a", {"/cluster/firewall/options": 403, "/cluster/sdn/vnets/dcoff/firewall/options": 403,
+                                    "/cluster/sdn/vnets/dcoff/firewall/rules": 403})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "holds offline.runner 203.0.113.2 on enp6s20" in r.stdout and r.stdout.count("::notice::") == 2
+    r = _mgmt_vnet(tmp_path / "b", {})
+    assert r.returncode == 0 and "::notice::" not in r.stdout, r.stdout + r.stderr
+    # The host firewall must be readable: a refusal there isn't a precondition, it fails.
+    r = _mgmt_vnet(tmp_path / "c", {"/nodes/pve1/firewall/rules": 403})
+    assert r.returncode == 1 and "must be readable" in r.stderr
+    r = _mgmt_vnet(tmp_path / "d", {"/nodes/pve1/firewall/options": 500})
+    assert r.returncode == 1 and "answered HTTP 500" in r.stderr
+
+
+def _egress(tmp_path, **env):
+    fakes = r'''set -euo pipefail
+. hack/lab/pve.sh
+sk() {
+  case "$*" in
+    *"get pods -l k8s-app=cilium"*) printf 'cilium-a mgmt-cp-1\ncilium-b mgmt-cp-2\n';;
+    *" exec "*)
+      local host="${*: -2:1}" port="${*: -1}" pod
+      pod="$(sed -n 's/.* exec \([^ ]*\) .*/\1/p' <<<"$*")"
+      [[ "${EXEC_FAILS:-}" != "$pod" ]] || return 1
+      if [[ " ${OPEN:-203.0.113.1:8006} " == *" $host:$port "* ]]; then echo open; else echo closed; fi;;
+    *) return 1;;
+  esac
+}
+PVE_URL=https://198.51.100.11:8006
+''' + _functions_in("mgmt.sh", "egress", "url_hostport", "tcp_probe") + "egress\n"
+    return _run_lab(fakes, **env)
+
+
+def test_mgmt_egress_needs_pve1_on_the_vnet_and_nothing_beyond(tmp_path):
+    r = _egress(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for line in ("mgmt-cp-1: 203.0.113.1:8006 open", "mgmt-cp-2: 198.51.100.1:53 closed",
+                 "mgmt-cp-1: 198.51.100.11:8006 closed", "mgmt-cp-2: 1.1.1.1:443 closed"):
+        assert line in r.stdout, r.stdout
+    for env, why in [({"OPEN": "203.0.113.1:8006 1.1.1.1:443"}, "TCP to 1.1.1.1:443 is open, want closed"),
+                     ({"OPEN": "203.0.113.1:8006 198.51.100.11:8006"}, "TCP to 198.51.100.11:8006 is open"),
+                     ({"OPEN": "203.0.113.1:8006 198.51.100.1:53"}, "TCP to 198.51.100.1:53 is open"),
+                     ({"OPEN": "none"}, "TCP to 203.0.113.1:8006 is closed, want open"),
+                     ({"EXEC_FAILS": "cilium-b"}, "can't run the probe in cilium-b")]:
+        r = _egress(tmp_path, **env)
+        assert r.returncode == 1 and why in r.stderr, (env, r.stdout, r.stderr)
+
+
+def test_mgmt_egress_probes_from_the_node_with_what_the_seed_holds():
+    body = _functions_in("mgmt.sh", "tcp_probe")
+    # The Cilium agent: a hostNetwork pod (the node's own namespace) whose image is already there.
+    assert "exec \"$1\" -c cilium-agent" in body and "/dev/tcp/" in body and "timeout 5" in body
+    assert "kubectl debug" not in body and "--image" not in body
+
+
+def test_lab_mgmt_checks_the_vnet_first_and_the_nodes_egress_after_mgmt():
+    steps = load("lab-mgmt.yml")["jobs"]["mgmt"]["steps"]
+    runs = [s.get("run", "") for s in steps]
+    creds = next(i for i, s in enumerate(steps) if s.get("name") == "Every credential this job uses is set")
+    assert runs[creds + 1] == "hack/lab/mgmt.sh vnet"
+    assert runs.index("hack/lab/mgmt.sh vnet") < runs.index("hack/lab/mgmt.sh payload")
+    order = ["hack/lab/mgmt.sh checks", "hack/lab/mgmt.sh egress", "hack/lab/mgmt.sh rerun"]
+    assert [r for r in runs if r in order] == order
+    egress = next(s for s in steps if s.get("run") == "hack/lab/mgmt.sh egress")
+    assert "if" not in egress
+    # The site config's bootstrap interface is the one lab_offline_iface found.
+    assert "lab_offline_iface" in (ROOT / "hack/lab/pve.sh").read_text()
+    assert "lab_offline_iface" in _functions_in("mgmt.sh", "vnet")
+    # seed put the VNet's DNS service addresses on that interface; down takes them off it.
+    down = _functions_in("mgmt.sh", "down")
+    assert "lab_get offline.dnsServiceIPs" in down and "site.dnsServiceIPs" not in down
+
+
+def test_token_exact_accepts_both_lab_networks_and_nothing_more(tmp_path):
+    import json
+    te = _token_exact()
+    vnet_px = dict(PX, bridge="dcoff", sdnZone="dciab")
+    want = te.expected(vnet_px, ["localnetwork/vmbr0"])
+    assert [g.path for g in want if g.role == "DCiaBNetwork"] == ["/sdn/zones/dciab/dcoff", "/sdn/zones/localnetwork/vmbr0"]
+    assert te.expected(PX, ["localnetwork/vmbr0"]) == te.grants(PX)      # no repeat
+    tree = _exact_tree(vnet_px)
+    tree["/sdn/zones/localnetwork/vmbr0"] = {"SDN.Use": 0}
+    assert te.findings(want, tree) == []
+    # Without the second network, lab01's grant is an extra; without the grant, it's missing.
+    assert te.findings(te.grants(vnet_px), tree) == ["extra on /sdn/zones/localnetwork/vmbr0: SDN.Use"]
+    del tree["/sdn/zones/localnetwork/vmbr0"]
+    assert te.findings(want, tree) == ["missing on /sdn/zones/localnetwork/vmbr0: SDN.Use"]
+    # Any other bridge is still an extra.
+    tree = _exact_tree(vnet_px)
+    tree["/sdn/zones/localnetwork/vmbr0"] = {"SDN.Use": 0}
+    tree["/sdn/zones/localnetwork/vmbr1"] = {"SDN.Use": 0}
+    assert te.findings(want, tree) == ["extra on /sdn/zones/localnetwork/vmbr1: SDN.Use"]
+    # Through the CLI, as mgmt.sh token calls it.
+    perms, cfg = tmp_path / "perms.json", tmp_path / "dciab.yaml"
+    cfg.write_text(yaml.safe_dump({"spec": {"platform": {"proxmox": vnet_px}}}))
+    t = _exact_tree(vnet_px)
+    t["/sdn/zones/localnetwork/vmbr0"] = {"SDN.Use": 0}
+    perms.write_text(json.dumps(t))
+    cli = [sys.executable, str(ROOT / "hack/lab/token_exact.py"), str(perms), str(cfg), "capmox@pve!dciab"]
+    r = subprocess.run(cli + ["--also-network", "localnetwork/vmbr0"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    r = subprocess.run(cli, capture_output=True, text=True)
+    assert r.returncode == 1 and "extra on /sdn/zones/localnetwork/vmbr0" in r.stderr
+    for bad in (["--also-network", "vmbr0"], ["--also-network"]):
+        assert subprocess.run(cli + bad, capture_output=True, text=True).returncode == 2
+    assert '--also-network "localnetwork/$(lab_get proxmox.bridge)"' in _functions_in("mgmt.sh", "token")

@@ -3,8 +3,11 @@
 lab filled in. One builder for every lab run that gives dciab a site config:
 
     site_config.py mgmt --template-id N --address A --interface I --admin-key PUB --recipient R [--recipient R]
-        hack/lab/mgmt.sh config: dciab seed and dciab mgmt. Adds the bootstrap's age recipients,
-        MGMT's size (3 control plane nodes, no workers) and a site OIDC issuer.
+        hack/lab/mgmt.sh config: dciab seed and dciab mgmt, the offline proof (#421). The site is
+        LAB_NETWORK's offline block: MGMT on the isolated SDN VNet (bridge offline.vnet in zone
+        offline.zone), pve1's API at offline.pveURL, no upstream DNS (network.isolated), pve1 as
+        the only time server, the backup target on pve1 there. Adds the bootstrap's age
+        recipients, MGMT's size (3 control plane nodes, no workers) and a site OIDC issuer.
     site_config.py templates --template-id N --address A --interface I --admin-key PUB
         hack/lab/template.sh dciab: dciab templates, with the publisher token as templateImport.
 
@@ -14,6 +17,7 @@ names the environment variables dciab reads them from (DCIAB_PVE_TOKEN, DCIAB_TE
 Prints the YAML on stdout.
 """
 import argparse
+import ipaddress
 import os
 import sys
 from pathlib import Path
@@ -49,19 +53,40 @@ def build(purpose, template_id, address, interface, admin_key, recipients=()):
     s["network"].update(domain=site["domain"], upstreamResolvers=net["dns"], dnsServiceIPs=site["dnsServiceIPs"])
     s["network"].pop("isolated", None)
     s["network"].pop("storage", None)
-    s["network"]["nodes"] = {"cidr": ".".join(net["gateway"].split(".")[:3]) + ".0/%d" % net["prefix"],
+    s["network"]["nodes"] = {"cidr": str(ipaddress.ip_interface(f"{net['gateway']}/{net['prefix']}").network),
                              "gateway": net["gateway"], "vlan": 1}
     s["time"] = {"servedBy": "site", "servers": net["ntp"]}
     s["failureDomains"] = {"domains": [{"name": node, "proxmox": {"node": node}}],
                            "notHighlyAvailable": {"reason": "the lab has one Proxmox node"}}
     s["clusters"]["mgmt"].update(apiVIP=m["apiVIP"], nodeIPRange=m["nodeIPRange"], lbPool=site["lbPool"],
                                  podCIDR=m["podCIDR"], serviceCIDR=m["serviceCIDR"])
+    infra = {k: site["infra"][k] for k in ("apiVIP", "nodeIPRange", "lbPool")}
+    backup = n["backup"]["site"]
+    if purpose == "mgmt":
+        # The offline proof (#421): the site is the VNet, where pve1 holds the gateway and nothing
+        # routes out. CAPMOX and dciab reach pve1's API there (the same certificate, so the same
+        # fingerprint); the runner's own Proxmox calls (hack/lab/pve.sh) keep using PVE_URL.
+        o = n["offline"]
+        px.update(url=o["pveURL"], bridge=o["vnet"], sdnZone=o["zone"])
+        s["network"]["nodes"] = {"cidr": str(ipaddress.ip_interface(f"{o['gateway']}/{o['prefix']}").network),
+                                 "gateway": o["gateway"], "vlan": 1}
+        # No upstream DNS answers on the VNet: the seed DNS serves network.domain and refuses the
+        # rest, as at a site with no DNS of its own, so a name a node needs outside it fails here.
+        s["network"].update(upstreamResolvers=[], isolated=True, dnsServiceIPs=o["dnsServiceIPs"])
+        # No NTP server outside the VNet is reachable, and servedBy dciab needs spec.hypervisors
+        # (dciab services' Day 0 NTP), which the lab has none of. pve1 is the one host on the VNet:
+        # its chrony answers there if it allows the subnet (hack/lab/README.md); either way the
+        # nodes' kvm-clock follows pve1's own NTP-synced clock, so their time is right for the run.
+        s["time"] = {"servedBy": "site", "servers": [o["gateway"]]}
+        s["clusters"]["mgmt"].update(apiVIP=o["mgmt"]["apiVIP"], nodeIPRange=o["mgmt"]["nodeIPRange"],
+                                     lbPool=o["mgmt"]["lbPool"])
+        infra = {k: o["infra"][k] for k in ("apiVIP", "nodeIPRange", "lbPool")}
+        backup = o["backupSite"]
     if purpose == "mgmt":
         s["clusters"]["mgmt"].update(controlPlane={"replicas": 3, "cpu": 2, "memoryGiB": 4, "diskGiB": 25},
                                      workerPools=[])
     i = s["clusters"]["infra"]
-    i.update(apiVIP=site["infra"]["apiVIP"], nodeIPRange=site["infra"]["nodeIPRange"], lbPool=site["infra"]["lbPool"],
-             podCIDR=site["infra"]["podCIDR"], serviceCIDR=site["infra"]["serviceCIDR"])
+    i.update(**infra, podCIDR=site["infra"]["podCIDR"], serviceCIDR=site["infra"]["serviceCIDR"])
     i.pop("storageIPRanges", None)
     s["pki"] = {"mode": "generate-root", "commonName": "DCiaB lab root CA"}
     s["identity"]["initialAdmins"] = [{"username": "ci", "email": "ci@lab.invalid", "sshPublicKey": admin_key}]
@@ -77,7 +102,7 @@ def build(purpose, template_id, address, interface, admin_key, recipients=()):
                              external={"issuer": "https://sso.lab.invalid/realms/dciab",
                                        "claims": {"username": "preferred_username", "groups": "groups"},
                                        "clients": {"kubernetes": {"clientID": "dciab-lab"}}})
-    s["backup"]["targets"]["site"] = {"url": n["backup"]["site"]}
+    s["backup"]["targets"]["site"] = {"url": backup}
     return c
 
 
@@ -85,8 +110,8 @@ def main(argv):
     p = argparse.ArgumentParser(prog="site_config.py", description="The lab's site config, on stdout.")
     p.add_argument("purpose", choices=["mgmt", "templates"])
     p.add_argument("--template-id", required=True, type=int)
-    p.add_argument("--address", required=True, help="the bootstrap host's address on the node network")
-    p.add_argument("--interface", required=True, help="the bootstrap host's interface on the node network")
+    p.add_argument("--address", required=True, help="the bootstrap host's address on the node network (mgmt: the VNet)")
+    p.add_argument("--interface", required=True, help="the bootstrap host's interface on the node network (mgmt: the VNet)")
     p.add_argument("--admin-key", required=True, help="the initial admin's SSH public key")
     p.add_argument("--recipient", action="append", default=[], help="an age recipient (mgmt: at least one)")
     a = p.parse_args(argv)

@@ -74,6 +74,24 @@ pve() {
     "$@" "$PVE_URL/api2/json$path" | python3 -c 'import sys, json; d = json.load(sys.stdin).get("data"); print("" if d is None else (d if isinstance(d, str) else json.dumps(d)))'
 }
 
+# pve_get_status PATH FILE: GET PATH; prints the HTTP status, and on 200 writes the answer's
+# "data" to FILE as JSON. For a read whose refusal (403) the caller handles itself; fails only
+# when there is no answer at all (TLS, timeout) or a 200 that isn't JSON.
+pve_get_status() {
+  local path="$1" out="$2" raw code
+  raw="$(mktemp)"
+  code="$(curl -sS -k --pinnedpubkey "$PVE_PIN" --connect-timeout "${PVE_CONNECT_TIMEOUT:-10}" \
+    --max-time "${PVE_MAX_TIME:-120}" -o "$raw" -w '%{http_code}' \
+    -H @<(printf 'Authorization: PVEAPIToken=%s=%s\n' "$PVE_TOKEN_ID" "$PVE_TOKEN_SECRET") \
+    "$PVE_URL/api2/json$path")" || { rm -f "$raw"; return 1; }
+  if [[ "$code" == 200 ]]; then
+    python3 -c 'import sys, json; json.dump(json.load(open(sys.argv[1])).get("data"), open(sys.argv[2], "w"))' \
+      "$raw" "$out" || { rm -f "$raw"; return 1; }
+  fi
+  rm -f "$raw"
+  echo "$code"
+}
+
 # pve_wait UPID [seconds]: waits for a task on $PVE_NODE and fails unless it ended OK.
 pve_wait() {
   local upid="$1" limit="${2:-1800}" start status
@@ -176,16 +194,49 @@ lab_route_to_gateway() {
   ip -4 route get "$(lab_get network.gateway)" | sed -n "s/.* ${1:?src or dev} \([^ ]*\).*/\1/p" | head -1
 }
 
+# lab_offline_iface: this host's interface on the offline proof's VNet (#421): the one that holds
+# offline.runner with offline.prefix (the lab runner's net1, hack/lab/README.md). Fails, saying
+# why, when no interface or more than one holds it, when the route to offline.gateway leaves by
+# another interface, or when a default route uses it (the VNet must never be the way out).
+# Explicit returns: errexit is off inside callers' $(...).
+lab_offline_iface() {
+  local want prefix gw held n via defaults
+  want="$(lab_get offline.runner)" && prefix="$(lab_get offline.prefix)" && gw="$(lab_get offline.gateway)" || return 1
+  held="$(ip -j -4 addr show | jq -r --arg a "$want" --argjson p "$prefix" \
+    '[.[] | select(any(.addr_info[]?; .local == $a and .prefixlen == $p)) | .ifname] | unique | .[]')" \
+    || { echo "lab: can't list this host's addresses" >&2; return 1; }
+  n="$(grep -c . <<<"$held" || true)"
+  if [[ "$n" != 1 ]]; then
+    echo "lab: offline.runner $want/$prefix is on ${n} interfaces here$([[ -z "$held" ]] || echo " ($(paste -sd, <<<"$held"))"): it must be on exactly one, the runner's NIC on the VNet $(lab_get offline.vnet) (hack/lab/README.md)" >&2
+    return 1
+  fi
+  via="$(ip -4 route get "$gw" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
+  [[ "$via" == "$held" ]] || { echo "lab: the route to offline.gateway $gw leaves by '${via:-nothing}', not $held, which holds offline.runner" >&2; return 1; }
+  defaults="$(ip -j -4 route show default | jq -r '.[] | (.dev // (.nexthops[]?.dev)) // empty')" \
+    || { echo "lab: can't read the default routes" >&2; return 1; }
+  if grep -qx "$held" <<<"$defaults"; then
+    echo "lab: a default route uses $held, the VNet's interface: the VNet must never be the way out (ipv4.never-default)" >&2
+    return 1
+  fi
+  echo "$held"
+}
+
 # lab_site_config mgmt|templates TEMPLATE_VMID ADMIN_KEY.pub [AGE_RECIPIENT...]: prints the lab's
 # site config, with this host as the bootstrap host (hack/lab/site_config.py, the one builder
 # for mgmt.sh config and template.sh dciab). Needs PVE_URL, PVE_TLS_FINGERPRINT, CAPMOX_TOKEN_ID,
-# and PVE_TOKEN_ID for templates.
+# and PVE_TOKEN_ID for templates. mgmt is the offline proof's: MGMT on the VNet, with this host's
+# address and interface there (offline.runner, lab_offline_iface); templates is on the lab network.
 lab_site_config() {
   local purpose="${1:?mgmt or templates}" tpl="${2:?template VMID}" key="${3:?admin public key file}" addr iface r args=()
   shift 3
-  # || true: when ip itself fails (no route at all), the message below says what's wrong.
-  addr="$(lab_route_to_gateway src)" || true; iface="$(lab_route_to_gateway dev)" || true
-  [[ -n "$addr" && -n "$iface" ]] || { echo "lab: no route to the lab gateway $(lab_get network.gateway)" >&2; return 1; }
+  if [[ "$purpose" == mgmt ]]; then
+    iface="$(lab_offline_iface)" || return 1
+    addr="$(lab_get offline.runner)" || return 1
+  else
+    # || true: when ip itself fails (no route at all), the message below says what's wrong.
+    addr="$(lab_route_to_gateway src)" || true; iface="$(lab_route_to_gateway dev)" || true
+    [[ -n "$addr" && -n "$iface" ]] || { echo "lab: no route to the lab gateway $(lab_get network.gateway)" >&2; return 1; }
+  fi
   for r in "$@"; do args+=(--recipient "$r"); done
   python3 "$(dirname "${BASH_SOURCE[0]}")/site_config.py" "$purpose" --template-id "$tpl" \
     --address "$addr" --interface "$iface" --admin-key "$(cat "$key")" "${args[@]}"

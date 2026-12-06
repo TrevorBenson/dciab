@@ -2,7 +2,7 @@
 """The lab's exact token check (task 0008, #253): the CAPMOX token holds docs/PROXMOX.md's
 privileges and nothing else.
 
-    python3 hack/lab/token_exact.py PERMISSIONS.json CONFIG TOKEN_ID
+    python3 hack/lab/token_exact.py PERMISSIONS.json CONFIG TOKEN_ID [--also-network ZONE/BRIDGE]...
 
 PERMISSIONS.json is the token's own effective permissions, the whole tree (GET
 /access/permissions with the token, no path): {path: {privilege: propagate}}. CONFIG is the
@@ -11,6 +11,11 @@ docs/PROXMOX.md is written from). Exits 1 when the token holds a privilege on a 
 grant gives there (a grant reaches the paths below it only when it propagates), or lacks one a
 grant needs. `dciab validate --live` only refuses the too-broad privileges at a site; the lab
 refuses every extra one (lab CI only, not in the product).
+
+--also-network ZONE/BRIDGE expects the network grant (DCiaBNetwork, SDN.Use) on
+/sdn/zones/ZONE/BRIDGE as well, as CONFIG's would be with that bridge: one token serving clusters
+on two networks, as the lab's capmox token does (lab01 on the lab bridge, MGMT on the offline
+VNet, #421). Each one adds exactly that grant, which the token must then hold too.
 
 Each grant's propagate flag is compared too (#408): at a grant's own path the tree's value is the
 effective propagate flag for that privilege (ORed across the roles granted at the path, ANDed
@@ -25,7 +30,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from dciab_validate.proxmox_privs import grants  # noqa: E402
+from dciab_validate.proxmox_privs import grants, sdn_path  # noqa: E402
 
 # False: a propagate mismatch is printed as a ::warning:: and the check still passes. Set it to
 # True once a lab run of lab-mgmt.yml shows no "propagate on" warning (#408).
@@ -73,11 +78,37 @@ def propagate_findings(want, tree: dict) -> list:
     return out
 
 
+def expected(px: dict, networks=()) -> list:
+    """The grants for px, plus the network grant for each ZONE/BRIDGE in networks (the same grant
+    CONFIG would have on that bridge), without repeats."""
+    want = grants(px)
+    for zb in networks:
+        zone, _, bridge = zb.partition("/")
+        if not zone or not bridge or "/" in bridge:
+            raise ValueError(f"--also-network {zb!r}: want ZONE/BRIDGE, such as localnetwork/vmbr0")
+        other = grants({**px, "sdnZone": zone, "bridge": bridge})
+        net = next(g for g in other if g.path == sdn_path({**px, "sdnZone": zone, "bridge": bridge}))
+        if all(g.path != net.path for g in want):
+            want.append(net)
+    return want
+
+
 def main(argv) -> int:
-    if len(argv) != 4:
+    args, networks = [], []
+    rest = list(argv[1:])
+    while rest:
+        a = rest.pop(0)
+        if a == "--also-network" and rest:
+            networks.append(rest.pop(0))
+        elif a.startswith("--"):
+            args = []
+            break
+        else:
+            args.append(a)
+    if len(args) != 3:
         print(__doc__.strip().splitlines()[3].strip(), file=sys.stderr)
         return 2
-    perms, config, token = argv[1:]
+    perms, config, token = args
     try:
         tree = json.loads(Path(perms).read_text())
         px = yaml.safe_load(Path(config).read_text())["spec"]["platform"]["proxmox"]
@@ -87,7 +118,11 @@ def main(argv) -> int:
     if not isinstance(tree, dict) or not all(isinstance(v, dict) for v in tree.values()):
         print(f"lab: {perms} isn't a permission tree ({{path: {{privilege: propagate}}}})", file=sys.stderr)
         return 1
-    want = grants(px)
+    try:
+        want = expected(px, networks)
+    except ValueError as e:
+        print(f"lab: {e}", file=sys.stderr)
+        return 2
     found = findings(want, tree)
     propagate = propagate_findings(want, tree)
     if STRICT_PROPAGATE:
