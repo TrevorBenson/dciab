@@ -861,3 +861,30 @@ def test_print_shows_the_dhcp_plan(tmp_path):
     assert "--- " + str(tmp_path / ".dciab/state/services/kea/kea-dhcp4.conf") in r.stdout
     assert '"pool": "10.30.110.100 - 10.30.110.149"' in r.stdout
     assert "console01 IN A 10.30.110.60" in r.stdout
+
+
+def test_print_without_root_on_a_root_only_state_folder_says_so(tmp_path, monkeypatch, capsys):
+    """#434: as for hypervisors and templates --print (#387, #400), a root-only state folder on a
+    site with spec.hypervisors is refused up front with exit 2, not as an invalid config."""
+    from pathlib import Path
+    from dciab_hypervisors import cli as hv_cli
+    cfg = bare_site(tmp_path)
+    state = tmp_path / ".dciab" / "state"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    real_access = os.access
+    monkeypatch.setattr(hv_cli.os, "access",
+                        lambda p, m, *a, **k: False if Path(p) == state else real_access(p, m, *a, **k))
+    code = cli.main(["--root", str(ROOT), "--state", str(state), str(cfg), "env"])
+    out, err = capsys.readouterr()
+    assert code == 2 and out == ""
+    assert f"dciab services: can't read {state}: permission denied" in err and "sudo" in err
+
+
+def test_print_without_root_on_a_dns_only_site_reads_no_records(tmp_path, monkeypatch):
+    """No spec.hypervisors: no install records are read, so nothing is refused (root_only_state)."""
+    from dciab_hypervisors.cli import root_only_state
+    bare_site(tmp_path)
+    cfg = tmp_path / "proxmox.yaml"
+    cfg.write_text((ROOT / "examples" / "proxmox.yaml").read_text())
+    assert root_only_state(cfg, tmp_path / "state") is None
