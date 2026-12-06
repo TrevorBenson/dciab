@@ -2849,7 +2849,7 @@ cilium-c mgmt-cp-3
   esac
 }
 lab_route_to_gateway() { echo 198.51.100.73; }
-ip() { echo '[{"dst":"default","dev":"eth0"}]'; }
+lab_offline_iface() { echo eth1; }
 sudo() {
   case "$*" in
     "nft list table inet dciab_offline") [[ -z "${NO_CUT:-}" ]];;
@@ -2873,16 +2873,20 @@ PVE_URL=https://198.51.100.11:8006
 def test_mgmt_egress_needs_the_vnet_and_nothing_beyond(tmp_path):
     r, log, nft = _egress(tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
+    # An agent being replaced (a deletionTimestamp) is left out: still 3 to probe from.
+    r2, _, _ = _egress(tmp_path, PODS="cilium-a mgmt-cp-1\ncilium-old mgmt-cp-1 2026-12-06T10:00:00Z\n"
+                                     "cilium-b mgmt-cp-2\ncilium-c mgmt-cp-3\n")
+    assert r2.returncode == 0 and "cilium-old" not in r2.stdout + r2.stderr, r2.stdout + r2.stderr
     for line in ("mgmt-cp-1: 203.0.113.2:22 open", "mgmt-cp-1: 198.51.100.73:22 timeout",
                  "mgmt-cp-3: 203.0.113.1:8006 open", "mgmt-cp-2: 198.51.100.1:53 timeout",
                  "mgmt-cp-1: 198.51.100.11:8006 timeout", "mgmt-cp-2: 1.1.1.1:443 timeout",
                  "saw 0 packets from 203.0.113.0/24"):
         assert line in r.stdout, r.stdout
-    # The counter: on the uplink, from the VNet's subnet, before rp_filter; removed at the end.
-    assert 'iifname { "eth0" } ip saddr 203.0.113.0/24 counter name vnet_leak' in nft
+    # The counter: on every interface but the VNet's, from its subnet, before rp_filter; removed.
+    assert 'iifname != "eth1" ip saddr 203.0.113.0/24 counter name vnet_leak' in nft
     assert "hook prerouting priority raw" in nft
     assert log == ["ADDED", "REMOVED chain", "REMOVED counter"], log
-    for env, why in [({"LEAK": "4"}, "4 packet(s) from 203.0.113.0/24 reached the runner by its uplink"),
+    for env, why in [({"LEAK": "4"}, "4 packet(s) from 203.0.113.0/24 reached the runner by an interface other than eth1"),
                      ({"OPEN": "203.0.113.2:22 203.0.113.1:8006 198.51.100.73:22"}, "TCP to 198.51.100.73:22: open, want timeout"),
                      ({"OPEN": "203.0.113.1:8006"}, "TCP to 203.0.113.2:22: timeout, want open"),
                      ({"REFUSED": "1.1.1.1:443"}, "TCP to 1.1.1.1:443: refused, want timeout"),
@@ -3161,7 +3165,7 @@ def test_replace_test_with_replace_test_replaces_and_says_to_regrant(tmp_path):
 
 @pytest.mark.parametrize("env,why,end", [
     ({"START": "fixture", "NO_VM_ACL": "1"}, "pveum acl modify /vms/9099 --users dciab-template@pve --tokens "
-     "'dciab-template@pve!exact' --roles DCiaBTemplateVM --propagate 0", "fixture"),
+     "'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0", "fixture"),
     ({"START": "fixture", "EXACT_REPLACES": "1"}, "--replace with the exact token succeeded", "made"),
     ({"START": "fixture", "REPLACE_TEST": "1", "REPLACE_FAILS": "1"}, "--replace with the replace token failed", "absent"),
     ({"START": "other"}, "VM 9099 is someones-vm (template 0), not the --replace test's fixture", "other"),

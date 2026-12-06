@@ -300,9 +300,10 @@ replace_test() {
 
 # regrant_line VMID: the pveum line that gives the template tokens their /vms/VMID grant back.
 regrant_line() {
-  local tokens="$TEMPLATE_EXACT_TOKEN_ID"
-  [[ -z "${TEMPLATE_REPLACE_TOKEN_ID:-}" ]] || tokens+=",$TEMPLATE_REPLACE_TOKEN_ID"
-  echo "pveum acl modify /vms/$1 --users ${TEMPLATE_EXACT_TOKEN_ID%%!*} --tokens '$tokens' --roles DCiaBTemplateVM --propagate 0"
+  # The cleanup step has no token IDs (no secrets there): the README's names, then.
+  local exact="${TEMPLATE_EXACT_TOKEN_ID:-dciab-template@pve!exact}" tokens
+  tokens="$exact,${TEMPLATE_REPLACE_TOKEN_ID:-${exact%%!*}!replace}"
+  echo "pveum acl modify /vms/$1 --users ${exact%%!*} --tokens '$tokens' --roles DCiaBTemplateVM --propagate 0"
 }
 
 # replace_vm_state VMID SHA256: what is at VMID on $PVE_NODE, from the node's own VM list (a list
@@ -379,7 +380,8 @@ replace_finish() {
     absent|fixture) echo "VM $vmid: $state" ;;
     made) make_fixture "$vmid" ;;
     half) lab_log "deleting VM $vmid (made part-way by this test)"
-          task "$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" 600 ;;
+          task "$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" 600
+          echo "::warning::deleting VM $vmid dropped its ACLs: before the next lab run, as root on $PVE_NODE: $(regrant_line "$vmid")" ;;
     *) echo "::warning::VM $vmid is $state, not the --replace test's: left alone" ;;
   esac
   return "$rc"

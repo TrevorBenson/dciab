@@ -258,7 +258,7 @@ oidc() {
 EGRESS_NODES=3
 LEAK_CHAIN=vnet_leak
 egress() {
-  local pods pod node vnet_pve lab_pve gw public runner_lab runner_vnet subnet uplinks target want got failed=0 n=0 leaked
+  local pods pod node vnet_pve lab_pve gw public runner_lab runner_vnet subnet vnet_if target want got failed=0 n=0 leaked
   vnet_pve="$(url_hostport "$(lab_get offline.pveURL)")" || lab_die "egress probes take IP addresses only (above)"
   lab_pve="$(url_hostport "$PVE_URL")" || lab_die "egress probes take IP addresses only (above)"
   public="$(url_hostport "${OFFLINE_CANARY:-https://1.1.1.1}")" || lab_die "egress probes take IP addresses only (above)"
@@ -268,12 +268,16 @@ egress() {
   runner_lab+=":22"; runner_vnet="$(lab_get offline.runner):22"
   subnet="$(python3 -c 'import ipaddress, sys; print(ipaddress.ip_interface(sys.argv[1] + "/" + sys.argv[2]).network)' \
     "$(lab_get offline.gateway)" "$(lab_get offline.prefix)")"
-  uplinks="$(ip -j -4 route show default | jq -r '[.[] | (.dev // (.nexthops[]?.dev)) // empty] | unique | map("\"" + . + "\"") | join(", ")')"
-  [[ -n "$uplinks" ]] || lab_die "no default route on the runner: no uplink to count on"
+  # Every interface but the VNet's: a leaked SYN to the runner's lab address arrives by whichever
+  # NIC holds it, not necessarily the one with the default route.
+  vnet_if="$(lab_offline_iface)" || lab_die "can't find the runner's interface on the offline VNet"
+  # Agents being replaced (a deletionTimestamp, after the checks replaced a Machine) are left out.
   pods="$(sk mgmt --request-timeout=30s -n kube-system get pods -l k8s-app=cilium \
-    -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}')" || lab_die "can't list MGMT's Cilium agents"
+    -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName} {.metadata.deletionTimestamp}{"\n"}{end}')" \
+    || lab_die "can't list MGMT's Cilium agents"
+  pods="$(awk 'NF == 2' <<<"$pods")"
   (( $(grep -c . <<<"$pods") == EGRESS_NODES )) || lab_die "want $EGRESS_NODES Cilium agents on MGMT to probe from, found: $(paste -sd, <<<"$pods")"
-  leak_counter_add "$uplinks" "$subnet"
+  leak_counter_add "$vnet_if" "$subnet"
   trap leak_counter_remove EXIT
   while read -r pod node; do
     [[ -n "$pod" ]] || continue
@@ -291,25 +295,25 @@ egress() {
   (( n == EGRESS_NODES )) || lab_die "probed from $n node(s), want $EGRESS_NODES"
   leaked="$(leak_counter_read)" || lab_die "can't read the runner's $LEAK_CHAIN counter"
   if (( leaked > 0 )); then
-    echo "lab: $leaked packet(s) from $subnet reached the runner by its uplink ($uplinks): pve1 forwards the VNet's packets onto the lab network" >&2
+    echo "lab: $leaked packet(s) from $subnet reached the runner by an interface other than $vnet_if: pve1 forwards the VNet's packets onto the lab network" >&2
     failed=1
   else
-    echo "the runner's uplink ($uplinks) saw 0 packets from $subnet: pve1 forwarded none of the probes to its lab address"
+    echo "the runner saw 0 packets from $subnet outside $vnet_if: pve1 forwarded none of the probes to its lab address"
   fi
   (( ! failed )) || lab_die "MGMT's nodes reach beyond the offline VNet, or not the VNet itself (above): check pve1's firewall (hack/lab/README.md, \"The offline VNet\")"
   echo "MGMT's $n nodes reach the runner and pve1 on the VNet, and nothing outside it"
 }
 
-# leak_counter_add UPLINKS SUBNET: count, as early as the kernel sees them (prerouting, raw: before
-# rp_filter could drop them), packets from SUBNET arriving by the runner's uplink(s), in the offline
-# cut's table. Fails when that table isn't loaded.
+# leak_counter_add VNET_IF SUBNET: count, as early as the kernel sees them (prerouting, raw: before
+# rp_filter could drop them), packets from SUBNET arriving by any interface but VNET_IF, in the
+# offline cut's table. Fails when that table isn't loaded.
 leak_counter_add() {
   sudo nft list table inet dciab_offline >/dev/null 2>&1 \
     || lab_die "the offline cut (table inet dciab_offline) isn't loaded: run hack/lab/offline.sh cut first"
   sudo nft -f - <<EOF || lab_die "can't add the $LEAK_CHAIN counter"
 add counter inet dciab_offline $LEAK_CHAIN
 add chain inet dciab_offline $LEAK_CHAIN { type filter hook prerouting priority raw; policy accept; }
-add rule inet dciab_offline $LEAK_CHAIN iifname { $1 } ip saddr $2 counter name $LEAK_CHAIN
+add rule inet dciab_offline $LEAK_CHAIN iifname != "$1" ip saddr $2 counter name $LEAK_CHAIN
 EOF
 }
 
