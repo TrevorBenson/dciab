@@ -43,7 +43,11 @@ Archives are signed with a cosign key pair, the same way `build/package.py` sign
 
 - **The private key and its password** are held by the project owner. They are generated offline (`cosign generate-key-pair`) and kept outside the repository, with an offline backup.
 - On GitHub, the private key and its password exist only as the secrets `DCIAB_RELEASE_COSIGN_KEY` and `DCIAB_RELEASE_COSIGN_PASSWORD` of the **`release` Environment**. That Environment has the owner as a required reviewer and allows deployments from `main` only.
-- **The public key** is committed as `keys/dciab-release.pub` and attached to every release. A real release run refuses to start without it. Its sha256 fingerprint is printed in every release's notes; once the key exists, record it here too: `sha256sum keys/dciab-release.pub`.
+- **The public key** is committed as `keys/dciab-release.pub` and attached to every release. A real release run refuses to start without it. Its sha256 fingerprint is printed in every release's notes, and is:
+
+  ```text
+  48042402c7aa50d0a1153f08be5147a9c9901e7a2544b1e11af9d3480da58069  keys/dciab-release.pub
+  ```
 - **Only one job ever reads the key.** The release workflow builds and packages the archive in a job with no environment and no secrets. A separate job, `sign-and-publish`, is the only one on the `release` Environment: it runs only this repository's code and cosign (checked against `bundle.lock`), signs the archive (`build/package.py finalize`), verifies it against `keys/dciab-release.pub` and publishes it. Every action in the workflow is pinned by commit SHA.
 
 Rotating the key means a new pair, new Environment secrets and a PR replacing `keys/dciab-release.pub`. Archives signed with the old key still verify with the old public key, which stays attached to their releases.
