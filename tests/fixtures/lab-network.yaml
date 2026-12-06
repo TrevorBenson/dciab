@@ -13,6 +13,7 @@ network:
 vmid:
   template: {first: 9000, last: 9099}
   test: {first: 9100, last: 9199}
+  templateReplace: 9099
 backup:
   site: nfs://198.51.100.11:/exports/longhorn
 testVM:
@@ -34,3 +35,20 @@ site:
     lbPool: 198.51.100.220-198.51.100.229
     podCIDR: 10.252.0.0/16
     serviceCIDR: 10.253.0.0/16
+offline:
+  zone: dciab
+  vnet: dcoff
+  prefix: 24
+  gateway: 203.0.113.1
+  pveURL: https://203.0.113.1:8006
+  runner: 203.0.113.2
+  backupSite: nfs://203.0.113.1:/exports/longhorn
+  dnsServiceIPs: [203.0.113.40, 203.0.113.41]
+  mgmt:
+    apiVIP: 203.0.113.10
+    nodeIPRange: 203.0.113.11-203.0.113.19
+    lbPool: 203.0.113.30-203.0.113.39
+  infra:
+    apiVIP: 203.0.113.20
+    nodeIPRange: 203.0.113.21-203.0.113.29
+    lbPool: 203.0.113.50-203.0.113.59

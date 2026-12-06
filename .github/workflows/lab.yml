@@ -30,6 +30,10 @@ on:
         description: mgmt - remove the control plane taint after Cilium (workaround for issue 112)
         type: boolean
         default: false
+      replace-test:
+        description: template - also dciab templates --replace with the replace token (#291); afterwards re-grant the exact token (hack/lab/README.md)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,6 +53,7 @@ jobs:
     secrets: inherit
     with:
       node-disk: ${{ inputs.node-disk }}
+      replace-test: ${{ inputs.replace-test }}
 
   cluster:
     needs: [template]

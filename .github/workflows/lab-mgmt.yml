@@ -12,7 +12,9 @@ name: lab mgmt
 # is left once MGMT is gone.
 # From the payload on it is also the offline proof (#418): root's processes and the containers
 # on the runner reach only the lab, and any refused destination fails the run by name
-# (hack/lab/offline.sh; what it covers and what it doesn't: hack/lab/README.md).
+# (hack/lab/offline.sh; what it covers and what it doesn't: hack/lab/README.md). MGMT itself runs
+# on the offline VNet, where nothing routes out (#421): the job first checks that the runner is
+# on it and that pve1's firewall keeps it in, and later that MGMT's nodes reach nothing beyond it.
 # The caller sets the concurrency group.
 on:
   workflow_call:
@@ -58,6 +60,11 @@ jobs:
           JANITOR_TOKEN_ID: ${{ secrets.JANITOR_TOKEN_ID }}
           JANITOR_TOKEN_SECRET: ${{ secrets.JANITOR_TOKEN_SECRET }}
         run: hack/lab/check-credentials.sh PVE_URL PVE_TLS_FINGERPRINT PVE_TOKEN_ID PVE_TOKEN_SECRET CAPMOX_TOKEN_ID CAPMOX_TOKEN_SECRET JANITOR_TOKEN_ID JANITOR_TOKEN_SECRET
+      # #421: MGMT goes on the offline VNet. The runner must hold offline.runner there (its
+      # interface is the site's bootstrap interface), and pve1's host firewall must drop the
+      # VNet's forwarded packets, before anything is built on it (hack/lab/README.md).
+      - name: "Offline VNet: the runner is on it, and pve1's firewall keeps it in"
+        run: hack/lab/mgmt.sh vnet
       # A cut an earlier run left (hack/lab/offline.sh) would also cut the payload's downloads.
       - name: "Offline: no egress cut left over"
         run: hack/lab/offline.sh restore
@@ -79,6 +86,8 @@ jobs:
         run: hack/lab/mgmt.sh mgmt
       - name: MGMT manages itself, keeps no volumes, trusts the site OIDC issuer, and replaces a node
         run: hack/lab/mgmt.sh checks
+      - name: "Offline VNet: MGMT's nodes reach the runner and pve1 there, and nothing beyond it"
+        run: hack/lab/mgmt.sh egress
       - name: dciab mgmt again changes nothing
         run: hack/lab/mgmt.sh rerun
       # Also after a failed step: a hidden internet dependency usually fails seed or mgmt first,

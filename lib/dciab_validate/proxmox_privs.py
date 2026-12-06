@@ -45,6 +45,20 @@ VM_PRIVILEGES = (
 )
 
 
+# A plain Linux bridge's pseudo-zone: Proxmox VE checks SDN.Use on /sdn/zones/localnetwork/<bridge>
+# for a bridge that isn't an SDN VNet.
+LOCAL_SDN_ZONE = "localnetwork"
+
+
+def sdn_path(px: dict) -> str:
+    """The ACL path for the node VMs' NIC: /sdn/zones/<sdnZone>/<bridge>[/<vlanTag>]. A VNet of an
+    SDN zone (spec.platform.proxmox.sdnZone) is its own bridge, named after the VNet."""
+    path = f"/sdn/zones/{px.get('sdnZone') or LOCAL_SDN_ZONE}/{px['bridge']}"
+    if px.get("vlanTag"):
+        path += f"/{px['vlanTag']}"
+    return path
+
+
 def grants(px: dict) -> List[Grant]:
     """Every ACL the token needs for spec.platform.proxmox: one role per path, holding only
     the privileges that apply there."""
@@ -63,10 +77,7 @@ def grants(px: dict) -> List[Grant]:
         out.append(Grant("DCiaBStorage", f"/storage/{px['storage']}", False, disks, "the machines' disks"))
         out.append(Grant("DCiaBBootstrapISO", f"/storage/{BOOTSTRAP_ISO_STORAGE}", False, isos,
                          "upload and delete each machine's bootstrap-data ISO"))
-    sdn = f"/sdn/zones/localnetwork/{px['bridge']}"
-    if px.get("vlanTag"):
-        sdn += f"/{px['vlanTag']}"
-    out.append(Grant("DCiaBNetwork", sdn, False, ("SDN.Use",), "attach machines' NICs to the bridge (and VLAN)"))
+    out.append(Grant("DCiaBNetwork", sdn_path(px), False, ("SDN.Use",), "attach machines' NICs to the bridge (and VLAN)"))
     return out
 
 
@@ -128,10 +139,7 @@ def template_grants(px: dict) -> List[Grant]:
         out.append(Grant("DCiaBTemplateStorage", f"/storage/{px['storage']}", False, disks, "the template's disk"))
         out.append(Grant("DCiaBTemplateUpload", f"/storage/{TEMPLATE_IMPORT_STORAGE}", False, upload,
                          "upload the node disk (content type import), allow that type, delete the upload"))
-    sdn = f"/sdn/zones/localnetwork/{px['bridge']}"
-    if px.get("vlanTag"):
-        sdn += f"/{px['vlanTag']}"
-    out.append(Grant("DCiaBTemplateNetwork", sdn, False, ("SDN.Use",), "the template's NIC on the bridge (and VLAN)"))
+    out.append(Grant("DCiaBTemplateNetwork", sdn_path(px), False, ("SDN.Use",), "the template's NIC on the bridge (and VLAN)"))
     return out
 
 

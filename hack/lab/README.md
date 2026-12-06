@@ -4,19 +4,56 @@ DCiaB's infrastructure tests run as GitHub Actions workflows on a self-hosted ru
 
 ## The lab
 
-- **Proxmox VE 9.2.3, one node, `pve1`** (192.168.186.11). Storage: `pool0` (zfspool) and `local-lvm` (lvm-thin) for VM disks, so raw disks only; `local` (dir) for ISOs and imports.
-- **Networks on `vmbr0`:** untagged is the lab network (192.168.186.0/24, gateway and DNS 192.168.186.1, an OPNsense VM), where the runner and every test cluster live. VLAN 150 is routed by the same OPNsense and isn't used by CI.
-- **The lab runner** is VM 120, `dciab-lab-runner`, on `pve1`: `pool0`, 100G disk, 8 vCPU (x86-64-v3), 12 GiB, 192.168.186.73/24, on at boot. It runs the `images/lab-runner` bootc image pinned in `bundle.lock` (`labRunner`); moving to a newer pin is `bootc switch` on the VM. Its registration token is a fine-grained PAT for this repository only (Administration: write; [images/lab-runner/README.md](../../images/lab-runner/README.md) says why) in `/etc/dciab-lab-runner/token` (root, 0600). To rotate it, write the new token over that file (root, mode 0600, from stdin, never as an argument), then `systemctl restart dciab-lab-runner` between jobs: a restart stops a running job. 12 GiB leaves room on `pve1` for lab01's four 4 GiB VMs.
-- **The site backup target** is an NFS export on `pve1`: ZFS dataset `pool0/dciab-backup` (quota 50G) mounted at `/exports/longhorn`, exported by `nfs-kernel-server` to 192.168.186.0/24 with `rw,sync,no_subtree_check,no_root_squash` (the bootstrap host, the backup jobs and Longhorn write as root). `LAB_NETWORK`'s `backup.site` points the lab's site config at it.
+- **Proxmox VE 9.3.1, one node, `pve1`** (192.168.186.11). Storage: `pool0` (zfspool) and `local-lvm` (lvm-thin) for VM disks, so raw disks only; `local` (dir) for ISOs and imports.
+- **Networks on `vmbr0`:** untagged is the lab network (192.168.186.0/24, gateway and DNS 192.168.186.1, an OPNsense VM), where the runner, the template build and `lab01` live. VLAN 150 is routed by the same OPNsense and isn't used by CI.
+- **The lab runner** is VM 120, `dciab-lab-runner`, on `pve1`: `pool0`, 100G disk, 8 vCPU (x86-64-v3), 12 GiB, 192.168.186.73/24 (`net0`, `vmbr0`, its default route), on at boot. Its `net1` is on the offline VNet (below): a static address there (`LAB_NETWORK`'s `offline.runner`), `ipv4.never-default yes` in its NetworkManager profile, present at boot (the runner loop removes addresses and links that appear after boot). It runs the `images/lab-runner` bootc image pinned in `bundle.lock` (`labRunner`); moving to a newer pin is `bootc switch` on the VM. Its registration token is a fine-grained PAT for this repository only (Administration: write; [images/lab-runner/README.md](../../images/lab-runner/README.md) says why) in `/etc/dciab-lab-runner/token` (root, 0600). To rotate it, write the new token over that file (root, mode 0600, from stdin, never as an argument), then `systemctl restart dciab-lab-runner` between jobs: a restart stops a running job. 12 GiB leaves room on `pve1` for lab01's four 4 GiB VMs.
+- **The site backup target** is an NFS export on `pve1`: ZFS dataset `pool0/dciab-backup` (quota 50G) mounted at `/exports/longhorn`, exported by `nfs-kernel-server` to 192.168.186.0/24 and to the offline VNet's 10.186.0.0/24 (`/etc/exports`), each with `rw,sync,no_subtree_check,no_root_squash` (the bootstrap host, the backup jobs and Longhorn write as root). `LAB_NETWORK`'s `backup.site` (pve1's lab address) and `offline.backupSite` (pve1 on the VNet) point the lab's site configs at it.
+- **VM 121, `dciab-claude-dev`**, is a development box (an agent's), with a NIC on the offline VNet; CI doesn't use it.
+- **The offline VNet** is where `lab-mgmt.yml` builds MGMT ([below](#the-offline-vnet)).
+
+### The offline VNet
+
+The offline proof (#418, below) can cut the runner's own egress, but not MGMT's VMs': on the lab network they route out through OPNsense. So `lab-mgmt.yml` builds MGMT on a network of its own where nothing routes out (#421). `lab01` and the template build stay on `vmbr0`.
+
+| What | Value | Why |
+| --- | --- | --- |
+| SDN zone | `dciab`, type simple | the VNet's zone: CAPMOX's `SDN.Use` is on `/sdn/zones/dciab/dcoff` |
+| VNet | `dcoff` (the bridge MGMT's NICs attach to, `spec.platform.proxmox.bridge`, with `sdnZone: dciab`) | |
+| Subnet | 10.186.0.0/24, gateway 10.186.0.1 on `pve1`, SNAT off | `pve1` on the VNet: its API (`https://10.186.0.1:8006`, the same certificate, so the same `PVE_TLS_FINGERPRINT`), SSH and the NFS export. Nothing else routes there |
+| Datacenter firewall | `enable: 1`, `policy_in: ACCEPT` | without it no rule applies |
+| Host firewall backend | `nftables: 1` in `pve1`'s `host.fw` | an opt-in on 9.3: without it the host stays on iptables, where the forward rules below don't apply |
+| VNet firewall | `enable: 1`, `policy_forward: DROP`, rule `FORWARD ACCEPT -source 10.186.0.0/24 -dest 10.186.0.0/24` | drops bridged frames from addresses outside the subnet, and keeps the VNet off `pve1`'s lab address (so MGMT uses 10.186.0.1). The ACCEPT is required: `policy_forward: DROP` alone also drops traffic between the VNet's guests, the runner included |
+| Host forward rules | `FORWARD DROP -source 10.186.0.0/24`, `FORWARD DROP -dest 10.186.0.0/24` | **what keeps the VNet in.** The SDN gateway brings `dcoff` up with forwarding on, so `pve1` routes what a node sends to 10.186.0.1 for elsewhere, and routed packets meet the host's forward chain (policy ACCEPT), not the VNet's. Without these, a node's packets left `pve1` for OPNsense and the internet (they only failed for want of a route back) |
+| NFS | 10.186.0.0/24 in `pve1`'s `/etc/exports` | MGMT's backup target (`offline.backupSite`) |
+| VM 120 (the runner) | `net1` on `dcoff`, `offline.runner`, never default | the bootstrap host's interface and address for the offline run (`spec.bootstrap.interface` and `.address`): seed's registry and DNS, kind reaching MGMT's VIP. Its firewalld forwards nothing between its interfaces, so it doesn't route the VNet out either; the runner loop restores firewalld between jobs |
+
+The zone, VNet, subnet and firewall rules were made with the netadmin token; the datacenter and host firewall options, `/etc/exports` and VM 120's `net1` as root. Enabling the datacenter firewall left every other guest reachable: no guest on `pve1` has a `<vmid>.fw` of its own.
+
+`lab-mgmt.yml` checks the network before it builds anything on it (`mgmt.sh vnet`): that the runner holds `offline.runner` on exactly one interface, that the route to `offline.gateway` leaves by it and no default route does (that interface becomes the bootstrap interface), and, through the API with the publisher token, that `pve1`'s host firewall is on nftables and holds both forward DROP rules, with no forward ACCEPT or security group before them that could match the subnet (`hack/lab/vnet_firewall.py`). The publisher token holds `Sys.Audit` on `/nodes` only, so it can't read the datacenter firewall (`Sys.Audit` on `/`) or the VNet's firewall (`SDN.Audit` on the VNet). **Manual preconditions**, printed as a notice each run and checked only where the token may read them: the datacenter firewall is enabled and holds **no forward ACCEPT** (datacenter rules apply on every host, so one could accept the VNet's packets before the host's DROPs), and the VNet firewall is as in the table.
+
+After `dciab mgmt`, `mgmt.sh egress` tests the whole from every one of MGMT's three nodes, from its Cilium agent (a host-network pod whose image the seed already holds), with TCP to IP addresses only:
+
+- **The proof that nothing leaves:** while each node connects to the runner's lab address (port 22), a counter on the runner for packets from the VNet's subnet arriving by any interface but its VNet one must stay at 0, and the connection must time out. The runner shares the lab network with `pve1`, so a packet `pve1` forwarded off the VNet would arrive there whatever became of its reply. The counter is a chain of its own in the offline cut's table (`inet dciab_offline`, at `prerouting`, priority `raw`, before reverse-path filtering), removed when the step ends, and with the table by `offline.sh restore` and the runner loop's cleanup if not. The control: the same probe to `offline.runner` must connect.
+- `pve1` on the VNet (`offline.pveURL`) must connect: the probe works.
+- `pve1`'s lab address (`PVE_URL`) must time out. `pve1` answers that one itself, so a reply would come back; only the VNet firewall keeps it away, and with the datacenter firewall off it would answer, so this also tests the two manual preconditions.
+- The lab gateway (TCP 53) and 1.1.1.1:443 must time out. With SNAT off no reply could come back even if `pve1` forwarded them, so these two only show that nothing answers; the counter is what shows nothing leaves.
+
+Only a timeout counts as closed: a reset (something answered), a failed `kubectl exec`, a missing tool or any other error fails the step.
+
+Settled for the offline site config (`site_config.py mgmt`):
+
+- **DNS.** Nothing upstream answers on the VNet, so `upstreamResolvers` is empty and `network.isolated: true`: the seed DNS answers `network.domain` and refuses the rest, as at a site with no DNS of its own. A node that needs a name outside it fails here.
+- **Time.** No NTP server outside the VNet is reachable, and `servedBy: dciab` needs `spec.hypervisors` (`dciab services` runs that NTP), which the lab doesn't use. So `servedBy: site` with `pve1` on the VNet (`offline.gateway`) as the one server: it answers if its chrony allows 10.186.0.0/24 (`allow 10.186.0.0/24` in `/etc/chrony/chrony.conf`, optional). Either way the nodes' clock (kvm-clock) follows `pve1`'s own NTP-synced clock, which is right for a three-hour run; `validate --live`'s NTP finding is printed but doesn't fail the token step.
+- **Proxmox API.** The site config's `platform.proxmox.url` is `offline.pveURL`, the one MGMT's CAPMOX can reach; the runner's own calls (`hack/lab/pve.sh`, `PVE_URL`) stay on the lab network.
 
 ## Workflows
 
 | Workflow | Kind | What it does | Task |
 | --- | --- | --- | --- |
-| `lab.yml` | entry, run by hand from the Actions tab | `run`: `template`, `cluster`, `mgmt` or `all`, in that order; `node-disk`: `build` (the recipe, built on the runner) or `pinned` (the published disk `bundle.lock` pins) | all |
-| `lab-template.yml` | reusable | build the node image (root), lay it out as an archive payload (`build/archive.py nodes --local-disk`; with `node-disk: pinned`, pull the pinned disk instead, as the full archive build does: `build/archive.py nodes --require-built`), publish it with `dciab templates` (the publisher token as the site's `templateImport` token) and again (it must be kept), test a 25G clone (growth, SELinux module, `guest-exec cloud-init status`, iSCSI, reboot); on a failure, the clone's cloud-init diagnosis before it is dropped | 0006 |
+| `lab.yml` | entry, run by hand from the Actions tab | `run`: `template`, `cluster`, `mgmt` or `all`, in that order; `replace-test`: also the replace token's `--replace` ([below](#the---replace-test-291)); `node-disk`: `build` (the recipe, built on the runner) or `pinned` (the published disk `bundle.lock` pins) | all |
+| `lab-template.yml` | reusable | build the node image (root), lay it out as an archive payload (`build/archive.py nodes --local-disk`; with `node-disk: pinned`, pull the pinned disk instead, as the full archive build does: `build/archive.py nodes --require-built`), publish it with `dciab templates` (the publisher token as the site's `templateImport` token) and again (it must be kept), test a 25G clone (growth, SELinux module, `guest-exec cloud-init status`, iSCSI, reboot); on a failure, the clone's cloud-init diagnosis before it is dropped; then `dciab templates --replace` with the template tokens against a persistent fixture ([below](#the---replace-test-291)); a failure there fails the job, so `lab.yml` skips `cluster` and `mgmt` | 0006 |
 | `lab-cluster.yml` | reusable | kind management cluster, `lab01` (3 control plane + 1 worker), Cilium, checks, replace a worker and a control plane node, scale the workers 1 → 0 → 1 (the general pool's count patched in the Cluster's topology: down first, so `lab01` never has more than its four VMs, and nothing checks the cluster while it has no worker), no permission failure in CAPMOX's logs, always clean up | 0003, 0008 |
-| `lab-mgmt.yml` | reusable | payload (cached by `bundle.lock`), the capmox token checked live (`validate --live`) and, in the lab only, for any privilege beyond `docs/PROXMOX.md` in its whole permission tree, and for each grant's propagate flag at its own path (`hack/lab/token_exact.py`; a propagate mismatch is a warning until a lab run shows the lab's tokens have none, #408), `dciab seed` twice, `dciab mgmt` with each step timed, MGMT manages itself, replace a node on MGMT, re-run changes nothing, no permission failure in CAPMOX's logs, always clean up and check that nothing is left; from the payload on, the offline proof (below) | 0007, 0008 |
+| `lab-mgmt.yml` | reusable | the offline VNet checked first ([above](#the-offline-vnet): the runner on it, `pve1`'s firewall), payload (cached by `bundle.lock`), the capmox token checked live (`validate --live`) and, in the lab only, for any privilege beyond `docs/PROXMOX.md` in its whole permission tree, and for each grant's propagate flag at its own path (`hack/lab/token_exact.py`; a propagate mismatch is a warning until a lab run shows the lab's tokens have none, #408), `dciab seed` twice, `dciab mgmt` with each step timed, MGMT manages itself, replace a node on MGMT, MGMT's nodes reach `pve1` on the VNet and nothing beyond it, re-run changes nothing, no permission failure in CAPMOX's logs, always clean up and check that nothing is left; MGMT on the offline VNet, and from the payload on, the offline proof (below) | 0007, 0008 |
 | `lab-appliance.yml` | on a push to `main` or by hand | build the bootstrap appliance's bootc image (no installer ISO) and check it | |
 | `lab-services.yml` | on a push to `main` or by hand | `dciab services` with Day 0 DHCP under SELinux enforcing (#413): `examples/proxmox-bare.yaml` on a local bridge, as the hosted services job runs it on Ubuntu; checks that Kea runs as `container_t`, that a client in a network namespace gets leases (`hack/e2e/dhcp_lease.py`, since the runner has no busybox), that the audit log and journal show no denial for the pod, and that `--down` removes it all; the bridge, veth and namespace are removed in its cleanup | |
 | `lab-runner-smoke.yml` | by hand | the runner's own checks: pinned tools, nothing left from an earlier job, state left for the next run to check | |
@@ -39,7 +76,7 @@ A job the runner refuses (a pull request, or a dispatch of a branch other than `
 
 Every Proxmox API call is bounded (`hack/lab/pve.sh`): 10 seconds to connect and 120 for the call (`PVE_CONNECT_TIMEOUT`, `PVE_MAX_TIME`), so a call that hangs fails its step instead of holding the job and its cleanup until the job's timeout. The disk upload in `template.sh publish` gets 30 minutes. When the template test fails, the clone's cloud-init state is printed before it is dropped, for any failure but a cancelled job (exit status 130 or 143).
 
-Both runs that hand `dciab` a site config, `mgmt.sh config` and `template.sh dciab`, build it with one builder (`hack/lab/site_config.py`, called through `lab_site_config` in `hack/lab/pve.sh`): `examples/proxmox.yaml` with the lab's network settings (`LAB_NETWORK`, below) filled in and the runner as the bootstrap host. `mgmt` adds the bootstrap's age recipients, MGMT's size and a site OIDC issuer; `templates` adds the publisher token as `templateImport`.
+Both runs that hand `dciab` a site config, `mgmt.sh config` and `template.sh dciab`, build it with one builder (`hack/lab/site_config.py`, called through `lab_site_config` in `hack/lab/pve.sh`): `examples/proxmox.yaml` with the lab's network settings (`LAB_NETWORK`, below) filled in and the runner as the bootstrap host. `mgmt` is on the offline VNet ([above](#the-offline-vnet): `offline.*`, the runner's VNet interface and address) and adds the bootstrap's age recipients, MGMT's size and a site OIDC issuer; `templates` is on the lab network and adds the publisher token as `templateImport`.
 
 Templates are found **by name**, never by VMID (VMIDs changed on every template build), on the lab node only. Lookups by name and the teardown checks (`cluster.sh down`, `mgmt.sh down` and `leftovers`) read each node's own VM list (`pve_vms` in `hack/lab/pve.sh`), never `/cluster/resources`: it lags, and can list a VM made or deleted seconds ago without its name. A list that can't be read fails the lookup or the check rather than reading as "nothing left"; `cluster.sh down` deletes the kind cluster first, then fails if a `lab01-` VM is still there. `dciab templates` names each after its disk, `dciab-node-<sha256[:12]>`; `lab-template.yml` outputs that name for the later stages.
 
@@ -67,17 +104,17 @@ Anything else, to anything outside the allowlist, is logged (prefix `dciab-offli
 
 | Destination | Why |
 | --- | --- |
-| the node network, `network.gateway`/`network.prefix` | the runner, `pve1` (the Proxmox API CAPMOX and `dciab mgmt` call, and the NFS backup target `dciab mgmt` mounts), MGMT's nodes and VIP (kubectl, clusterctl move, helm), the gateway |
-| every other address, range or CIDR in `LAB_NETWORK`, and the host of any URL there (`backup.site`) | the lab's own addresses, wherever they are: VIPs, node ranges, LB pools, the DNS service addresses seed adds to the host, pod and service CIDRs |
+| the node network, `network.gateway`/`network.prefix` | the runner, `pve1` (the Proxmox API), the gateway |
+| every other address, range or CIDR in `LAB_NETWORK`, and the host of any URL there (`backup.site`, `offline.pveURL`, `offline.backupSite`) | the lab's own addresses, wherever they are: VIPs, node ranges, LB pools, the DNS service addresses seed adds to the host, pod and service CIDRs. The offline VNet's (`offline.*`: MGMT's nodes and VIP, `pve1` there, the NFS target) are reached by the runner's VNet interface, never the uplink, so the cut doesn't see that traffic at all |
 | `PVE_URL`'s host (resolved before the cut if it's a name) | the Proxmox API |
-| `network.dns` and the resolvers in the runner's `/etc/resolv.conf`, **port 53 only** | root's name lookups, aardvark-dns for the kind network and the site CoreDNS's forwarding (`upstreamResolvers` is `network.dns`) |
+| `network.dns` and the resolvers in the runner's `/etc/resolv.conf`, **port 53 only** | root's name lookups and aardvark-dns for the kind network (the seed DNS forwards nothing: the offline site has no `upstreamResolvers`) |
 | link-local, multicast, `255.255.255.255` | not the internet (Kea's DHCP replies, neighbour discovery) |
 
-`network.ntp` isn't allowed: the runner runs no NTP client of its own, and the lab's site config sets `time.servedBy: site`, so seed runs no NTP of its own.
+`network.ntp` isn't allowed: the runner runs no NTP client of its own, and the lab's site config sets `time.servedBy: site` (`pve1` on the VNet), so seed runs no NTP of its own.
 
 **What it proves.** Nothing the bootstrap side runs reaches the internet: `dciab seed` (the registry, the services pod, kind and the bootstrap cluster's controllers, whose containerd pulls through the seed registry and falls back to the upstream registry only if an image is missing, which the cut catches), and `dciab mgmt`'s own work (charts and manifests from the payload, clusterctl, helm, kubectl) through `checks` and the re-run.
 
-**What it doesn't.** MGMT's VMs on Proxmox route through the lab's gateway (OPNsense), which has a route out, and the runner can't cut that. So pulls made on MGMT's nodes, such as a containerd that falls back to an upstream registry when the seed registry lacks an image, the nodes' NTP (`network.ntp`), and the Cilium, cert-manager and CAPI controllers running on MGMT after the move, aren't covered. Closing that needs a rule on the lab's gateway that drops egress from the MGMT node range (lab configuration, outside CI). Also outside it: processes on the runner that are neither root nor in a container (none of DCiaB's), and DNS names: the lab's resolver still answers for internet names, so a hidden dependency shows up as a refused address, which the check reverse-resolves to a name where it can.
+**What it doesn't.** The cut covers the runner; the VNet covers MGMT ([above](#the-offline-vnet)): MGMT's nodes reach only the runner and `pve1` there, so pulls made on them (a containerd that falls back to an upstream registry when the seed registry lacks an image), their NTP and the Cilium, cert-manager and CAPI controllers on MGMT after the move can't reach the internet either. They fail rather than being named, though: nothing on the VNet logs a refused destination as the cut does, so such a dependency shows as a step that times out (an image pull, a node that never joins), and `mgmt.sh egress` shows that the way out is closed (the runner's counter), not what tried to use it. Also outside it: processes on the runner that are neither root nor in a container (none of DCiaB's), and DNS names: the runner's resolver (the lab's) still answers for internet names, so a hidden dependency of the runner's shows up as a refused address, which the check reverse-resolves to a name where it can.
 
 **False positives.** A root timer of the VM's own that reaches the internet while the cut is on is refused and fails the run too. The check prints the systemd units that ran since the cut, so it can be told apart from DCiaB.
 
@@ -107,12 +144,39 @@ The check runs after the last step that uses DCiaB, also after a failed one, and
 
 A hosted runner is throwaway, so the expiry timer only matters while the job runs, and the job's timeout ends it first.
 
+## The `--replace` test (#291)
+
+`dciab templates` refuses to delete what is at `templateID` when the login couldn't create the new template there afterwards (`can_recreate`: Proxmox VE drops `/vms/<vmid>`'s ACLs with the VM, so a token made exactly to [docs/PROXMOX.md](../../docs/PROXMOX.md#the-node-templates-token) would be left with nothing there). The emulated e2e runs as `root@pam`, so only the lab checks that against the real `/access/permissions`.
+
+`vmid.templateReplace` holds a **persistent fixture**: a node template named `dciab-replace-fixture`, whose description `dciab templates` reads as another node disk's template (its `sha256:` line), as a new archive's disk finds an old template. Routine runs never delete it, so the `exact` token's `/vms/9099` grant survives from run to run. `lab-template.yml`'s last steps (`template.sh replace`), after its own template passed its test, from the payload the publish step kept (`TEMPLATE_PAYLOAD`):
+
+1. That VMID is empty or holds the fixture; anything else there stops the step, untouched. (A template made there from this payload's disk is this test's own, from a run that stopped before marking it: it becomes the fixture.)
+2. The `exact` token holds exactly the template grants for that VMID (`token_exact.py --template`: the whole tree, nothing more).
+3. No fixture yet: `dciab templates` with the `exact` token publishes the template there (the first run of a token made exactly to the template grants), and the publisher token makes it the fixture.
+4. `dciab templates --replace` with the `exact` token must fail with `can_recreate`'s refusal ("couldn't create the new template there afterwards", "Nothing was changed"), the fixture's config digest unchanged.
+
+With **`replace-test`** (an input of `lab.yml` and `lab-template.yml`, off by default; only then does the job ask for the `replace` token):
+
+5. `dciab templates --replace` with the `replace` token must delete the fixture and publish a new template there (its description holds the disk's sha256, a new digest), which then becomes the fixture again.
+
+What a run made at that VMID from this payload's disk is put right afterwards, also when the job is cancelled (the script's exit trap, and `Put right what the --replace test left`, `if: always()`): a template becomes the fixture, a VM `dciab templates` left part-way is deleted. The fixture, an empty VMID and anything else are left alone. A VM list or config that can't be read fails the step rather than reading as "nothing there".
+
+**After a `replace-test` run, one manual step.** Step 5 deletes the VM, and Proxmox VE removes `/vms/9099`'s ACLs with it, for the user and both tokens. The `replace` token keeps working (its `/vms` grant), but the `exact` token is left with nothing there, so the next run's step 2 fails, printing this line; the `replace-test` run ends by printing it as a warning too. As root on `pve1`:
+
+```console
+pveum acl modify /vms/9099 --users dciab-template@pve --tokens 'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0
+```
+
+No CI token may change permissions, so CI can't do this itself; it is the same step docs/TEMPLATES.md asks of a site that replaces its template with such a token. Routine runs need nothing.
+
+**Where it runs.** The step is in the template job, so a failure there fails the job and `lab.yml` skips `cluster` and `mgmt`. A job of its own after `mgmt` would need the node disk again (the payload goes with the template job) and another approval, so it stays here.
+
 ## Environments, secrets and variables
 
 | Where | Reviewers | Used by | Secrets | Variables |
 | --- | --- | --- | --- | --- |
 | Repository | | the lab workflows | | `LAB_NETWORK` (below) |
-| Environment `lab-write` | TrevorBenson (each job waits for approval) | `lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml` | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET` (capmox), `JANITOR_TOKEN_ID/SECRET` (janitor: `cluster.sh sweep`) | `PVE_URL` (`https://192.168.186.11:8006`), `PVE_TLS_FINGERPRINT` |
+| Environment `lab-write` | TrevorBenson (each job waits for approval) | `lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml` | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET` (capmox), `JANITOR_TOKEN_ID/SECRET` (janitor: `cluster.sh sweep`), `TEMPLATE_EXACT_TOKEN_ID/SECRET` and `TEMPLATE_REPLACE_TOKEN_ID/SECRET` (the template tokens: `template.sh replace`; the replace token only with `replace-test`) | `PVE_URL` (`https://192.168.186.11:8006`), `PVE_TLS_FINGERPRINT` |
 | Environment `lab-read` | none | nothing yet (meant for smoke checks and `validate --live`) | `PVE_TOKEN_ID/SECRET` (audit) | the same two |
 
 Both environments deploy from `main` only. Nothing here uses SSH to a Proxmox host.
@@ -123,23 +187,26 @@ One user and privilege-separated token per purpose, each with only the privilege
 
 | Purpose | Token ID | Privileges | Use |
 | --- | --- | --- | --- |
-| capmox | `capmox@pve!dciab` | exactly [docs/PROXMOX.md](../../docs/PROXMOX.md) | CAPMOX and `dciab mgmt`, the clusters (`lab-write`) |
+| capmox | `capmox@pve!dciab` | exactly [docs/PROXMOX.md](../../docs/PROXMOX.md), with `SDN.Use` (`DCiaBNetwork`) on both `/sdn/zones/localnetwork/vmbr0` (lab01) and `/sdn/zones/dciab/dcoff` (MGMT, the offline VNet); `token_exact.py` expects both (`--also-network`) | CAPMOX and `dciab mgmt`, the clusters (`lab-write`) |
 | publisher | `dciab-publisher@pve!ci` | the same as capmox, a separate identity | publish node templates, test clones (`lab-write`) |
+| template (exact) | `dciab-template@pve!exact` | exactly the node template token's grants in [docs/PROXMOX.md](../../docs/PROXMOX.md#the-node-templates-token) for `vmid.templateReplace` (roles `DCiaBTemplateNodes`, `DCiaBTemplateVM`, `DCiaBTemplateStorage`, `DCiaBTemplateUpload`, `DCiaBTemplateNetwork` on `/nodes`, `/vms/9099`, `/storage/pool0`, `/storage/local`, `/sdn/zones/localnetwork/vmbr0`) | `dciab templates` as a site's `templateImport` token; `--replace` must stop (`lab-write`, every run) |
+| template (replace) | `dciab-template@pve!replace` | the same, and `DCiaBTemplateVM` on `/vms`, propagated (as the user) | `dciab templates --replace` must replace (`lab-write`, `replace-test` only) |
 | janitor | `dciab-janitor@pve!ci` | `VM.Audit,VM.Allocate,VM.PowerMgmt` on `/vms`; delete on `/storage/local`; free space on `/storage/pool0` | remove leftover CI VMs and `user-data-*.iso` (`lab-write`) |
 | audit | `dciab-audit@pve!ci` | `PVEAuditor` on `/` | read-only checks (`lab-read`) |
 | netadmin | `dciab-netadmin@pve!setup` | `PVESDNAdmin` on `/sdn`; `Sys.Audit,Sys.Modify` on `/nodes`; `PVEPoolAdmin` on `/pool` | one-time network setup (SDN, EVPN, pools); expires 2026-12-23; in no environment |
 
-Roles: `DCiaBNodes`, `DCiaBVMs`, `DCiaBStorage`, `DCiaBBootstrapISO`, `DCiaBNetwork`, `DCiaBJanitorVMs`, `DCiaBJanitorISO`, `DCiaBNetAdmin`. Other users and tokens on this Proxmox VE belong to other projects; leave them alone.
+Roles: `DCiaBNodes`, `DCiaBVMs`, `DCiaBStorage`, `DCiaBBootstrapISO`, `DCiaBNetwork`, `DCiaBTemplateNodes`, `DCiaBTemplateVM`, `DCiaBTemplateStorage`, `DCiaBTemplateUpload`, `DCiaBTemplateNetwork`, `DCiaBJanitorVMs`, `DCiaBJanitorISO`, `DCiaBNetAdmin`. Other users and tokens on this Proxmox VE belong to other projects; leave them alone.
 
 ## The lab's network settings
 
-The lab's fixed, non-secret addresses and IDs (the Proxmox node, storage and bridge, the node network, the VMID ranges CI may use, each cluster's VIP, node range and CIDRs, the site backup target) are one YAML document in the repository variable **`LAB_NETWORK`**. `.github/actions/lab-pve` writes it to `$RUNNER_TEMP/lab-network.yaml`, exports `LAB_NETWORK` with that path for the job's later steps, and checks it with `hack/lab/check-network.py`, which lists every key the scripts read and fails the job on a missing or mistyped one before anything is created. The scripts read it through `lab_get` (`hack/lab/pve.sh`); `site_config.py` and `cluster.sh values` read the same file.
+The lab's fixed, non-secret addresses and IDs (the Proxmox node, storage and bridge, the node network, the VMID ranges CI may use and the one VMID the `--replace` test uses (`vmid.templateReplace`, never handed out by `template.sh` otherwise), each cluster's VIP, node range and CIDRs, the site backup target, and the offline VNet's block, `offline`: its zone, VNet, subnet, `pve1`'s URL and the runner's address there, its backup target, DNS service addresses and MGMT's and INFRA's addresses) are one YAML document in the repository variable **`LAB_NETWORK`**. `.github/actions/lab-pve` writes it to `$RUNNER_TEMP/lab-network.yaml`, exports `LAB_NETWORK` with that path for the job's later steps, and checks it with `hack/lab/check-network.py`, which lists every key the scripts read and fails the job on a missing or mistyped one before anything is created. The scripts read it through `lab_get` (`hack/lab/pve.sh`); `site_config.py` and `cluster.sh values` read the same file.
 
 To run a script by hand, save the variable's value to a file and export `LAB_NETWORK=<file>`. `tests/fixtures/lab-network.yaml` is a stand-in with documentation addresses, for the hosted tests only.
 
 ## Prerequisites on the lab (one time)
 
 - **`local` storage allows the content type `import`**, so the publish can upload a disk image through the API and create the VM with `import-from`. `dciab templates` adds it itself (the publisher token has `Datastore.Allocate` on `local`); for `hack/lab/template.sh publish` by hand, as a Proxmox admin: `pvesm set local --content backup,vztmpl,iso,snippets,import` (keep the current list and add `import`).
+- **The offline VNet** ([above](#the-offline-vnet)): the zone, VNet, subnet and both firewalls, `pve1`'s `/etc/exports` line for its subnet and VM 120's `net1` (then reboot the runner between jobs). The capmox user and token need `SDN.Use` there too, as root: `pveum acl modify /sdn/zones/dciab/dcoff --users capmox@pve --tokens 'capmox@pve!dciab' --roles DCiaBNetwork --propagate 0`.
 - The addresses in `LAB_NETWORK` are free: lab jobs and hand runs share them, so don't run both at once.
 
 ## Not done yet

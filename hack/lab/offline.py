@@ -50,7 +50,7 @@ COUNTER = "refused"
 ALWAYS4 = ["169.254.0.0/16", "224.0.0.0/4", "255.255.255.255"]
 ALWAYS6 = ["fe80::/10", "ff00::/8"]
 # Names, not addresses, live under these keys: the resolvers get DNS only, NTP nothing (the runner
-# runs no NTP client of its own; MGMT's nodes reach NTP from their VMs, which this can't cut).
+# runs no NTP client of its own; MGMT's nodes are on the offline VNet, which routes nowhere, #421).
 DNS_KEY, SKIP = ("network", "dns"), {("network", "ntp")}
 # The widest element allowed: anything wider is most of the internet, not a lab.
 WIDEST = {4: 8, 6: 16}
