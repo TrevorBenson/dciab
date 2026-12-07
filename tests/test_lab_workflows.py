@@ -3436,3 +3436,13 @@ def test_appliance_down_without_a_token_cleans_the_runner_only():
     down = _functions_in("appliance.sh", "down")
     assert down.count('if [[ -z "${APPLIANCE_TOKEN_ID:-}" ]]') == 2
     assert "elif ( api_init && sweep )" in down and "elif ( api_init\n" in down
+
+
+def test_appliance_tags_its_vm_after_create():
+    """Lab run 47898534831: "Permission check failed (/vms/9100, VM.Config.Options)". At create,
+    Proxmox VE checks every option on the pool but tags on /vms/<vmid> alone (the VM isn't a
+    member yet), so the tag goes on in a second call, once /vms/<vmid> inherits the pool's grant."""
+    up = _functions_in("appliance.sh", "up")
+    create = up.split('task "$(pve POST "$Q" ', 1)[1].split(')" 1800', 1)[0]
+    assert "pool=$POOL" in create and "name=$PREFIX-$VMID" in create and "tags=" not in create
+    assert up.index('pve PUT "$Q/$VMID/config" --data-urlencode "tags=dciab-ci"') > up.index('pve POST "$Q" ')
