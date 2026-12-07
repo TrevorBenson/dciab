@@ -879,9 +879,14 @@ PY
 down() {
   local rc=0 left vols
   load
-  if ( api_init && sweep ); then :; else echo "down: couldn't delete every VM or upload (above)" >&2; rc=1; fi
+  if [[ -z "${APPLIANCE_TOKEN_ID:-}" ]]; then
+    # No token: the run stopped before anything (up needs it), so nothing of it is on Proxmox and
+    # there's nothing to sweep with. The credentials check has already said what's missing.
+    echo "::notice::down: no appliance token, so nothing was made on Proxmox; cleaning the runner only"
+  elif ( api_init && sweep ); then :; else echo "down: couldn't delete every VM or upload (above)" >&2; rc=1; fi
   # Nothing of this run's left on Proxmox, from the node's own lists.
-  if ( api_init
+  if [[ -z "${APPLIANCE_TOKEN_ID:-}" ]]; then :
+  elif ( api_init
        left="$(lab_retry_once pve_vms_named "$PREFIX-" "$PVE_NODE")" || lab_die "can't list the VMs on $PVE_NODE"
        [[ -z "$left" ]] || lab_die "VMs left: $left"
        vols="$(lab_retry_once pve GET "/nodes/$PVE_NODE/storage/$IMPORT/content?content=import")" || lab_die "can't list $IMPORT"
