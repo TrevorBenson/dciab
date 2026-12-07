@@ -3428,3 +3428,11 @@ def test_appliance_report_and_probes_dont_pass_falsely():
     assert '"run-incomplete"' in text
     assert '--pull never --entrypoint /usr/bin/true "$2"' in text
     assert "curl -s --connect-timeout 5 --max-time 10" in text
+
+
+def test_appliance_down_without_a_token_cleans_the_runner_only():
+    """Run 47678460998: the token wasn't set yet, so up never ran; Clean up mustn't fail for want
+    of a token it has nothing to do with on Proxmox, while every run with one still sweeps."""
+    down = _functions_in("appliance.sh", "down")
+    assert down.count('if [[ -z "${APPLIANCE_TOKEN_ID:-}" ]]') == 2
+    assert "elif ( api_init && sweep )" in down and "elif ( api_init\n" in down
