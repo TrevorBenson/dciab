@@ -367,12 +367,17 @@ up() {
     --data-urlencode "vmid=$VMID" --data-urlencode "name=$PREFIX-$VMID" --data-urlencode "pool=$POOL" \
     --data-urlencode "ostype=l26" --data-urlencode "machine=q35" --data-urlencode "bios=ovmf" \
     --data-urlencode "cpu=x86-64-v3" --data-urlencode "cores=4" --data-urlencode "memory=8192" \
-    --data-urlencode "scsihw=virtio-scsi-single" --data-urlencode "tags=dciab-ci" \
+    --data-urlencode "scsihw=virtio-scsi-single" \
     --data-urlencode "efidisk0=$STORAGE:0,efitype=4m,pre-enrolled-keys=0,import-from=$IMPORT:import/$PREFIX-vars.raw" \
     --data-urlencode "scsi0=$STORAGE:40,serial=$WORK_SERIAL,discard=on,ssd=1" \
     --data-urlencode "scsi1=$STORAGE:0,import-from=$IMPORT:import/$PREFIX-stick.qcow2" \
     --data-urlencode "boot=order=scsi0;scsi1" \
     --data-urlencode "net0=virtio=$MAC,bridge=$BRIDGE")" 1800
+  # The tag afterwards: at create, Proxmox VE checks tags on /vms/<vmid> without the pool
+  # (assert_tag_permissions runs before the VM joins it), unlike every other option, which the
+  # pool's grant covers (lab run 47898534831: "Permission check failed (/vms/9100,
+  # VM.Config.Options)"). Once the VM is a member, /vms/<vmid> inherits the pool's grant.
+  pve PUT "$Q/$VMID/config" --data-urlencode "tags=dciab-ci" >/dev/null
   cfg="$(pve GET "$Q/$VMID/config")"
   jq -r 'to_entries[] | "\(.key): \(.value)"' <<<"$cfg" | grep -E '^(efidisk0|scsi0|scsi1|net0|cpu|bios|machine|boot):'
   # The vars are ours: Proxmox VE neither enrolled keys of its own nor marked them as its own.
