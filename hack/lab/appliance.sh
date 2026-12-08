@@ -336,19 +336,28 @@ upload() {
 # default) until the VM has read 400 MiB, which is the installer's kernel, initrd and image
 # loading: from then on no more keys.
 choose_installer() {
-  local start read i
+  # Ventoy's menu lists the installer only (.ventoyignore). Enter opens its second menu (normal,
+  # grub2, checksum, return): normal mode read about 315 MiB and stopped (lab run 47985664666),
+  # and grub2 mode is the one handoff 0005 saw boot installers. So: Enter, Down, Enter, then an
+  # Enter now and then for the installer's own GRUB menu. Each poll logs what the VM has read.
+  local start read i keys=(ret down ret)
   start="$(lab_retry_once pve GET "$Q/$VMID/status/current" | jq '.diskread // 0')"
   for i in $(seq 1 30); do
     sleep 10
     read="$(lab_retry_once pve GET "$Q/$VMID/status/current" | jq '.diskread // 0')"
+    echo "poll $i: $(( (read - start) >> 20 )) MiB read"
     if (( read - start > 400 * 1024 * 1024 )); then
-      echo "the installer is loading ($(( (read - start) >> 20 )) MiB read) after $((i - 1)) Enter key(s)"
+      echo "the installer is loading ($(( (read - start) >> 20 )) MiB read) after $((i - 1)) key(s)"
       save MENU_KEYS "$((i - 1))"
       return 0
     fi
-    pve PUT "$Q/$VMID/sendkey" --data-urlencode key=ret >/dev/null
+    if (( i <= ${#keys[@]} )); then
+      pve PUT "$Q/$VMID/sendkey" --data-urlencode "key=${keys[i-1]}" >/dev/null
+    elif (( i % 3 == 0 )); then
+      pve PUT "$Q/$VMID/sendkey" --data-urlencode key=ret >/dev/null
+    fi
   done
-  lab_die "the VM read only $(( (read - start) >> 20 )) MiB after 30 Enter keys: the installer didn't start (Ventoy's menu, or MokManager: is Ventoy's CA in db?)"
+  lab_die "the VM read only $(( (read - start) >> 20 )) MiB after Ventoy's menu, grub2 mode and the installer's menu: the installer didn't start (MokManager instead? is Ventoy's CA in db?)"
 }
 
 up() {
