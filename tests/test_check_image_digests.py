@@ -513,3 +513,12 @@ def test_drift_follows_bootc_image_builder_latest_and_skips_the_own_base(monkeyp
     assert cid.main(["--drift", "--report", str(report)]) == 0
     assert fake.asked == [f"{BIB}:latest"]                               # never the bootc base
     assert f"| `nodeImages.bootc.bootcImageBuilder` | `{BIB}:latest` | `{OLD}` | `{NEW}` |" in report.read_text()
+
+
+def test_provider_image_overrides_are_checked_but_not_drifted():
+    """clusterAPI.imageOverrides (DCiaB's CAPMOX build) is pinned and resolve-checked like any
+    image, and left out of --drift like DCiaB's other own images."""
+    images = cid.pinned_images(LOCK)
+    capmox = "clusterAPI.imageOverrides[ghcr.io/ionos-cloud/cluster-api-provider-proxmox:v0.9.2]"
+    assert images[capmox].startswith("ghcr.io/trevorbenson/cluster-api-provider-proxmox:v0.9.2-dciab.1@sha256:")
+    assert capmox.startswith(cid.OVERRIDES)

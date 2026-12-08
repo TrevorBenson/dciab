@@ -42,7 +42,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 from dciab_archive.refs import normalize  # noqa: E402,F401  (the rule preload, seed and services use)
 from check_image_digests import BUILD_INPUTS  # noqa: E402
-from render_components import substitute, values_from  # noqa: E402
+from render_components import BadOverride, overrides_from, replace_images, substitute, values_from  # noqa: E402
 
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 PINNED_REF = re.compile(r"^[a-z0-9.-]+(:[0-9]+)?/[^\s@]+@sha256:[0-9a-f]{64}$")
@@ -126,6 +126,11 @@ def inventory(lock: dict, manifest_dirs: List[Path], extras: List[Path], kubeadm
         add(ref, f"bundle.lock {path}")
 
     values = values_from(lock, {})
+    try:
+        overrides = overrides_from(lock)
+    except BadOverride as exc:
+        raise InventoryError(str(exc))
+    used_overrides: Set[str] = set()
     for d in manifest_dirs:
         files = sorted(d.rglob("*.yaml")) if d.is_dir() else []
         if not files:
@@ -135,8 +140,13 @@ def inventory(lock: dict, manifest_dirs: List[Path], extras: List[Path], kubeadm
             if missing:
                 raise InventoryError(f"{f}: no value for {', '.join(sorted(set(missing)))} in bundle.lock "
                                      "clusterAPI.variables")
+            rendered, used = replace_images(rendered, overrides)
+            used_overrides.update(used)
             for ref in from_manifest_text(rendered):
                 add(ref, f"{f.parent.name}/{f.name}")
+    unused = sorted(set(overrides) - used_overrides)
+    if manifest_dirs and unused:
+        raise InventoryError("bundle.lock clusterAPI.imageOverrides names images no manifest uses: " + ", ".join(unused))
     for f in extras:
         if not f.is_file():
             raise InventoryError(f"{f}: no such file")

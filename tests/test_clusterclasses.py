@@ -637,7 +637,8 @@ def test_installed_classes_mirror_registries_from_a_variable():
 def test_mirrored_registries_cover_every_pinned_node_image():
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     mirrored = set(lock["mirroredRegistries"])
-    refs = list(lock["imageDigests"]) + [lock["images"]["kubeVip"]]
+    refs = list(lock["imageDigests"]) + [lock["images"]["kubeVip"]] \
+        + list((lock["clusterAPI"].get("imageOverrides") or {}).values())   # CAPMOX runs on MGMT's nodes
     for ref in refs:
         assert ref.split("/", 1)[0] in mirrored, ref
 

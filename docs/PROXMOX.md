@@ -22,6 +22,7 @@ Notes:
 - **Guest agent.** CAPMOX reads cloud-init's status inside each machine with the QEMU guest agent's `guest-exec`, which needs `VM.GuestAgent.Unrestricted` on Proxmox VE 9 (`VM.Monitor` was dropped). That privilege lets the token run commands inside machines it manages; it covers only `/vms`.
 - **Bootstrap ISOs.** CAPMOX uploads each machine's bootstrap data as `local:iso/user-data-<vmid>.iso` and deletes it with the machine. Deleting needs `Datastore.Allocate` on `local`, which also allows deleting other volumes there. Keep templates and other images off `local` if that matters to the site.
 - **No pool.** CAPMOX doesn't put machines in a pool, so the VM privileges propagate from `/vms`. They don't reach the hosts or other users.
+- **CAPMOX's image.** CAPMOX v0.9.2 can't delete machines on Proxmox VE 9.2.31 and later: that pve-manager rewords how `/cluster/nextid` answers for a VMID in use, and the Proxmox library v0.9.2 is built with reads only the old wording. DCiaB runs its own build of v0.9.2 with that one fix (`bundle.lock`, `clusterAPI.imageOverrides`), from the archive like every other image, until a CAPMOX release carries it.
 - **The template.** Publishing the node template is a separate, one-time task with its own credentials ([below](#the-node-templates-token)). It isn't part of this token.
 
 ### SDN VNets

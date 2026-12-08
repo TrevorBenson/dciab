@@ -70,6 +70,8 @@ BUILD_INPUTS = (*BUILD_BASES, "day0.images.chronyBase", *NODE_IMAGE_INPUTS)
 
 # Images DCiaB builds and CI publishes (build/inventory.py's BUILT): left out of --drift.
 OWN = ("images.pveAssistant", "images.backup", "day0.images.chrony")
+# DCiaB's own builds of provider images, also left out of --drift (pushed and pinned together).
+OVERRIDES = "clusterAPI.imageOverrides"
 
 # References pinned by digest alone (image@sha256:...) whose drift --drift reads from this tag.
 DRIFT_TAGS = {"nodeImages.bootc.bootcImageBuilder": "latest"}
@@ -88,6 +90,8 @@ def pinned_images(lock: dict) -> dict:
     images.update({f"day0.images.{k}": v for k, v in lock.get("day0", {}).get("images", {}).items()})
     images.update({path: lookup(lock, path) for path in BUILD_BASES})
     images.update({path: lookup(lock, path) for path in NODE_IMAGE_INPUTS if lookup(lock, path) is not None})
+    # Images DCiaB runs in place of a provider manifest's (render_components.py).
+    images.update({f"{OVERRIDES}[{k}]": v for k, v in ((lock.get("clusterAPI") or {}).get("imageOverrides") or {}).items()})
     return images
 
 
@@ -222,7 +226,7 @@ def drift(lock: dict) -> Tuple[List[Tuple[str, str, str, str]], List[Tuple[str, 
     moved, errors = [], []
     by_ref = {}
     for name, ref in entries(lock):
-        if not ref or name in OWN:
+        if not ref or name in OWN or name.startswith(OVERRIDES):
             continue
         repo, tag, pinned = split(ref)
         tag = tag or DRIFT_TAGS.get(name, "")

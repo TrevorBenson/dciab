@@ -9,6 +9,12 @@ ${NAME:=default} falls back to its default when NAME is unset or empty, ${NAME=d
 only when it is unset (envsubst rules). A ${NAME} with no value and no default stops
 the render with the list of everything missing.
 
+clusterAPI.imageOverrides swaps images: each key is an image exactly as a manifest writes it
+in an `image:` key at the start of a line (block style), its value the
+image DCiaB runs there instead (pinned by digest). An override none of the files uses is a
+warning here and stops the archive build (build/inventory.py), so a provider bump can't drop one
+silently.
+
 Values are inserted into YAML as they are, so they are limited to characters that can't
 change the document's structure: no whitespace, quotes, '#', braces or brackets.
 """
@@ -44,6 +50,38 @@ def substitute(text: str, values: Mapping[str, str]) -> Tuple[str, List[str]]:
     return VARIABLE.sub(repl, text), missing
 
 
+PINNED = re.compile(r"^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
+
+
+class BadOverride(ValueError):
+    pass
+
+
+def overrides_from(lock: dict) -> Dict[str, str]:
+    """clusterAPI.imageOverrides, each replacement pinned as name:tag@sha256:<digest>."""
+    out = {str(k): str(v) for k, v in (lock["clusterAPI"].get("imageOverrides") or {}).items()}
+    bad = [k for k, v in out.items() if not PINNED.match(v)]
+    if bad:
+        raise BadOverride(f"bundle.lock clusterAPI.imageOverrides: pin {', '.join(sorted(bad))} as name:tag@sha256:<digest>")
+    return out
+
+
+def replace_images(text: str, overrides: Mapping[str, str]) -> Tuple[str, List[str]]:
+    """Swap every `image:` value that is a key of overrides; returns the text and the keys used."""
+    used: List[str] = []
+
+    def repl(m: re.Match) -> str:
+        ref = m.group(3)
+        if ref not in overrides:
+            return m.group(0)
+        used.append(ref)
+        return f"{m.group(1)}{m.group(2)}{overrides[ref]}{m.group(2)}"
+
+    # An `image:` key at the start of a line (after indentation or a list's "- "): not a comment,
+    # an annotation's text or another key that ends in "image". Provider manifests are block style.
+    return re.sub(r"""(?m)^([ \t]*(?:-[ \t]+)?image:[ \t]*)(["']?)([^\s"'#,\]}]+)\2""", repl, text), used
+
+
 class UnsafeValue(ValueError):
     pass
 
@@ -75,12 +113,26 @@ def main(argv: List[str]) -> int:
         print(f"render_components: unsafe characters in: {exc}. Values may only use letters, digits "
               "and . _ @ : / = + % - (they are inserted into YAML as they are).", file=sys.stderr)
         return 1
+    try:
+        overrides = overrides_from(lock)
+    except BadOverride as exc:
+        print(f"render_components: {exc}", file=sys.stderr)
+        return 1
     missing_all: List[str] = []
+    used_all: set = set()
     out: List[str] = []
     for path in argv:
         text, missing = substitute(Path(path).read_text(), values)
         missing_all += [f"{name} (in {path})" for name in missing]
+        text, used = replace_images(text, overrides)
+        used_all.update(used)
         out.append(text.rstrip("\n"))
+    unused = sorted(set(overrides) - used_all)
+    if unused:
+        # A warning here: these files may be a subset. The archive build (build/inventory.py),
+        # which reads every pinned manifest, stops on it.
+        print("render_components: warning: bundle.lock clusterAPI.imageOverrides names images these manifests "
+              "don't use: " + ", ".join(unused), file=sys.stderr)
     if missing_all:
         print("render_components: no value for: " + ", ".join(sorted(set(missing_all))), file=sys.stderr)
         print("Add it to clusterAPI.variables in bundle.lock, or set it in the environment.", file=sys.stderr)

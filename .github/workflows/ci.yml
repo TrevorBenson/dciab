@@ -470,7 +470,7 @@ jobs:
           python3 build/archive.py binaries --out "$out"
           python3 build/archive.py images --inventory "$RUNNER_TEMP/images.yaml" --out "$out" --oras "$out/bin/oras" \
             --only coredns/coredns --only project-zot --only kindest/node --only jetstack --only registry.k8s.io/cluster-api \
-            --only capi-ipam --only ionos-cloud --only metal3-io
+            --only capi-ipam --only cluster-api-provider-proxmox --only metal3-io
           python3 build/archive.py providers --out "$out" --manifests "$crds"
           python3 build/archive.py charts --out "$out"
           python3 build/archive.py sums --out "$out"
