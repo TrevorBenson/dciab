@@ -2,6 +2,7 @@
 
 import sys
 
+import pytest
 import yaml
 
 from conftest import ROOT
@@ -37,6 +38,7 @@ def test_images_in_finds_containers_and_init_containers():
 def test_inventory_records_sources(tmp_path):
     lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
     lock["imageDigests"] = {}  # tag-only images stay tag-only here; pin_tags has its own test
+    lock["clusterAPI"]["imageOverrides"] = {}  # these manifests are made up; overrides have their own test
     d = tmp_path / "provider-v1"
     d.mkdir()
     (d / "components.yaml").write_text(
@@ -202,3 +204,22 @@ def test_ipam_images_are_in_the_archive_and_arent_built_by_dciab():
         assert ref.startswith(repo) and "@sha256:" in ref
         assert found[ref] == {f"bundle.lock day0.images.{key}"}
         assert f"day0.images.{key}" not in BUILT
+
+
+def test_inventory_takes_the_override_not_the_upstream_image(tmp_path):
+    """clusterAPI.imageOverrides: the archive carries DCiaB's image, not the one the manifest names,
+    and an override no manifest uses stops the build (a provider bump that drops it)."""
+    lock = yaml.safe_load((ROOT / "bundle.lock").read_text())
+    ours = "ghcr.io/example/capx:v1-dciab.1@sha256:" + "b" * 64
+    lock["clusterAPI"]["imageOverrides"] = {"ghcr.io/up/capx:v1": ours}
+    d = tmp_path / "infrastructure-x"
+    d.mkdir()
+    (d / "infrastructure-components.yaml").write_text(
+        "kind: Deployment\nspec: {template: {spec: {containers: [{name: m, image: ghcr.io/up/capx:v1}]}}}\n")
+    found = inventory(lock, [d], [], None)
+    assert ours in found and not any(ref.startswith("ghcr.io/up/capx") for ref in found)
+    (d / "infrastructure-components.yaml").write_text(
+        "kind: Deployment\nspec: {template: {spec: {containers: [{name: m, image: ghcr.io/up/capx:v2}]}}}\n")
+    from inventory import InventoryError
+    with pytest.raises(InventoryError, match="no manifest uses: ghcr.io/up/capx:v1"):
+        inventory(lock, [d], [], None)

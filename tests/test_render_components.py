@@ -85,3 +85,32 @@ def test_a_changed_file_is_refused():
         fc.verified(url, b"tampered", LOCK["checksums"])
     with pytest.raises(fc.ChecksumError, match="no checksum pinned"):
         fc.verified("https://github.com/x/y/releases/download/v1/z.yaml", b"", LOCK["checksums"])
+
+
+def test_image_overrides_swap_only_the_named_image():
+    ours = "ghcr.io/example/capx:v1-dciab.1@sha256:" + "c" * 64
+    text = ("containers:\n- image: ghcr.io/up/capx:v1\n- image: \"ghcr.io/up/capx:v1\"\n"
+            "- image: ghcr.io/up/capx:v10\n- image: ghcr.io/up/other:v1\n")
+    out, used = rc.replace_images(text, {"ghcr.io/up/capx:v1": ours})
+    assert out.count(ours) == 2 and "ghcr.io/up/capx:v10" in out and "ghcr.io/up/other:v1" in out
+    assert used == ["ghcr.io/up/capx:v1", "ghcr.io/up/capx:v1"]
+
+
+def test_image_overrides_must_be_pinned_by_digest():
+    lock = {"clusterAPI": {"imageOverrides": {"ghcr.io/up/capx:v1": "ghcr.io/example/capx:v1"}}}
+    with pytest.raises(rc.BadOverride, match="ghcr.io/up/capx:v1"):
+        rc.overrides_from(lock)
+
+
+def test_capmox_runs_dciabs_build_with_the_pve_9_2_31_fix():
+    """CAPMOX v0.9.2 can't delete VMs on Proxmox VE 9.2.31+ (bundle.lock says why): the pinned
+    manifest's image is swapped for DCiaB's build, and the render uses every override."""
+    overrides = rc.overrides_from(LOCK)
+    capmox = "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:v0.9.2"
+    assert overrides[capmox].startswith("ghcr.io/trevorbenson/cluster-api-provider-proxmox:v0.9.2-dciab.1@sha256:")
+    files = sorted(CRDS.glob("infrastructure-proxmox-*/*.yaml"))
+    if not files:
+        pytest.skip("provider manifests not fetched (hack/fetch_crds.py)")
+    text, _ = rc.substitute(files[0].read_text(), rc.values_from(LOCK, {}))
+    out, used = rc.replace_images(text, overrides)
+    assert used and capmox not in out and overrides[capmox] in out
