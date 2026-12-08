@@ -3450,3 +3450,10 @@ def test_appliance_tags_its_vm_after_create():
     create = up.split('task "$(pve POST "$Q" ', 1)[1].split(')" 1800', 1)[0]
     assert "pool=$POOL" in create and "name=$PREFIX-$VMID" in create and "tags=" not in create
     assert up.index('pve PUT "$Q/$VMID/config" --data-urlencode "tags=dciab-ci"') > up.index('pve POST "$Q" ')
+
+
+def test_appliance_picks_ventoys_grub2_mode():
+    """Run 47985664666: Ventoy's normal mode read about 315 MiB and stopped; the menu is driven
+    Enter (the installer), Down, Enter (grub2 mode), then Enter now and then."""
+    fn = _functions_in("appliance.sh", "choose_installer")
+    assert "keys=(ret down ret)" in fn and 'key=${keys[i-1]}' in fn and 'echo "poll $i:' in fn
