@@ -3396,6 +3396,10 @@ def test_appliance_free_vmid_tells_taken_from_refused(tmp_path):
 else printf '{"data":"%s"}\\n200' "$1"; fi; }"""
     r = _run_appliance_functions(tmp_path, ["free_vmid"], taken, "free_vmid 9100 9101")
     assert r.returncode == 0 and r.stdout.strip() == "9101", r.stdout + r.stderr
+    # pve-manager 9.2.31 and later word it "guest ID N is already in use".
+    r = _run_appliance_functions(tmp_path, ["free_vmid"], taken.replace("VM 9100 already exists",
+                                 "guest ID 9100 is already in use"), "free_vmid 9100 9101")
+    assert r.returncode == 0 and r.stdout.strip() == "9101", r.stdout + r.stderr
     refused = """nextid() { printf '{"data":null}\\n403'; }"""
     r = _run_appliance_functions(tmp_path, ["free_vmid"], refused, "free_vmid 9100 9101")
     assert r.returncode == 1 and "HTTP 403" in r.stderr
