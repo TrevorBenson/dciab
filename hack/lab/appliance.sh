@@ -309,7 +309,9 @@ free_vmid() {
     code="${out##*$'\n'}"; body="${out%$'\n'*}"
     if [[ "$code" == 200 && "$(jq -r '.data' <<<"$body" 2>/dev/null)" == "$id" ]]; then echo "$id"; return 0; fi
     # Taken: try the next one. Anything else (a refusal, a server error) says what it was.
-    [[ "$code" == 400 ]] && grep -q "already exists" <<<"$body" && continue
+    # pve-manager 9.2.31 changed the message from "VM N already exists" to "guest ID N is already
+    # in use": both mean taken.
+    [[ "$code" == 400 ]] && grep -qE "already exists|already in use" <<<"$body" && continue
     lab_die "GET /cluster/nextid?vmid=$id answered HTTP $code: $body"
   done
   lab_die "no free VMID between $1 and $2"
