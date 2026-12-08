@@ -114,3 +114,11 @@ def test_capmox_runs_dciabs_build_with_the_pve_9_2_31_fix():
     text, _ = rc.substitute(files[0].read_text(), rc.values_from(LOCK, {}))
     out, used = rc.replace_images(text, overrides)
     assert used and capmox not in out and overrides[capmox] in out
+
+
+def test_image_overrides_skip_comments_annotations_and_other_keys():
+    ours = "ghcr.io/example/capx:v1-dciab.1@sha256:" + "d" * 64
+    text = ("# image: ghcr.io/up/capx:v1\nmetadata:\n  annotations:\n    note: \"image: ghcr.io/up/capx:v1\"\n"
+            "spec:\n  sidecar-image: ghcr.io/up/capx:v1\n  containers:\n  - name: m\n    image: ghcr.io/up/capx:v1\n")
+    out, used = rc.replace_images(text, {"ghcr.io/up/capx:v1": ours})
+    assert used == ["ghcr.io/up/capx:v1"] and out.count(ours) == 1 and out.count("ghcr.io/up/capx:v1") == 3

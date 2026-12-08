@@ -9,7 +9,8 @@ ${NAME:=default} falls back to its default when NAME is unset or empty, ${NAME=d
 only when it is unset (envsubst rules). A ${NAME} with no value and no default stops
 the render with the list of everything missing.
 
-clusterAPI.imageOverrides swaps images: each key is an image a manifest names, its value the
+clusterAPI.imageOverrides swaps images: each key is an image exactly as a manifest writes it
+in an `image:` key at the start of a line (block style), its value the
 image DCiaB runs there instead (pinned by digest). An override none of the files uses is a
 warning here and stops the archive build (build/inventory.py), so a provider bump can't drop one
 silently.
@@ -76,7 +77,9 @@ def replace_images(text: str, overrides: Mapping[str, str]) -> Tuple[str, List[s
         used.append(ref)
         return f"{m.group(1)}{m.group(2)}{overrides[ref]}{m.group(2)}"
 
-    return re.sub(r"""(\bimage:[ \t]*)(["']?)([^\s"'#,\]}]+)\2""", repl, text), used
+    # An `image:` key at the start of a line (after indentation or a list's "- "): not a comment,
+    # an annotation's text or another key that ends in "image". Provider manifests are block style.
+    return re.sub(r"""(?m)^([ \t]*(?:-[ \t]+)?image:[ \t]*)(["']?)([^\s"'#,\]}]+)\2""", repl, text), used
 
 
 class UnsafeValue(ValueError):

@@ -34,7 +34,8 @@ clusterAPI:
     # CAPV cluster modules (DRS VM-VM anti-affinity) for every vSphere site (ADR 0010); off
     # upstream. A site without DRS turns them off per cluster (platform.vsphere.clusterModules).
     EXP_NODE_ANTI_AFFINITY: "true"
-  # Images DCiaB runs in place of the ones a provider's manifest names, pinned by digest.
+  # Images DCiaB runs in place of the ones a provider's manifest names (each key exactly as
+  # the manifest writes it), pinned by digest.
   # hack/render_components.py swaps them in for the install and build/inventory.py for the
   # archive; the archive build stops on one that matches no image in the manifests, so a
   # provider bump can't drop it silently. CAPMOX v0.9.2 can't delete VMs on Proxmox VE 9.2.31 and later (pve-manager

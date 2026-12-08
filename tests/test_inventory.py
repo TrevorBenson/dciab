@@ -215,11 +215,11 @@ def test_inventory_takes_the_override_not_the_upstream_image(tmp_path):
     d = tmp_path / "infrastructure-x"
     d.mkdir()
     (d / "infrastructure-components.yaml").write_text(
-        "kind: Deployment\nspec: {template: {spec: {containers: [{name: m, image: ghcr.io/up/capx:v1}]}}}\n")
+        "kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: m\n        image: ghcr.io/up/capx:v1\n")
     found = inventory(lock, [d], [], None)
     assert ours in found and not any(ref.startswith("ghcr.io/up/capx") for ref in found)
     (d / "infrastructure-components.yaml").write_text(
-        "kind: Deployment\nspec: {template: {spec: {containers: [{name: m, image: ghcr.io/up/capx:v2}]}}}\n")
+        "kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: m\n        image: ghcr.io/up/capx:v2\n")
     from inventory import InventoryError
     with pytest.raises(InventoryError, match="no manifest uses: ghcr.io/up/capx:v1"):
         inventory(lock, [d], [], None)
