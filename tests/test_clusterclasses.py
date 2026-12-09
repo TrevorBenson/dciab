@@ -821,3 +821,33 @@ def test_capi_cluster_gives_node_deletion_time(ci_file):
     for md in topo.get("workers", {}).get("machineDeployments", []):
         assert md["deletion"] == {"nodeDeletionTimeoutSeconds": 300}, md["name"]
     assert yaml.safe_load((ROOT / "charts" / "capi-cluster" / "values.yaml").read_text())["nodeDeletionTimeoutSeconds"] == 300
+
+
+def test_proxmox_class_sets_scheduler_hints_only_when_memory_adjustment_is_set():
+    """proxmox.memoryAdjustment becomes the ProxmoxCluster's schedulerHints.memoryAdjustment; unset,
+    the patch is off and CAPMOX keeps its default (100). hasKey, not a plain if: 0 is falsy in a Go
+    template but is a value here (CAPMOX's check off). The kind e2e checks the ProxmoxCluster CAPI
+    renders from it, with and without (hack/e2e/verify.py)."""
+    for rev in installed_revisions():
+        cc = _kind(_docs(CLASSES / rev / "proxmox.yaml"), "ClusterClass")
+        px = next(v for v in cc["spec"]["variables"] if v["name"] == "proxmox")["schema"]["openAPIV3Schema"]
+        ma = px["properties"]["memoryAdjustment"]
+        assert "memoryAdjustment" not in px["required"]
+        site = yaml.safe_load((ROOT / "schema" / "dciab.schema.json").read_text())["$defs"]["proxmox"]
+        assert {k: ma[k] for k in ("type", "minimum", "maximum")} == \
+            {k: site["properties"]["memoryAdjustment"][k] for k in ("type", "minimum", "maximum")}
+        patch = _patch(cc, "proxmoxSchedulerHints")
+        assert patch["enabledIf"] == '{{ if hasKey .proxmox "memoryAdjustment" }}true{{ end }}'
+        [d] = patch["definitions"]
+        assert d["selector"]["kind"] == "ProxmoxClusterTemplate"
+        assert d["selector"]["matchResources"] == {"infrastructureCluster": True}
+        [op] = d["jsonPatches"]
+        assert op["op"] == "add" and op["path"] == "/spec/template/spec/schedulerHints"
+        # CAPI renders numbers from JSON as float64: %v prints 1000 as "1000", exponents only from 1e21.
+        assert ma["maximum"] < 10 ** 21
+        for value in (0, 200, ma["maximum"]):
+            rendered = op["valueFrom"]["template"].replace("{{ .proxmox.memoryAdjustment }}", str(value))
+            assert yaml.safe_load(rendered) == {"memoryAdjustment": value}
+        # The template itself sets none: unset means CAPMOX's default.
+        tmpl = _kind(_docs(CLASSES / rev / "proxmox.yaml"), "ProxmoxClusterTemplate")
+        assert "schedulerHints" not in tmpl["spec"]["template"]["spec"]

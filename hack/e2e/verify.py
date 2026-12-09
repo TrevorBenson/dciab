@@ -253,6 +253,9 @@ class Verifier:
                         {"addresses": [net["nodeIPRange"]], "prefix": net["prefix"], "gateway": net["gateway"]})
             self.expect("Proxmox credentialsRef name", spec.get("credentialsRef", {}).get("name"),
                         f"{self.name}-proxmox-credentials")
+            # Only when the values set it (0 included); otherwise none, and CAPMOX uses 100.
+            self.expect("Proxmox schedulerHints", spec.get("schedulerHints"),
+                        {"memoryAdjustment": px["memoryAdjustment"]} if "memoryAdjustment" in px else None)
         elif cls == "metal3":
             self.expect("Metal3 cloudProviderEnabled", spec.get("cloudProviderEnabled"), False)
 

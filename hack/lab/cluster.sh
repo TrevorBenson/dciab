@@ -64,7 +64,9 @@ print(yaml.safe_dump({
     "controlPlane": {"replicas": 3, "machine": machine},
     "workerPools": [{"name": "general", "replicas": 1, "machine": machine}],
     "proxmox": {"allowedNodes": [px["node"]], "templateNode": px["node"], "templateID": int(os.environ["TPL"]),
-                "storage": px["storage"], "bridge": px["bridge"]},
+                "storage": px["storage"], "bridge": px["bridge"],
+                # As site_config.py: pve1 is shared and ballooning (hack/lab/README.md).
+                "memoryAdjustment": 200},
 }, sort_keys=False))
 PY
 }

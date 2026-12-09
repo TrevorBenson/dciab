@@ -299,6 +299,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 4094
+        },
+        "memoryAdjustment": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
         }
       }
     },

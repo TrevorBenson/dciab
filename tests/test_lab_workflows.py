@@ -1239,6 +1239,7 @@ def test_the_site_configs_share_the_lab_and_differ_only_where_their_runs_do(tmp_
     for c in (tpl, mgmt):
         s, px = c["spec"], c["spec"]["platform"]["proxmox"]
         assert px["templateID"] == 9005 and px["nodes"] == [n["proxmox"]["node"]] and "vlanTag" not in px
+        assert px["memoryAdjustment"] == 200       # pve1 is shared and ballooning (lab run 47898534831)
         assert px["credentials"] == {"tokenID": "capmox@pve!dciab", "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}
         assert s["identity"]["initialAdmins"][0]["sshPublicKey"] == ADMIN_KEY
         assert s["storage"]["block"]["provider"] == "longhorn"
@@ -1321,6 +1322,7 @@ def test_lab_cluster_values_pass_the_chart_schema(tmp_path):
     assert values["kubernetesVersion"] == lock["kubernetes"]["version"]
     assert values["nodes"]["mirroredRegistries"] == lock["mirroredRegistries"]
     assert values["proxmox"]["templateID"] == 9000
+    assert values["proxmox"]["memoryAdjustment"] == 200   # as site_config.py: pve1 is shared and ballooning
 
 
 # Lab run 46589885522: "wk get ds kube-proxy 2>&1 | grep -q NotFound" failed under pipefail (kubectl

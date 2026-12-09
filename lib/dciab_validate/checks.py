@@ -125,6 +125,7 @@ class Checker:
         self.check_bundle_lock()
         self.check_secrets(self.spec, ("spec",))
         self.check_proxmox_api()
+        self.check_proxmox_scheduler()
         self.check_platform_and_classes()
         self.check_names()
         self.check_addresses()
@@ -192,6 +193,18 @@ class Checker:
         elif isinstance(node, list):
             for i, value in enumerate(node):
                 self.check_secrets(value, path + (i,))
+
+    def check_proxmox_scheduler(self) -> None:
+        """memoryAdjustment 0 turns CAPMOX's memory check off: a warning, since nothing then
+        stops machines from being placed on a node with no memory left for them."""
+        if self.spec["platform"]["type"] != "proxmox":
+            return
+        if self.spec["platform"]["proxmox"].get("memoryAdjustment") == 0:
+            self.warn(("spec", "platform", "proxmox", "memoryAdjustment"),
+                      "0: CAPMOX's memory check is off",
+                      "CAPMOX then places a machine on a node however much memory the VMs there already have, "
+                      "so a full node fails at boot or swaps instead of at scheduling. Prefer a percentage that "
+                      "matches the nodes' real overcommit, such as 200 with ballooning (docs/PROXMOX.md)")
 
     def check_proxmox_api(self) -> None:
         """tlsFingerprint: required, except for a Proxmox VE that spec.hypervisors installs
