@@ -104,3 +104,15 @@ def test_missing_workdisk():
     del doc["spec"]["bootstrap"]["workDisk"]
     with pytest.raises(InstallError, match="no spec.bootstrap.workDisk"):
         hints_from(doc)
+
+
+def test_kickstart_mounts_the_stick_through_ventoys_mapping():
+    """Lab run 48240426336: booted by Ventoy, DCIAB backs the ISO through device-mapper and a
+    direct mount fails fast ("device busy"), so %pre tries Ventoy's /dev/mapper/VentoyPart,
+    then the label, then makes the mapping with VTOYEFI's script; each by its DCIAB label."""
+    from pathlib import Path
+    ks = (Path(__file__).resolve().parent.parent / "images" / "bootstrap-bootc" / "kickstart.ks").read_text()
+    pre = ks[ks.index("%pre"):ks.index("%end")]
+    assert pre.index("/dev/mapper/VentoyPart") < pre.index("/dev/disk/by-label/DCIAB")
+    assert "tool/create_ventoy_iso_part_dm.sh" in pre and 'blkid -s LABEL -o value "$dev"' in pre
+    assert "> /dev/console" in pre and "2>/tmp/dciab-pre.err" in pre

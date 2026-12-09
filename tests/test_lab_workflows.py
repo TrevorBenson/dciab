@@ -3461,8 +3461,8 @@ def test_appliance_tags_its_vm_after_create():
     assert up.index('pve PUT "$Q/$VMID/config" --data-urlencode "tags=dciab-ci"') > up.index('pve POST "$Q" ')
 
 
-def test_appliance_picks_ventoys_grub2_mode():
-    """Run 47985664666: Ventoy's normal mode read about 315 MiB and stopped; the menu is driven
-    Enter (the installer), Down, Enter (grub2 mode), then Enter now and then."""
+def test_appliance_takes_ventoys_normal_mode():
+    """Run 48240426336's screens: Ventoy's normal mode boots Anaconda, so Enter all the way; the
+    stop at about 320 MiB was the kickstart's %pre, not Ventoy."""
     fn = _functions_in("appliance.sh", "choose_installer")
-    assert "keys=(ret down ret)" in fn and 'key=${keys[i-1]}' in fn and 'echo "poll $i:' in fn
+    assert "down" not in fn and 'key=${keys[i-1]}' in fn and 'echo "poll $i:' in fn
