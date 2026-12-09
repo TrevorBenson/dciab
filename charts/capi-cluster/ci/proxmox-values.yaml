@@ -85,3 +85,4 @@ proxmox:
   storage: ceph-vm
   bridge: vmbr0
   vlanTag: 110
+  memoryAdjustment: 150

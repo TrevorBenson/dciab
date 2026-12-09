@@ -49,6 +49,9 @@ def build(purpose, template_id, address, interface, admin_key, recipients=(), wo
     px.update(url=env("PVE_URL"), tlsFingerprint=env("PVE_TLS_FINGERPRINT"), nodes=[node], templateNode=node,
               templateID=int(template_id), storage=n["proxmox"]["storage"], bridge=n["proxmox"]["bridge"])
     px.pop("vlanTag", None)
+    # pve1 is one host shared with the runner and other VMs, all ballooning: CAPMOX may hand out
+    # twice its memory, or the VMs already configured there leave none (lab run 47898534831).
+    px["memoryAdjustment"] = 200
     # CAPMOX's token is the only credential dciab seed and mgmt get (task 0008).
     px["credentials"] = {"tokenID": env("CAPMOX_TOKEN_ID"), "tokenSecret": {"env": "DCIAB_PVE_TOKEN"}}
     if purpose == "templates":

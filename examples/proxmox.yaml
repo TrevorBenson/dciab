@@ -18,6 +18,7 @@ spec:
       storage: ceph-vm
       bridge: vmbr0
       vlanTag: 110                       # [opt] only when the bridge is VLAN-aware
+      memoryAdjustment: 150              # [opt] % of node memory CAPMOX may give VMs (default 100); nodes balloon
       credentials:
         tokenID: dciab@pve!capmox
         tokenSecret: {env: DCIAB_PVE_TOKEN}

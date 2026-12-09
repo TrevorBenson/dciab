@@ -1551,3 +1551,30 @@ def test_dhcp_reservation_for_a_hypervisor_host_uses_its_mac_and_address(site):
 def test_dhcp_lease_time_is_bounded_by_the_schema(site):
     _, report = site.validate(dhcp_site(leaseTime=30))
     assert errors(report) and report["valid"] is False
+
+
+# --- CAPMOX's memory overcommit (schedulerHints.memoryAdjustment) -------------------------------
+
+def test_memory_adjustment_is_optional_and_bounded(site):
+    doc = load_example("proxmox")
+    assert doc["spec"]["platform"]["proxmox"]["memoryAdjustment"] == 150     # the example shows it
+    del doc["spec"]["platform"]["proxmox"]["memoryAdjustment"]
+    code, report = site.validate(doc)
+    assert code == 0 and not warnings(report, "spec.platform.proxmox.memoryAdjustment")
+    for bad in (-1, 1001, 1.5, "200"):
+        doc["spec"]["platform"]["proxmox"]["memoryAdjustment"] = bad
+        code, report = site.validate(doc)
+        assert code == 1 and errors(report, "spec.platform.proxmox.memoryAdjustment"), bad
+    for good in (1, 100, 200, 1000):
+        doc["spec"]["platform"]["proxmox"]["memoryAdjustment"] = good
+        code, report = site.validate(doc)
+        assert code == 0 and not warnings(report, "spec.platform.proxmox.memoryAdjustment"), good
+
+
+def test_memory_adjustment_zero_is_a_warning(site):
+    doc = load_example("proxmox")
+    doc["spec"]["platform"]["proxmox"]["memoryAdjustment"] = 0
+    code, report = site.validate(doc)
+    assert code == 0 and report["valid"] is True
+    [w] = warnings(report, "spec.platform.proxmox.memoryAdjustment")
+    assert "check is off" in w["found"] and "docs/PROXMOX.md" in w["fix"]

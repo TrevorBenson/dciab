@@ -322,6 +322,10 @@ def _vm(values: dict, spec: dict, c: dict, klass: str, site_name: str) -> None:
         }
         if "vlanTag" in p:
             values["proxmox"]["vlanTag"] = p["vlanTag"]
+        # CAPMOX's scheduler hint, only when the site sets it (0 included): unset, the class
+        # renders no schedulerHints and CAPMOX keeps its default of 100.
+        if "memoryAdjustment" in p:
+            values["proxmox"]["memoryAdjustment"] = p["memoryAdjustment"]
     else:
         v = platform["vsphere"]
         values["vsphere"] = {k: v[k] for k in

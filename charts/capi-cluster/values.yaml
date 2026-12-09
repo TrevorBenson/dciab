@@ -49,6 +49,7 @@ encryption:
 #   - {name: general, replicas: 3, machine: {cpu: 8, memoryGiB: 32, diskGiB: 150}}
 # vsphere: {server, thumbprint, datacenter, datastore, folder, resourcePool, network, template}
 # proxmox: {allowedNodes, templateNode, templateID, storage, bridge, vlanTag}
+# proxmox.memoryAdjustment: 200          # optional: CAPMOX's schedulerHints.memoryAdjustment (percent); unset: 100
 # topology: {region: lab1, zone: pve01}  # proxmox: node topology labels (zone only on a one-domain site)
 # workerPools[].failureDomain: pve02     # optional: the pool runs in that failure domain only
 # storageNetworks:                       # optional, VM classes: one NIC and pool per entry, no gateway

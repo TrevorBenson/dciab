@@ -119,3 +119,15 @@ pveum acl modify /sdn/zones/<sdnZone>/<bridge>/<vlanTag> --users template@pve --
 ```
 
 Put its secret where `templateImport.credentials.tokenSecret` points, with `tokenID: template@pve!dciab`.
+
+## Memory overcommit: `memoryAdjustment`
+
+Before CAPMOX clones a machine, it checks that the node has room for the machine's memory. A node's room is its physical memory times `spec.platform.proxmox.memoryAdjustment` percent, minus the configured memory of every VM and container already on the node. That memory is the VM's memory setting, the most a ballooning VM can use, not its balloon minimum. Stopped VMs count. Only templates don't. When even the node with the most room has too little, the machine isn't created, and its `ProxmoxMachine` reports `cannot reserve <N>B of memory on node <node>: <M>B available memory left`.
+
+Unset, DCiaB renders nothing and CAPMOX uses 100: VMs never get more memory, in total, than the node has. When it is set, DCiaB puts it on every Proxmox cluster's `ProxmoxCluster` as `schedulerHints.memoryAdjustment`.
+
+- **When to raise it.** When the nodes overcommit memory on purpose: VMs balloon, so most use less than their setting, or VMs that are kept stopped still hold memory in the count. 150 or 200 is typical. Base it on what the VMs on the node use at peak, not on what they are configured with.
+- **The risk.** CAPMOX then places machines whose memory the node can't back when the VMs all need it at once. The node swaps, the kernel's OOM killer stops VMs, or a VM doesn't start. Nodes that run etcd suffer first. Keep an eye on the nodes' memory, and keep the balloon minimums of node VMs high enough for what they run.
+- **0** turns the check off: CAPMOX then refuses only a machine with more memory than the node has in total. `dciab validate` warns about it. Prefer a percentage.
+
+The setting applies to the whole site, on every node in `nodes`. Changing it changes the `ProxmoxCluster`s without rolling any nodes: it only affects where the next machines go.

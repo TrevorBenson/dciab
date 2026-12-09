@@ -22,8 +22,10 @@ ALL_CLIENTS = {c: {"clientID": f"dc3-{c}", **({} if c == "kubernetes" else {"cli
 
 def oidc_site() -> dict:
     """examples/proxmox.yaml with the site's own IdP (provider external) for Kubernetes, the
-    three roles, and a second site issuer: the config behind ci/proxmox-oidc-values.yaml."""
+    three roles, and a second site issuer: the config behind ci/proxmox-oidc-values.yaml. It
+    leaves memoryAdjustment out, so the e2e also renders a ProxmoxCluster without schedulerHints."""
     doc = copy.deepcopy(load_example("proxmox"))
+    doc["spec"]["platform"]["proxmox"].pop("memoryAdjustment", None)
     doc["spec"]["identity"].update({
         "provider": "external",
         "roles": {"operator": "dc3-platform-operators", "viewer": "dc3-platform-viewers"},
