@@ -1557,8 +1557,8 @@ def test_dhcp_lease_time_is_bounded_by_the_schema(site):
 
 def test_memory_adjustment_is_optional_and_bounded(site):
     doc = load_example("proxmox")
-    assert doc["spec"]["platform"]["proxmox"]["memoryAdjustment"] == 150     # the example shows it
-    del doc["spec"]["platform"]["proxmox"]["memoryAdjustment"]
+    assert "memoryAdjustment" not in doc["spec"]["platform"]["proxmox"]      # commented out in the example
+    assert "# memoryAdjustment: 150" in (ROOT / "examples" / "proxmox.yaml").read_text()
     code, report = site.validate(doc)
     assert code == 0 and not warnings(report, "spec.platform.proxmox.memoryAdjustment")
     for bad in (-1, 1001, 1.5, "200"):

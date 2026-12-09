@@ -1,5 +1,7 @@
 # CI render: the INFRA cluster on Proxmox (matches examples/proxmox.yaml).
-# Generated from the example with dciab cluster-values; regenerate rather than edit.
+# Generated from the example with dciab cluster-values; regenerate rather than edit. One addition:
+# proxmox.memoryAdjustment 150, which the example leaves commented out, so the kind e2e renders a
+# ProxmoxCluster with schedulerHints (tests/test_cluster_values.py, CI_EXTRA).
 name: infra
 class: proxmox
 kubernetesVersion: v1.36.6

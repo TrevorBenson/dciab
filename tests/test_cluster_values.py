@@ -38,6 +38,11 @@ def test_values_pass_the_chart_schema(example_name, cluster):
     jsonschema.validate(values, chart_schema())
 
 
+# Settings a CI values file adds to its example, so the kind e2e also covers them: the example
+# leaves memoryAdjustment commented out (no overcommit in the product example).
+CI_EXTRA = {"proxmox-values.yaml": {"memoryAdjustment": 150}}
+
+
 @pytest.mark.parametrize("example_name,cluster,ci_file", [
     ("proxmox", "infra", "proxmox-values.yaml"),
     ("vsphere", "apps01", "vsphere-values.yaml"),
@@ -46,7 +51,10 @@ def test_values_pass_the_chart_schema(example_name, cluster):
 def test_values_match_the_chart_ci_values(example_name, cluster, ci_file):
     """The chart's CI values describe the same clusters as the examples; the generator must agree."""
     ci = yaml.safe_load((CHART / "ci" / ci_file).read_text())
-    got = cluster_values(load_example(example_name), cluster, CA)
+    doc = load_example(example_name)
+    for key, value in CI_EXTRA.get(ci_file, {}).items():
+        doc["spec"]["platform"][doc["spec"]["platform"]["type"]][key] = value
+    got = cluster_values(doc, cluster, CA)
     for key in ci:
         if key in ("labels",):
             continue
@@ -340,6 +348,8 @@ def test_chart_passes_schedulable_and_refuses_a_cluster_with_nowhere_to_run_pods
 @pytest.mark.parametrize("cluster", ["mgmt", "infra"])
 def test_memory_adjustment_reaches_every_proxmox_cluster_only_when_set(cluster):
     doc = load_example("proxmox")
+    assert "memoryAdjustment" not in cluster_values(doc, cluster, CA)["proxmox"]     # the example: unset
+    doc["spec"]["platform"]["proxmox"]["memoryAdjustment"] = 150
     assert cluster_values(doc, cluster, CA)["proxmox"]["memoryAdjustment"] == 150
     doc["spec"]["platform"]["proxmox"]["memoryAdjustment"] = 0          # 0 is a value, not unset
     assert cluster_values(doc, cluster, CA)["proxmox"]["memoryAdjustment"] == 0
