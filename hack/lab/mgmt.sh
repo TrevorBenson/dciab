@@ -66,7 +66,13 @@ vnet() {
     case "$code" in
       200) args+=("--${what%% *}" "$f") ;;
       403) args+=("--${what%% *}" -) ;;    # vnet_firewall.py: a manual precondition (a notice)
-      *) lab_die "GET ${what#* } answered HTTP $code" ;;
+      400)
+        # Run 48011855109: Proxmox VE 9.3 answered the VNet firewall reads 400 for this token, not
+        # 403. Unreadable either way: a manual precondition, as for 403. The egress step's leak
+        # counter and probes are what prove nothing leaves the VNet.
+        echo "::notice::GET ${what#* } answered HTTP 400 ($(head -c 300 "$f" | tr '\n' ' ')): checked by hand (hack/lab/README.md)"
+        args+=("--${what%% *}" -) ;;
+      *) lab_die "GET ${what#* } answered HTTP $code: $(head -c 300 "$f" | tr '\n' ' ')" ;;
     esac
   done
   python3 "$ROOT/hack/lab/vnet_firewall.py" --subnet "$subnet" --node "$node" --vnet "$vnet" "${args[@]}"

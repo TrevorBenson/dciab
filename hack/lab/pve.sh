@@ -75,8 +75,9 @@ pve() {
 }
 
 # pve_get_status PATH FILE: GET PATH; prints the HTTP status, and on 200 writes the answer's
-# "data" to FILE as JSON. For a read whose refusal (403) the caller handles itself; fails only
-# when there is no answer at all (TLS, timeout) or a 200 that isn't JSON.
+# "data" to FILE as JSON, otherwise the raw answer (Proxmox VE's reason). For a read whose refusal
+# the caller handles itself; fails only when there is no answer at all (TLS, timeout) or a 200
+# that isn't JSON.
 pve_get_status() {
   local path="$1" out="$2" raw code
   raw="$(mktemp)"
@@ -87,6 +88,8 @@ pve_get_status() {
   if [[ "$code" == 200 ]]; then
     python3 -c 'import sys, json; json.dump(json.load(open(sys.argv[1])).get("data"), open(sys.argv[2], "w"))' \
       "$raw" "$out" || { rm -f "$raw"; return 1; }
+  else
+    cp "$raw" "$out"   # Proxmox VE's own reason, for the caller to show
   fi
   rm -f "$raw"
   echo "$code"
