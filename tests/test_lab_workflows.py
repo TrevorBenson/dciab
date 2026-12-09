@@ -2836,6 +2836,13 @@ def test_mgmt_vnet_checks_the_runner_then_reads_pve1s_firewall(tmp_path):
     assert r.returncode == 1 and "must be readable" in r.stderr
     r = _mgmt_vnet(tmp_path / "d", {"/nodes/pve1/firewall/options": 500})
     assert r.returncode == 1 and "answered HTTP 500" in r.stderr
+    # Run 48011855109: Proxmox VE 9.3 refused the VNet firewall reads with 400; a precondition too.
+    r = _mgmt_vnet(tmp_path / "e", {"/cluster/sdn/vnets/dcoff/firewall/options": 400,
+                                    "/cluster/sdn/vnets/dcoff/firewall/rules": 400})
+    assert r.returncode == 0 and r.stdout.count("answered HTTP 400") == 2, r.stdout + r.stderr
+    # ... but not on the host's firewall, which must be readable.
+    r = _mgmt_vnet(tmp_path / "f", {"/nodes/pve1/firewall/rules": 400})
+    assert r.returncode == 1 and "must be readable" in r.stderr
 
 
 def _egress(tmp_path, **env):
