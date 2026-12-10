@@ -1175,7 +1175,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 say(f"==> {step}")
                 if step == "target":
                     # Refuse storage SELinux can't label before copying anything.
-                    if selinux_enabled() and not storage_kept(graphroot, current_graphroot()):
+                    moves_storage = args.until is None or STEPS.index(args.until) >= STEPS.index("storage")
+                    if moves_storage and selinux_enabled() and not storage_kept(graphroot, current_graphroot()):
                         selinux_storage_rules(graphroot)
                     extra = state_bytes(config, work) + preload_bytes(plan, work)
                     check_space(plan, work, extra=extra)
