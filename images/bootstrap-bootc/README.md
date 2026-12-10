@@ -17,7 +17,7 @@ It carries no container images, which keeps it small. The Day 0 images (CoreDNS,
 The default build output is an unattended installer ISO. It boots through Rocky's signed shim, so it works with Secure Boot on (after Ventoy's key is enrolled, when booted from the Ventoy stick). Its kickstart ([`kickstart.ks`](kickstart.ks)):
 
 1. Mounts the stick's `DCIAB` partition and reads `dciab.yaml`. Booted by Ventoy, that partition backs the installer's ISO and can't be mounted directly ("device busy"), so it uses Ventoy's mapping of it, `/dev/mapper/VentoyPart`, making it with the script on `VTOYEFI` if needed.
-2. Picks the one disk matching `spec.bootstrap.workDisk.disk` (rootDeviceHints keys: serial, WWN, model, vendor, HCTL, size, rotational, device name). The stick is never a candidate. No match, or more than one, stops the install and lists the disks on the console (Anaconda's own screen shows only that a pre-install script failed; its log is `/tmp/dciab-pre.log`, from the shell in tmux window 2).
+2. Picks the one disk matching `spec.bootstrap.workDisk.disk` (rootDeviceHints keys: serial, WWN, model, vendor, HCTL, size, rotational, device name). The stick is never a candidate. No match, or more than one, stops the install and lists the disks: on the sixth console (tty6), where the installer stops and waits, since Anaconda's own screen shows only that a pre-install script failed. The log is `/tmp/dciab-pre.log`.
 3. Wipes that disk only, installs the appliance onto it, and reboots.
 
 The disk choice is [`lib/dciab_bootstrap_host/install.py`](../../lib/dciab_bootstrap_host/install.py). The stick builder puts it on the stick, with a pure-Python PyYAML, because the installer environment has python3 but not PyYAML.
