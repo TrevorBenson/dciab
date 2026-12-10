@@ -113,7 +113,7 @@ def test_kickstart_mounts_the_stick_through_ventoys_mapping():
     from pathlib import Path
     ks = (Path(__file__).resolve().parent.parent / "images" / "bootstrap-bootc" / "kickstart.ks").read_text()
     pre = ks[ks.index("%pre"):ks.index("%end")]
-    assert pre.index("/dev/mapper/VentoyPart") < pre.index("/dev/disk/by-label/DCIAB")
+    assert "  for dev in /dev/mapper/VentoyPart /dev/disk/by-label/DCIAB; do" in pre   # the loop, not a comment
     assert "tool/create_ventoy_iso_part_dm.sh" in pre and 'blkid -s LABEL -o value "$dev"' in pre
     assert "> /dev/tty6" in pre and "chvt 6" in pre and "2>/tmp/dciab-pre.err" in pre
     assert "modprobe exfat" in pre and 'out="$(mount -o ro -t exfat "$dev" /mnt/dciab 2>&1)"' in pre
