@@ -385,3 +385,77 @@ def test_a_new_graphroot_gets_the_default_graphroots_labels(tmp_path, monkeypatc
 
     assert cli.set_storage(graphroot, runner, dropin) is True
     assert ["semanage", "fcontext", "-a", "-e", "/var/lib/containers/storage", str(graphroot)] in calls
+
+
+BOOTC_LISTING = """SELinux fcontext                                   type               Context
+
+/.*                                                all files          system_u:object_r:default_t:s0
+
+SELinux Distribution fcontext Equivalence
+
+/var/mnt = /mnt
+/var/home = /home
+/var/roothome = /root
+
+SELinux Local fcontext Equivalence
+
+/mnt/old/containers = /var/lib/containers/storage
+"""
+
+
+def test_fcontext_equivalences_reads_both_kinds_without_the_headings():
+    rules = cli.fcontext_equivalences(BOOTC_LISTING.replace("SELinux Distribution fcontext Equivalence",
+                                                            "SELinux Distribution-Äquivalenz"))
+    assert rules == {"/var/mnt": "/mnt", "/var/home": "/home", "/var/roothome": "/root",
+                     "/mnt/old/containers": "/var/lib/containers/storage"}
+
+
+def test_selinux_alias_finds_the_alias_a_path_sits_under():
+    rules = cli.fcontext_equivalences(BOOTC_LISTING + "/var/mnt/deep = /srv/deep\n")
+    assert cli.selinux_alias("/var/mnt/dciab-alt-work/containers", rules) == "/var/mnt"
+    assert cli.selinux_alias("/var/mnt/deep/containers", rules) == "/var/mnt/deep"   # the longest
+    assert cli.selinux_alias("/var/mnt", rules) == "/var/mnt"
+    assert cli.selinux_alias("/var/mntx/containers", rules) is None
+    assert cli.selinux_alias("/var/lib/dciab-alt-work/containers", rules) is None
+    assert cli.selinux_alias("/var/mnt/", {"/": "/x"}) is None
+    # An earlier run's own rule is no alias for the same path; a path under it is.
+    assert cli.selinux_alias("/mnt/old/containers", rules) is None
+    assert cli.selinux_alias("/mnt/old/containers/x", rules) == "/mnt/old/containers"
+
+
+def _selinux_storage_run(tmp_path, monkeypatch, graphroot, listing):
+    dropin = tmp_path / "conf.d/50.conf"
+    dropin.parent.mkdir(parents=True)
+    monkeypatch.setattr(cli, "same_filesystem", lambda a, b: False)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    calls = []
+
+    def runner(cmd):
+        calls.append(cmd)
+        if cmd[:2] == ["podman", "info"]:
+            return subprocess.CompletedProcess(cmd, 0, str(graphroot) if dropin.is_file() else "/x", "")
+        if cmd[:3] == ["semanage", "fcontext", "-l"]:
+            return subprocess.CompletedProcess(cmd, 0, listing, "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    return calls, lambda: cli.set_storage(graphroot, runner, dropin), dropin
+
+
+def test_storage_under_an_selinux_alias_is_refused_before_anything_changes(tmp_path, monkeypatch):
+    graphroot = tmp_path / "containers"
+    listing = BOOTC_LISTING + f"{tmp_path} = /mnt\n"
+    calls, move, dropin = _selinux_storage_run(tmp_path, monkeypatch, graphroot, listing)
+    with pytest.raises(cli.MediaError, match=r"SELinux treats .* as /mnt.*under /var/lib"):
+        move()
+    assert not graphroot.exists() and not dropin.exists()
+    assert not any(c[:4] == ["semanage", "fcontext", "-a", "-e"] or c[0] == "restorecon" for c in calls)
+
+
+def test_an_existing_rule_for_the_graphroot_is_not_added_again(tmp_path, monkeypatch):
+    graphroot = tmp_path / "containers"
+    listing = BOOTC_LISTING + f"{graphroot} = /var/lib/containers/storage\n"
+    calls, move, _ = _selinux_storage_run(tmp_path, monkeypatch, graphroot, listing)
+    assert move() is True
+    assert not any(c[:4] == ["semanage", "fcontext", "-a", "-e"] for c in calls)
+    assert ["restorecon", "-R", str(graphroot)] in calls

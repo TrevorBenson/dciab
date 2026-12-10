@@ -3504,3 +3504,16 @@ def test_appliance_takes_ventoys_normal_mode():
     stop at about 320 MiB was the kickstart's %pre, not Ventoy."""
     fn = _functions_in("appliance.sh", "choose_installer")
     assert "down" not in fn and 'key=${keys[i-1]}' in fn and 'echo "poll $i:' in fn
+
+
+def test_appliance_ausearch_reads_the_logs_not_the_piped_script():
+    """Checks run as a script on stdin; ausearch reads records from a piped stdin, so it swallowed
+    the rest of no_denials and its exit status became the check's (lab run 48456633371)."""
+    text = (ROOT / "hack/lab/appliance.sh").read_text()
+    calls = [line for line in text.splitlines() if re.search(r"\bsudo ausearch\b", line)]
+    assert calls
+    for line in calls:
+        assert "--input-logs" in line and "</dev/null" in line, line
+    body = _appliance_function("no_denials")
+    assert "<no matches>" in body and "systemctl is-active --quiet auditd" in body
+    assert "|| true" not in body.split("journal=")[0]
