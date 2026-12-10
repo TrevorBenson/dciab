@@ -19,7 +19,9 @@ validate` finds no errors under spec.bootstrap, spec.network, spec.time or spec.
 wrong address is never put on the site network.
 
 plan_admins() and plan_network() are pure (they only read the config) and tested in CI;
-apply_*() change the host and run only on the appliance. Re-running is safe.
+apply_*() change the host and run only on the appliance. Re-running is safe, and a network
+that already matches the config is left alone: activating the connection again would drop the
+addresses dciab services added beside NetworkManager (network_unchanged).
 """
 import argparse
 import io
@@ -31,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import redirect_stdout
 from typing import Dict, List, Optional
 
@@ -40,6 +43,9 @@ SUDOERS = "/etc/sudoers.d/dciab-admins"
 ROSTER = "/var/lib/dciab/bootstrap-admins"
 SYS_NET = "/sys/class/net"
 NETWORK_PATHS = ("spec.bootstrap", "spec.network", "spec.time", "spec.identity")
+NM_STARTUP_TIMEOUT = 30   # seconds nm-online -s waits for NetworkManager's startup (autoconnect)
+ACTIVATING_WAIT = 30      # then, seconds to wait for a device still activating
+_sleep = time.sleep
 
 
 class ConfigError(Exception):
@@ -320,9 +326,81 @@ def _active_connection(device: str) -> Optional[str]:
     return name if name and name != "--" else None
 
 
-def apply_network(p: Dict[str, object]) -> None:
+def _wanted_profile(p: Dict[str, object], nic: str) -> Dict[str, str]:
+    """The NetworkManager properties apply_network gives CONNECTION, as `nmcli -t` shows them."""
+    want = {"connection.autoconnect": "yes", "ipv4.method": "manual", "ipv4.addresses": str(p["address"]),
+            "ipv4.gateway": str(p["gateway"]), "ipv4.dns": ",".join(p["dns"]),  # type: ignore[arg-type]
+            "ipv4.dns-search": str(p["dnsSearch"]), "ipv4.ignore-auto-dns": "yes", "ipv6.method": "disabled"}
+    if p["vlan"] is None:
+        want.update({"connection.type": "802-3-ethernet", "connection.interface-name": nic})
+    else:
+        want.update({"connection.type": "vlan", "connection.interface-name": f"vlan{p['vlan']}",
+                     "vlan.parent": nic, "vlan.id": str(p["vlan"])})
+    return want
+
+
+def _norm(value: str) -> str:
+    return ",".join(v.strip() for v in value.split(",") if v.strip())
+
+
+def _device_state(device: str) -> Optional[int]:
+    """NetworkManager's state code for device (100 activated; 40-90 on the way), or None."""
+    out = subprocess.run(["nmcli", "-e", "no", "-g", "GENERAL.STATE", "device", "show", device],
+                         check=False, capture_output=True, text=True)
+    m = re.match(r"\s*(\d+)", (getattr(out, "stdout", "") or "")) if out.returncode == 0 else None
+    return int(m.group(1)) if m else None
+
+
+def settle(device: str) -> None:
+    """Wait for NetworkManager to finish activating what it autoconnects at boot. The unit runs
+    after NetworkManager.service, which is earlier than that: compared too soon, the device has
+    no active connection yet, setup applies the profile again, and the DNS service IPs go.
+    nm-online -s waits for NetworkManager's startup; failing that (missing, timed out), each
+    second while the device is still activating, up to ACTIVATING_WAIT. Never fails itself: what
+    follows treats anything unsettled as changed."""
+    try:
+        subprocess.run(["nm-online", "-s", "-q", "-t", str(NM_STARTUP_TIMEOUT)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    deadline = time.monotonic() + ACTIVATING_WAIT
+    while True:
+        state = _device_state(device)
+        if state is None or not 40 <= state < 100 or time.monotonic() >= deadline:
+            return
+        _sleep(1)
+
+
+def network_unchanged(p: Dict[str, object], nic: str) -> bool:
+    """CONNECTION already has the plan's settings and is the connection active on the device.
+
+    Activating a profile again makes NetworkManager set the device's addresses afresh, which
+    drops every address it didn't configure: dciab services' DNS service IPs, added at boot by
+    dciab-services-addresses.service (#81). Any doubt (a property nmcli can't show, a value
+    written differently) counts as changed, and the profile is applied as before."""
+    want = _wanted_profile(p, nic)
+    device = nic if p["vlan"] is None else f"vlan{p['vlan']}"
+    settle(device)
+    if _active_connection(device) != CONNECTION:
+        return False
+    out = subprocess.run(["nmcli", "-e", "no", "-t", "-f", ",".join(want), "connection", "show", CONNECTION],
+                         check=False, capture_output=True, text=True)
+    if out.returncode != 0:
+        return False
+    have = {}
+    for line in (getattr(out, "stdout", "") or "").splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            have[key] = value
+    return all(k in have and _norm(have[k]) == _norm(v) for k, v in want.items())
+
+
+def apply_network(p: Dict[str, object]) -> bool:
+    """Bring CONNECTION to the plan; False when it already matched and was left alone."""
     match = p["match"]
     nic = match["name"] if "name" in match else _nic_by_mac(match["mac"])  # type: ignore[index]
+    if network_unchanged(p, nic):
+        return False
     staged = CONNECTION + "-new"
     subprocess.run(["nmcli", "connection", "delete", staged], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -351,6 +429,7 @@ def apply_network(p: Dict[str, object]) -> None:
     subprocess.run(["nmcli", "connection", "delete", CONNECTION], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _run("nmcli", "connection", "modify", staged, "connection.id", CONNECTION)
+    return True
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -421,8 +500,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             if blocking:
                 say("network not configured, because dciab validate reports:\n  " + "\n  ".join(blocking))
                 return 1
-            apply_network(network)
-            say(f"{network['address']} on {network['match']}")
+            if apply_network(network):
+                say(f"{network['address']} on {network['match']}")
+            else:
+                say(f"{network['address']} on {network['match']}: unchanged, connection {CONNECTION} left up as it is")
     except (ConfigError, OSError, subprocess.CalledProcessError) as exc:
         say(str(exc))
         return 1

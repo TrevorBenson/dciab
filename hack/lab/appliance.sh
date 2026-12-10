@@ -619,7 +619,12 @@ sudo rm -rf "$site"; sudo mkdir -p "$site"; sudo cp -rL /var/lib/dciab/site/. "$
 sudo python3 -c 'import sys, yaml; p = sys.argv[1]; d = yaml.safe_load(open(p))
 d["spec"]["bootstrap"]["workDisk"] = {"path": "/mnt/dciab-alt-work"}
 yaml.safe_dump(d, open(p, "w"), sort_keys=False)' "$site/dciab.yaml"
-size=$(( $(sudo du -sb "/var/mnt/dciab/dciab-$1" | cut -f1) + (4 << 30) ))
+# dciab media's own space check decides: the archive's copy, the Day 0 images it preloads into
+# the moved storage (at most the archive's size again) and its margin (2 GiB or more). Twice the
+# archive plus 6 GiB covers that and XFS's own overhead; the file is sparse.
+arch=$(sudo du -sb "/var/mnt/dciab/dciab-$1" | cut -f1)
+size=$(( 2 * arch + (6 << 30) ))
+echo "loop filesystem: $(( size >> 20 )) MiB for a $(( arch >> 20 )) MiB archive"
 sudo truncate -s "$size" "$img"; sudo mkfs.xfs -q "$img"
 sudo mkdir -p "$alt"; sudo mount -o loop "$img" "$alt"
 sudo dciab media "$site/dciab.yaml" --checksums-only --until preload
@@ -661,7 +666,9 @@ EOF
   # Task 0009's first seed, without --state: the appliance's default state folder.
   check seed-pki on "$W/dciab-$VERSION/dciab" "$SITE" <<'EOF'
 set -euo pipefail
-out="$(sudo "$1" seed "$2" --until pki 2>&1)"; echo "$out"
+# `|| rc=$?`: under set -e a failed assignment would exit before seed's message is shown.
+rc=0; out="$(sudo "$1" seed "$2" --until pki 2>&1)" || rc=$?; echo "$out"
+(( rc == 0 )) || { echo "dciab seed exited $rc"; exit 1; }
 grep -q "stopped after 'pki'" <<<"$out"
 for f in ca.crt ca.key.age trust-bundle.pem; do sudo test -s "/var/lib/dciab/work/state/pki/$f" || { echo "no $f"; exit 1; }; done
 [[ ! -e /var/lib/dciab/site/.dciab ]] || { echo "state under the site copy"; exit 1; }
@@ -710,11 +717,27 @@ site_link_moved() {
 # ca.crt. It exists only in this pipe.
 ca_key_opens() {
   local key cert
+  VM_SSH_TIMEOUT=60 vm_ssh sudo test -s /var/lib/dciab/work/state/pki/ca.key.age \
+    || { echo "no ca.key.age on the appliance: seed-pki didn't make one (its output is above)"; return 1; }
   key="$(VM_SSH_TIMEOUT=60 vm_ssh sudo cat /var/lib/dciab/work/state/pki/ca.key.age | "$LAB_DIR/age" -d -i "$LAB_DIR/age2.key" | openssl pkey -pubout)" \
     || { echo "can't open ca.key.age with the second recipient's identity"; return 1; }
   cert="$(VM_SSH_TIMEOUT=60 vm_ssh sudo openssl x509 -in /var/lib/dciab/work/state/pki/ca.crt -noout -pubkey)" \
     || { echo "can't read ca.crt's public key"; return 1; }
   [[ -n "$key" && "$key" == "$cert" ]] && echo "ca.key.age opens with the second recipient's identity and matches ca.crt"
+}
+
+# #81: the config didn't change, so dciab-bootstrap-setup left the node connection up as it was.
+# Activating it again would drop the DNS service IPs dciab services added beside NetworkManager.
+network_left_alone() {
+  on <<'EOF'
+set -euo pipefail
+j="$(sudo journalctl -b -u dciab-bootstrap-setup --no-pager)"
+grep 'dciab-bootstrap-setup: .* on ' <<<"$j"
+grep -q "unchanged, connection dciab-node left up" <<<"$j"
+if grep -q "dciab-node-new" <<<"$j"; then
+  echo "setup staged dciab-node-new: it activated the connection again"; exit 1
+fi
+EOF
 }
 
 # --- reboot -------------------------------------------------------------------------------------
@@ -737,14 +760,18 @@ reboot_vm() {
   # Task 0009: the stick was in, so the site was copied again; the state didn't change.
   check site-copied-again on <<'EOF'
 set -euo pipefail
-sudo journalctl -b -u dciab-bootstrap-setup --no-pager | tail -20 | tee /dev/stderr | grep -q "copied dciab.yaml and secrets/"
+# The whole unit's journal for this boot: validate's report comes after the copy's line.
+j="$(sudo journalctl -b -u dciab-bootstrap-setup --no-pager)"; echo "$j" | grep 'dciab-bootstrap-setup:'
+grep -q "copied dciab.yaml and secrets/" <<<"$j"
 EOF
+  check network-left-alone-after-reboot network_left_alone
   check state-recorded-after state_record after
   check site-link-moved site_link_moved
   check state-unchanged same_state before after
   check seed-pki-unchanged on "$W/dciab-$VERSION/dciab" "$SITE" <<'EOF'
 set -euo pipefail
-out="$(sudo "$1" seed "$2" --until pki 2>&1)"; echo "$out"
+rc=0; out="$(sudo "$1" seed "$2" --until pki 2>&1)" || rc=$?; echo "$out"
+(( rc == 0 )) || { echo "dciab seed exited $rc"; exit 1; }
 grep -q "pki: unchanged" <<<"$out"
 EOF
   check seed-guard on "$W/dciab-$VERSION/dciab" "$SITE" <<'EOF'
@@ -813,8 +840,10 @@ lsblk -o NAME,SIZE,SERIAL,LABEL
 EOF
   check setup-used-the-copy on <<'EOF'
 set -euo pipefail
-sudo journalctl -b -u dciab-bootstrap-setup --no-pager | tail -20 | tee /dev/stderr | grep -q "using the copy in /var/lib/dciab/site"
+j="$(sudo journalctl -b -u dciab-bootstrap-setup --no-pager)"; echo "$j" | grep 'dciab-bootstrap-setup:'
+grep -q "using the copy in /var/lib/dciab/site" <<<"$j"
 EOF
+  check network-left-alone-without-stick network_left_alone
   check address-without-the-stick on "$MAC" "$IP" <<'EOF'
 set -euo pipefail
 nic="$(ip -o link | awk -F': ' -v m="${1,,}" 'tolower($0) ~ m {print $2; exit}')"

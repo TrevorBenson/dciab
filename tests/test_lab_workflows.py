@@ -3350,6 +3350,44 @@ def test_appliance_storage_move_always_undoes_and_checks_the_undo():
     assert "|| true" not in undo.replace("ausearch", "")
 
 
+def test_appliance_setup_journal_checks_read_the_whole_journal():
+    """validate's report follows setup's copy line; a tail of the journal missed it (lab run
+    48439384719: site-copied-again and setup-used-the-copy)."""
+    for step, needle in (("reboot_vm", "copied dciab.yaml and secrets/"),
+                         ("unplug", "using the copy in /var/lib/dciab/site")):
+        body = _appliance_function(step)
+        part = body[:body.index(needle)]
+        part = part[part.rindex("journalctl"):]
+        assert "tail" not in part, step
+
+
+def test_appliance_storage_move_loop_is_sized_from_the_archive():
+    """dciab media needs room for the archive, the Day 0 images it preloads and its margin."""
+    text = (ROOT / "hack/lab/appliance.sh").read_text()
+    move = text[text.index("check storage-move-165"):text.index("# dciab media for real")]
+    assert "size=$(( 2 * arch + (6 << 30) ))" in move
+
+
+def test_appliance_seed_checks_show_seeds_message():
+    """Under set -e, out="$(seed ...)" exits on a failure before echoing it: seed-pki failed with
+    no output in lab run 48439384719."""
+    text = (ROOT / "hack/lab/appliance.sh").read_text()
+    for name in ("seed-pki", "seed-pki-unchanged"):
+        start = text.index(f"check {name} on")
+        block = text[start:text.index("\nEOF\n", start)]
+        assert "set -euo pipefail" in block
+        assert 'out="$(sudo "$1" seed "$2" --until pki 2>&1)" || rc=$?; echo "$out"' in block, name
+    assert "sudo test -s /var/lib/dciab/work/state/pki/ca.key.age" in _appliance_function("ca_key_opens")
+
+
+def test_appliance_checks_setup_left_the_network_alone():
+    """#81: an unchanged config doesn't re-activate the node connection after a reboot."""
+    body = _appliance_function("network_left_alone")
+    assert "unchanged, connection dciab-node left up" in body and "dciab-node-new" in body
+    for step in ("reboot_vm", "unplug"):
+        assert " network_left_alone" in _appliance_function(step), step
+
+
 def test_appliance_post_boot_checks_wait_for_readiness():
     sc = _appliance_function("services_checks")
     assert "READY_SECONDS" in sc and "grep -qw failed" in sc and "deadline" in sc
