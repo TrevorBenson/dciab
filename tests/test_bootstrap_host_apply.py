@@ -226,6 +226,63 @@ def test_the_right_profile_inactive_is_brought_up(monkeypatch):
     assert ["connection", "up", setup.CONNECTION + "-new"] in h.nmcli()
 
 
+class Booting(Host):
+    """NetworkManager still autoconnecting dciab-node: the device reads activating (70) with no
+    active connection for `activating` state reads, then activated (100) with dciab-node."""
+
+    def __init__(self, device, activating, **kw):
+        super().__init__(**kw)
+        self.device, self.left = device, activating
+
+    def run(self, cmd, check=False, **kw):
+        cmd = list(cmd)
+        if cmd[:5] == ["nmcli", "-e", "no", "-g", "GENERAL.STATE"] and cmd[-1] == self.device:
+            self.calls.append(cmd)
+            if self.left > 0:
+                self.left -= 1
+                return SimpleNamespace(returncode=0, stdout="70 (connecting (getting IP configuration))\n")
+            self.active[self.device] = setup.CONNECTION
+            return SimpleNamespace(returncode=0, stdout="100 (connected)\n")
+        return super().run(cmd, check=check, **kw)
+
+
+def test_setup_waits_for_nm_to_finish_autoconnecting(monkeypatch):
+    """The unit starts after NetworkManager.service, before autoconnect is done: an activating
+    device is waited for, then found unchanged, rather than applied again (the review of #455)."""
+    plan = _plan(interface="enp3s0f1", managementVLAN="untagged")
+    h = Booting("enp3s0f1", 3, profile=_untagged_profile(plan))
+    slept = []
+    monkeypatch.setattr(setup.subprocess, "run", h.run)
+    monkeypatch.setattr(setup, "_sleep", slept.append)
+    assert setup.apply_network(plan) is False and h.nmcli() == []
+    assert ["nm-online", "-s", "-q", "-t", str(setup.NM_STARTUP_TIMEOUT)] in h.calls
+    assert len(slept) == 3
+
+
+def test_settle_gives_up_after_the_wait_and_applies(monkeypatch):
+    plan = _plan(interface="enp3s0f1", managementVLAN="untagged")
+    h = Booting("enp3s0f1", 10 ** 6, profile=_untagged_profile(plan))
+    clock = iter(range(0, 10 ** 6, 5))
+    monkeypatch.setattr(setup.subprocess, "run", h.run)
+    monkeypatch.setattr(setup, "_sleep", lambda s: None)
+    monkeypatch.setattr(setup.time, "monotonic", lambda: next(clock))
+    assert setup.apply_network(plan) is True                        # never settled: applied as before
+    assert ["connection", "up", setup.CONNECTION + "-new"] in h.nmcli()
+
+
+def test_settle_tolerates_a_missing_nm_online(monkeypatch):
+    plan = _plan(interface="enp3s0f1", managementVLAN="untagged")
+    h = Host(active={"enp3s0f1": setup.CONNECTION}, profile=_untagged_profile(plan))
+
+    def run(cmd, check=False, **kw):
+        if list(cmd)[0] == "nm-online":
+            raise FileNotFoundError("nm-online")
+        return h.run(cmd, check=check, **kw)
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    assert setup.apply_network(plan) is False
+
+
 def test_main_says_when_the_network_is_unchanged(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(setup, "blocking_errors", lambda cfg: [])
     monkeypatch.setattr(setup, "apply_admins", lambda a: None)

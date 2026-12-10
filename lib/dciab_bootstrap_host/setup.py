@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import redirect_stdout
 from typing import Dict, List, Optional
 
@@ -42,6 +43,9 @@ SUDOERS = "/etc/sudoers.d/dciab-admins"
 ROSTER = "/var/lib/dciab/bootstrap-admins"
 SYS_NET = "/sys/class/net"
 NETWORK_PATHS = ("spec.bootstrap", "spec.network", "spec.time", "spec.identity")
+NM_STARTUP_TIMEOUT = 30   # seconds nm-online -s waits for NetworkManager's startup (autoconnect)
+ACTIVATING_WAIT = 30      # then, seconds to wait for a device still activating
+_sleep = time.sleep
 
 
 class ConfigError(Exception):
@@ -339,6 +343,34 @@ def _norm(value: str) -> str:
     return ",".join(v.strip() for v in value.split(",") if v.strip())
 
 
+def _device_state(device: str) -> Optional[int]:
+    """NetworkManager's state code for device (100 activated; 40-90 on the way), or None."""
+    out = subprocess.run(["nmcli", "-e", "no", "-g", "GENERAL.STATE", "device", "show", device],
+                         check=False, capture_output=True, text=True)
+    m = re.match(r"\s*(\d+)", (getattr(out, "stdout", "") or "")) if out.returncode == 0 else None
+    return int(m.group(1)) if m else None
+
+
+def settle(device: str) -> None:
+    """Wait for NetworkManager to finish activating what it autoconnects at boot. The unit runs
+    after NetworkManager.service, which is earlier than that: compared too soon, the device has
+    no active connection yet, setup applies the profile again, and the DNS service IPs go.
+    nm-online -s waits for NetworkManager's startup; failing that (missing, timed out), each
+    second while the device is still activating, up to ACTIVATING_WAIT. Never fails itself: what
+    follows treats anything unsettled as changed."""
+    try:
+        subprocess.run(["nm-online", "-s", "-q", "-t", str(NM_STARTUP_TIMEOUT)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    deadline = time.monotonic() + ACTIVATING_WAIT
+    while True:
+        state = _device_state(device)
+        if state is None or not 40 <= state < 100 or time.monotonic() >= deadline:
+            return
+        _sleep(1)
+
+
 def network_unchanged(p: Dict[str, object], nic: str) -> bool:
     """CONNECTION already has the plan's settings and is the connection active on the device.
 
@@ -348,6 +380,7 @@ def network_unchanged(p: Dict[str, object], nic: str) -> bool:
     written differently) counts as changed, and the profile is applied as before."""
     want = _wanted_profile(p, nic)
     device = nic if p["vlan"] is None else f"vlan{p['vlan']}"
+    settle(device)
     if _active_connection(device) != CONNECTION:
         return False
     out = subprocess.run(["nmcli", "-e", "no", "-t", "-f", ",".join(want), "connection", "show", CONNECTION],
