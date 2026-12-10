@@ -13,6 +13,7 @@ FROM ${BASE_IMAGE}
 # nfs-utils: dciab mgmt mounts an NFS site backup target around the pivot (docs/BACKUP.md).
 # openssl: dciab seed makes and checks the platform CA and the registry's certificate with it
 # (the payload's bin/ doesn't carry it), and dciab validate reads certificates with it.
+# iputils: arping and ping, dciab validate --live's unused-address probe.
 # audit: auditd keeps the SELinux denials ausearch reads, so a denial can be found after the fact.
 # policycoreutils-python-utils: semanage, for dciab media's container storage move.
 # tests/test_bootstrap_image_tools.py checks every tool dciab's steps need is here.
@@ -20,7 +21,7 @@ RUN dnf -y install \
       podman skopeo NetworkManager openssh-server firewalld sudo nfs-utils \
       python3 python3-pyyaml python3-jsonschema \
       exfatprogs xorriso git jq tar gzip curl ca-certificates iproute bind-utils \
-      policycoreutils-python-utils openssl audit \
+      policycoreutils-python-utils openssl audit iputils \
  && dnf clean all
 
 COPY images/bootstrap-bootc/build/bin/ /usr/bin/
