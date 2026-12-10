@@ -521,14 +521,15 @@ set -uo pipefail
 # auditd must be running and logging, or "no matches" proves nothing.
 systemctl is-active --quiet auditd || { echo "auditd is not active"; systemctl status auditd --no-pager | tail -20; exit 1; }
 sudo test -s /var/log/audit/audit.log || { echo "/var/log/audit/audit.log is missing or empty"; exit 1; }
+# This script arrives on stdin, and ausearch reads records from a piped stdin instead of the logs:
+# it swallowed the rest of the script (lab run 48456633371). --input-logs and /dev/null stop that.
 rc=0
-out="$(sudo ausearch -m avc,user_avc,selinux_err -ts boot 2>&1)" || rc=$?
+out="$(sudo ausearch --input-logs -m avc,user_avc,selinux_err -ts boot </dev/null 2>&1)" || rc=$?
 echo "ausearch exit $rc"
 echo "$out" | tail -40
-# ausearch exits 1 when nothing matches (printing "<no matches>", or nothing at all); 0 means records.
 if grep -qE 'type=(AVC|USER_AVC|SELINUX_ERR)' <<<"$out"; then echo "SELinux denials since boot"; exit 1; fi
-(( rc <= 1 )) || { echo "ausearch failed"; exit 1; }
-(( rc == 1 )) || grep -q '<no matches>' <<<"$out" || { echo "ausearch found records but none parsed as denials"; exit 1; }
+# Nothing found is exit 1 with "<no matches>" and nothing else; anything else is an error.
+[[ "$rc" == 1 && "$(grep -v '^[[:space:]]*$' <<<"$out")" == '<no matches>' ]] || { echo "ausearch didn't report <no matches>"; exit 1; }
 journal="$(sudo journalctl -b -u dciab-services.service --no-pager 2>/dev/null | grep -iE 'avc:|denied' || true)"
 [[ -z "$journal" ]] || { echo "$journal"; exit 1; }
 echo "no SELinux denials since boot"
@@ -607,7 +608,7 @@ EOF
   # equivalence rule left behind would point every later check at the loop mount.
   check storage-move-165 on "$VERSION" "$(lock day0/images/chrony)" <<'EOF'
 set -euo pipefail
-alt=/mnt/dciab-alt-work; img=/var/tmp/dciab-alt.img; site=/var/lib/dciab/alt-site
+alt=/var/lib/dciab-alt-work; img=/var/tmp/dciab-alt.img; site=/var/lib/dciab/alt-site
 dropin=/etc/containers/storage.conf.d/50-dciab-media.conf
 undo() {
   local rc=$? ok=1 g
@@ -626,7 +627,7 @@ undo() {
 trap undo EXIT
 sudo rm -rf "$site"; sudo mkdir -p "$site"; sudo cp -rL /var/lib/dciab/site/. "$site/"
 sudo python3 -c 'import sys, yaml; p = sys.argv[1]; d = yaml.safe_load(open(p))
-d["spec"]["bootstrap"]["workDisk"] = {"path": "/mnt/dciab-alt-work"}
+d["spec"]["bootstrap"]["workDisk"] = {"path": "/var/lib/dciab-alt-work"}
 yaml.safe_dump(d, open(p, "w"), sort_keys=False)' "$site/dciab.yaml"
 # dciab media's own space check decides: the archive's copy, the Day 0 images it preloads into
 # the moved storage (at most the archive's size again) and its margin (2 GiB or more). Twice the
@@ -638,14 +639,12 @@ sudo truncate -s "$size" "$img"; sudo mkfs.xfs -q "$img"
 sudo mkdir -p "$alt"; sudo mount -o loop "$img" "$alt"
 sudo dciab media "$site/dciab.yaml" --checksums-only --until preload
 sudo ls -Zd "$alt/containers"; sudo ls -Zd "$alt/containers" | grep -q container_var_lib_t
-# On bootc /mnt is a link to /var/mnt: dciab media resolves it, and its equivalence rule names the
-# canonical /mnt path, since semanage refuses one under the /var/mnt alias (lab run 48456633371).
 g="$(sudo podman info --format '{{.Store.GraphRoot}}')"; echo "graphroot: $g"
 [[ "$(realpath "$g")" == "$(realpath "$alt/containers")" ]]
-sudo semanage fcontext -l -C | grep -F "$alt/containers = /var/lib/containers/storage"
+sudo semanage fcontext -l -C | grep -E "^$alt/containers = /var/lib/containers/storage\$"
 sudo podman run --rm --network none --pull never --entrypoint /usr/bin/true "$2"
-out="$(sudo ausearch -m avc,user_avc -ts recent 2>&1 || true)"; echo "$out" | tail -20
-! grep -q 'type=' <<<"$out"
+rc=0; out="$(sudo ausearch --input-logs -m avc,user_avc -ts recent </dev/null 2>&1)" || rc=$?; echo "$out" | tail -20
+! grep -q 'type=' <<<"$out" && [[ "$rc" == 1 ]] && grep -q '<no matches>' <<<"$out"
 EOF
 
   # dciab media for real: the archive from the stick to the work disk, the Day 0 images preloaded.

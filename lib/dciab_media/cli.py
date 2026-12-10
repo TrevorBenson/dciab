@@ -369,32 +369,49 @@ def storage_change(graphroot: Path, runner: Runner = run, dropin: Path = STORAGE
 
 
 def fcontext_equivalences(listing: str) -> Dict[str, str]:
-    """The distribution's "alias = target" rules from `semanage fcontext -l` (local ones are ours)."""
+    """Every "alias = target" equivalence rule in `semanage fcontext -l`, the distribution's and
+    the local ones. Only those lines have " = " between two paths; file context lines have a
+    type column. The section headings are translated, so they aren't used."""
     rules: Dict[str, str] = {}
-    in_section = False
     for line in listing.splitlines():
-        if line.startswith("SELinux") and "Equivalence" in line and "Local" not in line:
-            in_section = True
-            continue
-        if line.startswith("SELinux"):
-            in_section = False
-            continue
         m = re.fullmatch(r"\s*(/\S*)\s+=\s+(/\S*)\s*", line)
-        if in_section and m:
+        if m:
             rules[m.group(1).rstrip("/") or "/"] = m.group(2).rstrip("/") or "/"
     return rules
 
 
-def selinux_canonical(path: str, listing: str) -> str:
-    """`path` with its longest equivalence alias prefix replaced by the rule's target, repeatedly."""
-    rules = fcontext_equivalences(listing)
-    for _ in range(len(rules) + 1):
-        hits = [a for a in rules if a != "/" and (path == a or path.startswith(a + "/"))]
-        if not hits:
-            return path
-        alias = max(hits, key=len)
-        path = rules[alias] + path[len(alias):]
-    return path
+def selinux_alias(path: str, rules: Dict[str, str]) -> Optional[str]:
+    """The equivalence alias `path` sits under, if any. A rule naming `path` itself and the
+    default graphroot is ours (an earlier run) and doesn't count."""
+    for alias in sorted(rules, key=len, reverse=True):
+        if alias == "/":
+            continue
+        if path.startswith(alias + "/") or (path == alias and rules[alias] != DEFAULT_GRAPHROOT):
+            return alias
+    return None
+
+
+def selinux_enabled() -> bool:
+    return bool(shutil.which("selinuxenabled")) and subprocess.run(["selinuxenabled"]).returncode == 0
+
+
+def selinux_storage_rules(graphroot: Path, runner: Runner = run) -> Dict[str, str]:
+    """The equivalence rules, after refusing a graphroot SELinux can't label. libselinux rewrites
+    a path through the local rules and then the distribution's, once each, and semanage refuses
+    a rule under an alias: so under an alias (on bootc, /mnt is a link to /var/mnt, and
+    /var/mnt = /mnt) no equivalence rule can give the graphroot its labels (lab run
+    48456633371)."""
+    if not shutil.which("semanage"):
+        raise MediaError("SELinux is enabled but semanage is missing: install policycoreutils-python-utils, "
+                         "then run again")
+    rules = fcontext_equivalences(runner(["semanage", "fcontext", "-l"]).stdout)
+    alias = selinux_alias(str(graphroot), rules)
+    if alias:
+        raise MediaError(f"container storage can't move to {graphroot}: SELinux treats {alias} as {rules[alias]}, "
+                         "and storage under such an alias can't get the labels of "
+                         f"{DEFAULT_GRAPHROOT}. Put spec.bootstrap.workDisk elsewhere (for example under "
+                         "/var/lib) and run again")
+    return rules
 
 
 def set_storage(graphroot: Path, runner: Runner = run, dropin: Path = STORAGE_DROPIN) -> bool:
@@ -406,20 +423,15 @@ def set_storage(graphroot: Path, runner: Runner = run, dropin: Path = STORAGE_DR
         raise MediaError(f"{len(running)} containers are running in {before}; stop them (podman ps) and run "
                          "dciab media again, so container storage can move to the work disk")
     dropin_text(graphroot)  # refuse an unusable path before changing anything
+    selinux = selinux_enabled()
+    rules = selinux_storage_rules(graphroot, runner) if selinux else {}
     graphroot.mkdir(parents=True, exist_ok=True)
     graphroot.chmod(0o700)
-    if shutil.which("selinuxenabled") and subprocess.run(["selinuxenabled"]).returncode == 0:
+    if selinux:
         # A new graphroot needs the labels of the default graphroot, /var/lib/containers/storage
         # (container-selinux labels volumes/ and artifacts/ under it, not under its parent).
-        if not shutil.which("semanage"):
-            raise MediaError("SELinux is enabled but semanage is missing: install policycoreutils-python-utils, "
-                             "then run again")
-        listed = runner(["semanage", "fcontext", "-l"]).stdout
-        # semanage refuses a rule under a path that is itself an equivalence alias (on bootc,
-        # /var/mnt = /mnt and /var/home = /home): the rule must name the canonical path.
-        target = selinux_canonical(str(graphroot), listed)
-        if f"{target} = {DEFAULT_GRAPHROOT}" not in listed:
-            runner(["semanage", "fcontext", "-a", "-e", DEFAULT_GRAPHROOT, target])
+        if rules.get(str(graphroot)) != DEFAULT_GRAPHROOT:
+            runner(["semanage", "fcontext", "-a", "-e", DEFAULT_GRAPHROOT, str(graphroot)])
         runner(["restorecon", "-R", str(graphroot)])
     dropin.parent.mkdir(parents=True, exist_ok=True)
     tmp = dropin.with_name(dropin.name + TMP_SUFFIX)
@@ -1162,6 +1174,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             for step in STEPS:
                 say(f"==> {step}")
                 if step == "target":
+                    # Refuse storage SELinux can't label before copying anything.
+                    if selinux_enabled() and not storage_kept(graphroot, current_graphroot()):
+                        selinux_storage_rules(graphroot)
                     extra = state_bytes(config, work) + preload_bytes(plan, work)
                     check_space(plan, work, extra=extra)
                     say(f"  {work}: {plan.copy_bytes + extra} bytes to copy (the archive, any state to move, and the "
