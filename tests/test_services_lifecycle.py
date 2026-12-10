@@ -628,6 +628,29 @@ def test_units_render(tmp_path):
     assert both[tmp_path / "s" / "dciab-services-addresses.service"].count("ExecStart=ip addr replace") == 2
 
 
+def test_units_start_after_the_appliances_network_setup(tmp_path):
+    """#81: on the bootstrap appliance, dciab-bootstrap-setup may activate the node connection
+    again at boot, and NetworkManager then drops the DNS service IPs added beside it. Every unit
+    that binds an address waits for it; on another host the unit isn't there and systemd ignores
+    the ordering (After= only: no Wants= or Requires=, so nothing pulls it in)."""
+    from conftest import ROOT
+    got = units.render(tmp_path / "services", "eth0", 24, ["10.30.110.53"], systemd_dir=tmp_path / "s",
+                       quadlet_dir=tmp_path / "q", ipam=True)
+    assert len(got) == 3
+    for text in got.values():
+        after = [ln for ln in text.splitlines() if ln.startswith("After=")]
+        assert len(after) == 1 and units.HOST_SETUP in after[0].split()
+        for ln in text.splitlines():
+            if ln.startswith(("Wants=", "Requires=", "BindsTo=", "Requisite=")):
+                assert units.HOST_SETUP not in ln
+    setup_unit = ROOT / "images/bootstrap-bootc/rootfs/usr/lib/systemd/system" / units.HOST_SETUP
+    text = setup_unit.read_text()
+    # The appliance's unit is a oneshot (After= waits for it to finish) and mustn't wait on the
+    # services itself, which would be an ordering cycle.
+    assert "Type=oneshot" in text
+    assert "dciab-services" not in text and "dciab-ipam" not in text
+
+
 def test_units_written_once_and_recorded_first(tmp_path):
     conf = tmp_path / "services"
     conf.mkdir()

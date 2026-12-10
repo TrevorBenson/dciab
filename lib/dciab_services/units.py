@@ -1,7 +1,9 @@
 """Units that bring the Day 0 services back after the bootstrap host reboots (#81).
 
 - dciab-services-addresses.service (systemd): adds network.dnsServiceIPs to the bootstrap
-  interface at boot. `ip addr replace`, so it is harmless when they are there already.
+  interface at boot. `ip addr replace`, so it is harmless when they are there already. On the
+  bootstrap appliance it runs after dciab-bootstrap-setup.service, whose network setup would
+  otherwise drop them (all three units are ordered after it; elsewhere that unit isn't there).
 - dciab-services.kube (Quadlet): the services pod from <state>/services/pod.yaml, after the
   addresses and once the state folder, the ISO folders and container storage are mounted.
   Quadlet turns it into dciab-services.service. Each start adds the DNS service IPs again
@@ -52,6 +54,12 @@ SERVICE = "dciab-services.service"   # what Quadlet generates from KUBE
 IPAM_KUBE = "dciab-ipam.kube"
 IPAM_SERVICE = "dciab-ipam.service"
 
+# The bootstrap appliance's own network setup (images/bootstrap-bootc). When it changes the
+# node-network connection, NetworkManager activates it afresh and drops every address it didn't
+# configure, so the DNS service IPs go on after it, not before (#81). On a host the operator
+# provides there is no such unit, and systemd ignores ordering against a unit that isn't there.
+HOST_SETUP = "dciab-bootstrap-setup.service"
+
 HEAD = "# Written by dciab services. Removed by dciab services --down. Changes are overwritten.\n"
 
 
@@ -101,7 +109,7 @@ def addresses_unit(nic: str, prefix: int, service_ips: List[str], extra=(),
     return HEAD + f"""[Unit]
 Description=DCiaB Day 0 services: the DNS service IPs on {nic}
 Wants=network-online.target
-After=network-online.target
+After=network-online.target {HOST_SETUP}
 Before={SERVICE}
 StartLimitIntervalSec=0
 
@@ -128,7 +136,7 @@ def kube_unit(conf: Path, nic: str = "", prefix: int = 0, service_ips: List[str]
     return HEAD + f"""[Unit]
 Description=DCiaB Day 0 services pod (DNS, NTP, HTTP)
 Wants={ADDRESSES}
-After={ADDRESSES} network-online.target
+After={ADDRESSES} network-online.target {HOST_SETUP}
 RequiresMountsFor={paths}
 StartLimitIntervalSec=0
 
@@ -150,7 +158,7 @@ def ipam_unit(conf: Path, mounts: List[Path] = (), backoff: bool = False) -> str
     return HEAD + f"""[Unit]
 Description=DCiaB Day 0 IPAM pod (NetBox)
 Wants=network-online.target
-After=network-online.target
+After=network-online.target {HOST_SETUP}
 RequiresMountsFor={paths}
 StartLimitIntervalSec=0
 

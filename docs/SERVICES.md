@@ -132,6 +132,7 @@ On a host with systemd and Podman's Quadlet generator (the bootstrap appliance, 
 - Both retry every 5 seconds with no start limit, so an interface that comes up late is picked up. When the addresses change, the units first list the old and the new ones, then the files move, then the units drop the old ones: a crash or power loss in between still leaves units that bring up every address the live config binds.
 - With NetBox, `dciab-ipam.kube` runs its pod from `<state>/services/ipam/pod.yaml` once the state folder and container storage are mounted. NetBox waits for `spec.bootstrap.address`: until the host's network brings it up, NetBox exits and the pod starts it again.
 - The firewalld ports are opened at runtime and permanently.
+- On the bootstrap appliance, all three start after `dciab-bootstrap-setup.service`, which sets up the node network at boot: it leaves an unchanged connection alone, and when the config changed it activates the new one before the DNS service IPs go on, so NetworkManager doesn't drop them.
 
 **If the addresses disappear while the host runs.** NetworkManager drops addresses it didn't configure when it reapplies the interface (`nmcli device reapply`, `nmcli connection up`, a changed connection profile). The pod keeps running but stops answering on those addresses. Restart it, which adds them again: `systemctl restart dciab-services.service` (or rerun `dciab services`).
 

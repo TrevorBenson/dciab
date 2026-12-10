@@ -12,16 +12,23 @@ from dciab_bootstrap_host.setup import ConfigError
 class Host:
     """Records the commands setup runs; fails the ones listed in `fail`."""
 
-    def __init__(self, fail=(), active=None):
+    def __init__(self, fail=(), active=None, profile=None):
         self.calls = []
         self.fail = set(fail)
         self.active = active or {}             # device -> the connection active on it
+        self.profile = profile                 # CONNECTION's properties, None: no such profile
 
     def run(self, cmd, check=False, **kw):
         cmd = list(cmd)
         self.calls.append(cmd)
         if cmd[:5] == ["nmcli", "-e", "no", "-g", "GENERAL.CONNECTION"]:
             return SimpleNamespace(returncode=0, stdout=self.active.get(cmd[-1], "") + "\n")
+        if cmd[:5] == ["nmcli", "-e", "no", "-t", "-f"]:
+            if self.profile is None:
+                return SimpleNamespace(returncode=10, stdout="")
+            fields = cmd[5].split(",")
+            return SimpleNamespace(returncode=0, stdout="".join(
+                f"{f}:{self.profile[f]}\n" for f in fields if f in self.profile))
         if cmd[:3] == ["nmcli", "-g", "GENERAL.CONNECTION"]:          # escaped, as nmcli's default
             name = self.active.get(cmd[-1], "").replace("\\", "\\\\").replace(":", "\\:")
             return SimpleNamespace(returncode=0, stdout=name + "\n")
@@ -152,6 +159,82 @@ def _sysnet(tmp_path, monkeypatch, nics):
         if mac is not None:
             (tmp_path / name / "address").write_text(mac + "\n")
     monkeypatch.setattr(setup, "SYS_NET", str(tmp_path))
+
+
+# An unchanged network is left alone (#81): activating dciab-node again drops the DNS service
+# IPs dciab services added beside NetworkManager, and the pod's DNS and NTP stop answering.
+
+UNTAGGED = {"connection.type": "802-3-ethernet", "connection.interface-name": "enp3s0f1",
+            "connection.autoconnect": "yes", "ipv4.method": "manual", "ipv4.addresses": "10.30.110.5/24",
+            "ipv4.gateway": "10.30.110.1", "ipv4.ignore-auto-dns": "yes", "ipv6.method": "disabled",
+            "ipv4.dns-search": "dc3.example.com"}
+
+
+def _untagged_profile(plan):
+    return dict(UNTAGGED, **{"ipv4.dns": ", ".join(plan["dns"])})   # nmcli may space the list
+
+
+def test_an_unchanged_active_connection_is_left_alone(monkeypatch):
+    plan = _plan(interface="enp3s0f1", managementVLAN="untagged")
+    h = Host(active={"enp3s0f1": setup.CONNECTION}, profile=_untagged_profile(plan))
+    monkeypatch.setattr(setup.subprocess, "run", h.run)
+    assert setup.apply_network(plan) is False
+    assert h.nmcli() == []                                          # no add, no up, no delete
+
+
+def test_an_unchanged_tagged_connection_is_left_alone(monkeypatch):
+    plan = _plan(interface="enp3s0f1", managementVLAN="tagged")
+    vlan = f"vlan{plan['vlan']}"
+    profile = dict(_untagged_profile(plan), **{"connection.type": "vlan", "connection.interface-name": vlan,
+                                               "vlan.parent": "enp3s0f1", "vlan.id": str(plan["vlan"])})
+    h = Host(active={vlan: setup.CONNECTION}, profile=profile)
+    monkeypatch.setattr(setup.subprocess, "run", h.run)
+    assert setup.apply_network(plan) is False and h.nmcli() == []
+
+
+@pytest.mark.parametrize("change", [
+    {"ipv4.addresses": "10.30.110.6/24"},
+    {"ipv4.gateway": "10.30.110.254"},
+    {"ipv4.dns": "192.0.2.53"},
+    {"connection.interface-name": "enp3s0f0"},
+    {"connection.type": "vlan"},
+    {"ipv6.method": "auto"},
+])
+def test_a_changed_setting_is_applied(monkeypatch, change):
+    plan = _plan(interface="enp3s0f1", managementVLAN="untagged")
+    h = Host(active={"enp3s0f1": setup.CONNECTION}, profile=dict(_untagged_profile(plan), **change))
+    monkeypatch.setattr(setup.subprocess, "run", h.run)
+    assert setup.apply_network(plan) is True
+    assert ["connection", "up", setup.CONNECTION + "-new"] in h.nmcli()
+
+
+def test_a_property_nmcli_doesnt_show_counts_as_changed(monkeypatch):
+    plan = _plan(interface="enp3s0f1", managementVLAN="untagged")
+    profile = _untagged_profile(plan)
+    del profile["ipv4.gateway"]
+    h = Host(active={"enp3s0f1": setup.CONNECTION}, profile=profile)
+    monkeypatch.setattr(setup.subprocess, "run", h.run)
+    assert setup.apply_network(plan) is True
+
+
+def test_the_right_profile_inactive_is_brought_up(monkeypatch):
+    """First boot: the installer's profile is active, so dciab-node is made and swapped in."""
+    plan = _plan(interface="enp3s0f1", managementVLAN="untagged")
+    h = Host(active={"enp3s0f1": "Wired connection 1"}, profile=_untagged_profile(plan))
+    monkeypatch.setattr(setup.subprocess, "run", h.run)
+    assert setup.apply_network(plan) is True
+    assert ["connection", "up", setup.CONNECTION + "-new"] in h.nmcli()
+
+
+def test_main_says_when_the_network_is_unchanged(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "blocking_errors", lambda cfg: [])
+    monkeypatch.setattr(setup, "apply_admins", lambda a: None)
+    monkeypatch.setattr(setup, "apply_network", lambda n: False)
+    import dciab_validate.cli as vcli
+    monkeypatch.setattr(vcli, "main", lambda argv: 0)
+    cfg = _site(tmp_path, interface="enp3s0f1", managementVLAN="untagged")
+    assert setup.main([str(cfg)]) == 0
+    assert f"unchanged, connection {setup.CONNECTION} left up" in capsys.readouterr().err
 
 
 def test_nic_by_mac_ignores_case(tmp_path, monkeypatch):
