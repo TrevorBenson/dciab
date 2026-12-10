@@ -368,6 +368,35 @@ def storage_change(graphroot: Path, runner: Runner = run, dropin: Path = STORAGE
     return f"write {dropin}: graphroot {graphroot}"
 
 
+def fcontext_equivalences(listing: str) -> Dict[str, str]:
+    """The distribution's "alias = target" rules from `semanage fcontext -l` (local ones are ours)."""
+    rules: Dict[str, str] = {}
+    in_section = False
+    for line in listing.splitlines():
+        if line.startswith("SELinux") and "Equivalence" in line and "Local" not in line:
+            in_section = True
+            continue
+        if line.startswith("SELinux"):
+            in_section = False
+            continue
+        m = re.fullmatch(r"\s*(/\S*)\s+=\s+(/\S*)\s*", line)
+        if in_section and m:
+            rules[m.group(1).rstrip("/") or "/"] = m.group(2).rstrip("/") or "/"
+    return rules
+
+
+def selinux_canonical(path: str, listing: str) -> str:
+    """`path` with its longest equivalence alias prefix replaced by the rule's target, repeatedly."""
+    rules = fcontext_equivalences(listing)
+    for _ in range(len(rules) + 1):
+        hits = [a for a in rules if a != "/" and (path == a or path.startswith(a + "/"))]
+        if not hits:
+            return path
+        alias = max(hits, key=len)
+        path = rules[alias] + path[len(alias):]
+    return path
+
+
 def set_storage(graphroot: Path, runner: Runner = run, dropin: Path = STORAGE_DROPIN) -> bool:
     before = current_graphroot(runner)
     if storage_kept(graphroot, before):
@@ -385,9 +414,12 @@ def set_storage(graphroot: Path, runner: Runner = run, dropin: Path = STORAGE_DR
         if not shutil.which("semanage"):
             raise MediaError("SELinux is enabled but semanage is missing: install policycoreutils-python-utils, "
                              "then run again")
-        listed = runner(["semanage", "fcontext", "-l", "-C"]).stdout
-        if f"{graphroot} = {DEFAULT_GRAPHROOT}" not in listed:
-            runner(["semanage", "fcontext", "-a", "-e", DEFAULT_GRAPHROOT, str(graphroot)])
+        listed = runner(["semanage", "fcontext", "-l"]).stdout
+        # semanage refuses a rule under a path that is itself an equivalence alias (on bootc,
+        # /var/mnt = /mnt and /var/home = /home): the rule must name the canonical path.
+        target = selinux_canonical(str(graphroot), listed)
+        if f"{target} = {DEFAULT_GRAPHROOT}" not in listed:
+            runner(["semanage", "fcontext", "-a", "-e", DEFAULT_GRAPHROOT, target])
         runner(["restorecon", "-R", str(graphroot)])
     dropin.parent.mkdir(parents=True, exist_ok=True)
     tmp = dropin.with_name(dropin.name + TMP_SUFFIX)

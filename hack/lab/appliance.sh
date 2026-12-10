@@ -518,11 +518,20 @@ EOF
 no_denials() {
   on <<'EOF'
 set -uo pipefail
-out="$(sudo ausearch -m avc,user_avc,selinux_err -ts boot 2>&1)"
+# auditd must be running and logging, or "no matches" proves nothing.
+systemctl is-active --quiet auditd || { echo "auditd is not active"; systemctl status auditd --no-pager | tail -20; exit 1; }
+sudo test -s /var/log/audit/audit.log || { echo "/var/log/audit/audit.log is missing or empty"; exit 1; }
+rc=0
+out="$(sudo ausearch -m avc,user_avc,selinux_err -ts boot 2>&1)" || rc=$?
+echo "ausearch exit $rc"
 echo "$out" | tail -40
-journal="$(sudo journalctl -b -u dciab-services.service --no-pager 2>/dev/null | grep -iE 'avc|denied' || true)"
+# ausearch exits 1 when nothing matches (printing "<no matches>", or nothing at all); 0 means records.
+if grep -qE 'type=(AVC|USER_AVC|SELINUX_ERR)' <<<"$out"; then echo "SELinux denials since boot"; exit 1; fi
+(( rc <= 1 )) || { echo "ausearch failed"; exit 1; }
+(( rc == 1 )) || grep -q '<no matches>' <<<"$out" || { echo "ausearch found records but none parsed as denials"; exit 1; }
+journal="$(sudo journalctl -b -u dciab-services.service --no-pager 2>/dev/null | grep -iE 'avc:|denied' || true)"
 [[ -z "$journal" ]] || { echo "$journal"; exit 1; }
-grep -q '<no matches>' <<<"$out" && ! grep -q 'type=' <<<"$out"
+echo "no SELinux denials since boot"
 EOF
 }
 
@@ -629,7 +638,11 @@ sudo truncate -s "$size" "$img"; sudo mkfs.xfs -q "$img"
 sudo mkdir -p "$alt"; sudo mount -o loop "$img" "$alt"
 sudo dciab media "$site/dciab.yaml" --checksums-only --until preload
 sudo ls -Zd "$alt/containers"; sudo ls -Zd "$alt/containers" | grep -q container_var_lib_t
-g="$(sudo podman info --format '{{.Store.GraphRoot}}')"; echo "graphroot: $g"; [[ "$g" == "$alt/containers" ]]
+# On bootc /mnt is a link to /var/mnt: dciab media resolves it, and its equivalence rule names the
+# canonical /mnt path, since semanage refuses one under the /var/mnt alias (lab run 48456633371).
+g="$(sudo podman info --format '{{.Store.GraphRoot}}')"; echo "graphroot: $g"
+[[ "$(realpath "$g")" == "$(realpath "$alt/containers")" ]]
+sudo semanage fcontext -l -C | grep -F "$alt/containers = /var/lib/containers/storage"
 sudo podman run --rm --network none --pull never --entrypoint /usr/bin/true "$2"
 out="$(sudo ausearch -m avc,user_avc -ts recent 2>&1 || true)"; echo "$out" | tail -20
 ! grep -q 'type=' <<<"$out"

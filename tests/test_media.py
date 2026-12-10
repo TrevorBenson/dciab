@@ -385,3 +385,64 @@ def test_a_new_graphroot_gets_the_default_graphroots_labels(tmp_path, monkeypatc
 
     assert cli.set_storage(graphroot, runner, dropin) is True
     assert ["semanage", "fcontext", "-a", "-e", "/var/lib/containers/storage", str(graphroot)] in calls
+
+
+BOOTC_LISTING = """SELinux fcontext                                   type               Context
+
+/.*                                                all files          system_u:object_r:default_t:s0
+
+SELinux Distribution fcontext Equivalence
+
+/var/mnt = /mnt
+/var/home = /home
+/var/roothome = /root
+
+SELinux Local fcontext Equivalence
+
+/mnt/old/containers = /var/lib/containers/storage
+"""
+
+
+def test_selinux_canonical_follows_distribution_equivalences_only():
+    assert cli.selinux_canonical("/var/mnt/dciab-alt-work/containers", BOOTC_LISTING) == "/mnt/dciab-alt-work/containers"
+    assert cli.selinux_canonical("/var/mnt", BOOTC_LISTING) == "/mnt"
+    assert cli.selinux_canonical("/var/mntx/containers", BOOTC_LISTING) == "/var/mntx/containers"
+    assert cli.selinux_canonical("/srv/containers", BOOTC_LISTING) == "/srv/containers"
+    # A local rule (an earlier storage move) is not an alias to rewrite through.
+    assert cli.selinux_canonical("/mnt/old/containers/x", BOOTC_LISTING) == "/mnt/old/containers/x"
+    assert cli.fcontext_equivalences(BOOTC_LISTING) == {"/var/mnt": "/mnt", "/var/home": "/home", "/var/roothome": "/root"}
+
+
+def _selinux_storage_run(tmp_path, monkeypatch, graphroot, listing):
+    dropin = tmp_path / "conf.d/50.conf"
+    dropin.parent.mkdir(parents=True)
+    monkeypatch.setattr(cli, "same_filesystem", lambda a, b: False)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    # The graphroot is a real system path here: don't create it.
+    monkeypatch.setattr(Path, "mkdir", lambda self, *a, **k: None)
+    monkeypatch.setattr(Path, "chmod", lambda self, *a, **k: None)
+    calls = []
+
+    def runner(cmd):
+        calls.append(cmd)
+        if cmd[:2] == ["podman", "info"]:
+            return subprocess.CompletedProcess(cmd, 0, str(graphroot) if dropin.is_file() else "/x", "")
+        if cmd[:3] == ["semanage", "fcontext", "-l"]:
+            return subprocess.CompletedProcess(cmd, 0, listing, "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    assert cli.set_storage(graphroot, runner, dropin) is True
+    return calls
+
+
+def test_a_graphroot_under_var_mnt_gets_its_rule_on_the_canonical_path(tmp_path, monkeypatch):
+    calls = _selinux_storage_run(tmp_path, monkeypatch, Path("/var/mnt/dciab-alt-work/containers"), BOOTC_LISTING)
+    assert ["semanage", "fcontext", "-a", "-e", "/var/lib/containers/storage", "/mnt/dciab-alt-work/containers"] in calls
+    assert ["restorecon", "-R", "/var/mnt/dciab-alt-work/containers"] in calls
+
+
+def test_an_existing_rule_on_the_canonical_path_is_not_added_again(tmp_path, monkeypatch):
+    listing = BOOTC_LISTING + "/mnt/dciab-alt-work/containers = /var/lib/containers/storage\n"
+    calls = _selinux_storage_run(tmp_path, monkeypatch, Path("/var/mnt/dciab-alt-work/containers"), listing)
+    assert not any(c[:4] == ["semanage", "fcontext", "-a", "-e"] for c in calls)
