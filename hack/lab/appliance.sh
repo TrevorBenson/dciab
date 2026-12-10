@@ -734,7 +734,9 @@ set -euo pipefail
 j="$(sudo journalctl -b -u dciab-bootstrap-setup --no-pager)"
 grep 'dciab-bootstrap-setup: .* on ' <<<"$j"
 grep -q "unchanged, connection dciab-node left up" <<<"$j"
-! grep -q "dciab-node-new" <<<"$j"
+if grep -q "dciab-node-new" <<<"$j"; then
+  echo "setup staged dciab-node-new: it activated the connection again"; exit 1
+fi
 EOF
 }
 
