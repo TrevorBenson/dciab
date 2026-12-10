@@ -104,3 +104,31 @@ def test_missing_workdisk():
     del doc["spec"]["bootstrap"]["workDisk"]
     with pytest.raises(InstallError, match="no spec.bootstrap.workDisk"):
         hints_from(doc)
+
+
+def test_kickstart_mounts_the_stick_through_ventoys_mapping():
+    """Lab run 48240426336: booted by Ventoy, DCIAB backs the ISO through device-mapper and a
+    direct mount fails fast ("device busy"), so %pre tries Ventoy's /dev/mapper/VentoyPart,
+    then the label, then makes the mapping with VTOYEFI's script; each by its DCIAB label."""
+    from pathlib import Path
+    ks = (Path(__file__).resolve().parent.parent / "images" / "bootstrap-bootc" / "kickstart.ks").read_text()
+    pre = ks[ks.index("%pre"):ks.index("%end")]
+    assert "  for dev in /dev/mapper/VentoyPart /dev/disk/by-label/DCIAB; do" in pre   # the loop, not a comment
+    assert "tool/create_ventoy_iso_part_dm.sh" in pre and 'blkid -s LABEL -o value "$dev"' in pre
+    assert "> /dev/tty6" in pre and "chvt 6" in pre and "2>/tmp/dciab-pre.err" in pre
+    assert "modprobe exfat" in pre and 'out="$(mount -o ro -t exfat "$dev" /mnt/dciab 2>&1)"' in pre
+
+
+def test_kickstart_pre_is_clean_shell(tmp_path):
+    """%pre runs under Rocky's /bin/sh (bash): shellcheck it as bash, as hack/lint.sh does the rest."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("shellcheck"):
+        pytest.skip("shellcheck not installed")
+    ks = (Path(__file__).resolve().parent.parent / "images" / "bootstrap-bootc" / "kickstart.ks").read_text()
+    body = ks[ks.index("\n", ks.index("%pre")) + 1:ks.index("%end")]
+    script = tmp_path / "pre.sh"
+    script.write_text("#!/bin/bash\n" + body)
+    r = subprocess.run(["shellcheck", "-s", "bash", str(script)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
