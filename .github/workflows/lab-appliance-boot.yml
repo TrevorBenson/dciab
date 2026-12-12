@@ -2,7 +2,7 @@ name: lab appliance boot
 
 # Reusable: the bootstrap appliance from the DCiaB USB to a reboot without it, on a Secure Boot VM
 # on the lab's Proxmox VE, through the API only (issue #247; handoff tasks 0005, 0009 and 0014,
-# and #165's and #81's checks). Run it from lab.yml (run: appliance, or all).
+# and #165's and #81's checks). Run it from lab.yml (tick appliance).
 #   1. The appliance's installer ISO (images/bootstrap-bootc/build.sh), a small archive (the Day 0
 #      images, binaries, charts, providers; unsigned), the stick's dciab.yaml (site_config.py
 #      appliance: spec.hypervisors, so the full services pod), then the USB image

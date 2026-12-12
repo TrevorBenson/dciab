@@ -51,11 +51,11 @@ Settled for the offline site config (`site_config.py mgmt`):
 
 | Workflow | Kind | What it does | Task |
 | --- | --- | --- | --- |
-| `lab.yml` | entry, run by hand from the Actions tab | `run`: `template`, `cluster`, `mgmt`, `appliance` or `all`, in that order; `replace-test`: also the replace token's `--replace` ([below](#the---replace-test-291)); `node-disk`: `build` (the recipe, built on the runner) or `pinned` (the published disk `bundle.lock` pins) | all |
+| `lab.yml` | entry, run by hand from the Actions tab | one approval per run ([below](#one-approval-per-run)); tick `template`, `cluster`, `mgmt` and `appliance`, any of them, run in that order; `replace-test`: also the replace token's `--replace` ([below](#the---replace-test-291)); `node-disk`: `build` (the recipe, built on the runner) or `pinned` (the published disk `bundle.lock` pins) | all |
 | `lab-template.yml` | reusable | build the node image (root), lay it out as an archive payload (`build/archive.py nodes --local-disk`; with `node-disk: pinned`, pull the pinned disk instead, as the full archive build does: `build/archive.py nodes --require-built`), publish it with `dciab templates` (the publisher token as the site's `templateImport` token) and again (it must be kept), test a 25G clone (growth, SELinux module, `guest-exec cloud-init status`, iSCSI, reboot); on a failure, the clone's cloud-init diagnosis before it is dropped; then `dciab templates --replace` with the template tokens against a persistent fixture ([below](#the---replace-test-291)); a failure there fails the job, so `lab.yml` skips `cluster` and `mgmt` | 0006 |
 | `lab-cluster.yml` | reusable | kind management cluster, `lab01` (3 control plane + 1 worker), Cilium, checks, replace a worker and a control plane node, scale the workers 1 → 0 → 1 (the general pool's count patched in the Cluster's topology: down first, so `lab01` never has more than its four VMs, and nothing checks the cluster while it has no worker), no permission failure in CAPMOX's logs, always clean up | 0003, 0008 |
 | `lab-mgmt.yml` | reusable | the offline VNet checked first ([above](#the-offline-vnet): the runner on it, `pve1`'s firewall), payload (cached by `bundle.lock`), the capmox token checked live (`validate --live`) and, in the lab only, for any privilege beyond `docs/PROXMOX.md` in its whole permission tree, and for each grant's propagate flag at its own path (`hack/lab/token_exact.py`; a propagate mismatch is a warning until a lab run shows the lab's tokens have none, #408), `dciab seed` twice, `dciab mgmt` with each step timed, MGMT manages itself, replace a node on MGMT, MGMT's nodes reach `pve1` on the VNet and nothing beyond it, re-run changes nothing, no permission failure in CAPMOX's logs, always clean up and check that nothing is left; MGMT on the offline VNet, and from the payload on, the offline proof (below) | 0007, 0008 |
-| `lab-appliance-boot.yml` | reusable (`run: appliance`) | the bootstrap appliance from the USB on a Secure Boot VM, through the API only ([below](#the-appliance-vm-lab-appliance-bootyml-247)): the installer ISO, a small archive and the stick (built in a container with `parted`), Secure Boot vars with Ventoy's CA, the VM, Ventoy's menu by `sendkey`, the unattended install; first boot, `dciab media` and its storage move on a second filesystem (#165), `dciab services` (the full pod), `dciab seed --until pki`; a reboot through the API (#81's reapply); a boot without the stick; `report.json` as an artifact; always deletes the VM and its uploads | 0005, 0009, 0014 |
+| `lab-appliance-boot.yml` | reusable (`appliance`) | the bootstrap appliance from the USB on a Secure Boot VM, through the API only ([below](#the-appliance-vm-lab-appliance-bootyml-247)): the installer ISO, a small archive and the stick (built in a container with `parted`), Secure Boot vars with Ventoy's CA, the VM, Ventoy's menu by `sendkey`, the unattended install; first boot, `dciab media` and its storage move on a second filesystem (#165), `dciab services` (the full pod), `dciab seed --until pki`; a reboot through the API (#81's reapply); a boot without the stick; `report.json` as an artifact; always deletes the VM and its uploads | 0005, 0009, 0014 |
 | `lab-appliance.yml` | on a push to `main` or by hand | build the bootstrap appliance's bootc image (no installer ISO) and check it | |
 | `lab-services.yml` | on a push to `main` or by hand | `dciab services` with Day 0 DHCP under SELinux enforcing (#413): `examples/proxmox-bare.yaml` on a local bridge, as the hosted services job runs it on Ubuntu; checks that Kea runs as `container_t`, that a client in a network namespace gets leases (`hack/e2e/dhcp_lease.py`, since the runner has no busybox), that the audit log and journal show no denial for the pod, and that `--down` removes it all; the bridge, veth and namespace are removed in its cleanup | |
 | `lab-runner-smoke.yml` | by hand | the runner's own checks: pinned tools, nothing left from an earlier job, state left for the next run to check | |
@@ -171,17 +171,34 @@ pveum acl modify /vms/9099 --users dciab-template@pve --tokens 'dciab-template@p
 
 No CI token may change permissions, so CI can't do this itself; it is the same step docs/TEMPLATES.md asks of a site that replaces its template with such a token. Routine runs need nothing.
 
-**Where it runs.** The step is in the template job, so a failure there fails the job and `lab.yml` skips `cluster` and `mgmt`. A job of its own after `mgmt` would need the node disk again (the payload goes with the template job) and another approval, so it stays here.
+**Where it runs.** The step is in the template job, so a failure there fails the job and `lab.yml` skips `cluster` and `mgmt`. A job of its own after `mgmt` would need the node disk again (the payload goes with the template job), so it stays here.
 
 ## Environments, secrets and variables
 
 | Where | Reviewers | Used by | Secrets | Variables |
 | --- | --- | --- | --- | --- |
 | Repository | | the lab workflows | | `LAB_NETWORK` (below) |
-| Environment `lab-write` | TrevorBenson (each job waits for approval) | `lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml`, `lab-appliance-boot.yml` | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET` (capmox), `JANITOR_TOKEN_ID/SECRET` (janitor: `cluster.sh sweep`), `TEMPLATE_EXACT_TOKEN_ID/SECRET` and `TEMPLATE_REPLACE_TOKEN_ID/SECRET` (the template tokens: `template.sh replace`; the replace token only with `replace-test`), `APPLIANCE_TOKEN_ID/SECRET` (appliance) | `PVE_URL` (`https://192.168.186.11:8006`), `PVE_TLS_FINGERPRINT` |
+| Environment `lab-approve` | TrevorBenson (the run's one approval) | `lab.yml`'s `gate` job | none | none |
+| Environment `lab-write` | none (main only; every job that uses it needs the gate) | `lab-template.yml`, `lab-cluster.yml`, `lab-mgmt.yml`, `lab-appliance-boot.yml` | `PVE_TOKEN_ID/SECRET` (publisher), `CAPMOX_TOKEN_ID/SECRET` (capmox), `JANITOR_TOKEN_ID/SECRET` (janitor: `cluster.sh sweep`), `TEMPLATE_EXACT_TOKEN_ID/SECRET` and `TEMPLATE_REPLACE_TOKEN_ID/SECRET` (the template tokens: `template.sh replace`; the replace token only with `replace-test`), `APPLIANCE_TOKEN_ID/SECRET` (appliance) | `PVE_URL` (`https://192.168.186.11:8006`), `PVE_TLS_FINGERPRINT` |
 | Environment `lab-read` | none | nothing yet (meant for smoke checks and `validate --live`) | `PVE_TOKEN_ID/SECRET` (audit) | the same two |
 
-Both environments deploy from `main` only. Nothing here uses SSH to a Proxmox host.
+Every environment deploys from `main` only. Nothing here uses SSH to a Proxmox host.
+
+### One approval per run
+
+`lab.yml` runs `plan` first, on a hosted runner with no environment or secrets. It prints the stages it will run and refuses a plan that can't work: nothing ticked; `cluster` or `mgmt` with no template ticked and no `template-name`; `template-name` with `template` ticked; `replace-test` without `template`. Then `gate` deploys to `lab-approve`, the only environment with a required reviewer; the run's name in the approval list shows the plan (`lab: mgmt appliance (dciab-node-…)`). The stages deploy to `lab-write`, which holds the secrets and has no reviewer, and each one needs `gate`. `tests/test_lab_workflows.py` keeps it that way: only `lab.yml` deploys to `lab-approve`; every job that deploys to `lab-write` is in a `workflow_call`-only workflow that only `lab.yml` calls, by its local path; environments are named plainly, not by expressions; and every stage needs the gate's success, with no `||` in its condition.
+
+Settings, under Settings, Environments:
+
+1. `lab-approve`: required reviewer TrevorBenson; deployment branches `main` only; no secrets or variables.
+2. `lab-write`: no required reviewer; deployment branches `main` only (keep its secrets and variables).
+
+What this trades away. Before, `lab-write`'s reviewer stopped anything that reached the tokens, whatever started it. Now the gate does, and two routes skip it:
+
+- **A workflow merged to `main`** that deploys to `lab-write` without the gate would get the tokens unapproved. The test catches that by mistake, not on purpose, and `main` takes no required review today. To close it, make `.github/workflows/` code-owned by you (`.github/CODEOWNERS`) and turn on "Require review from Code Owners" in the `main` ruleset (path-scoped required reviewers take teams, not a user). GitHub never lets a PR's author approve it, so a PR opened under your account would then need another reviewer.
+- **Re-running failed jobs** (or one job) reuses the gate's approval: GitHub doesn't re-run a successful `gate`. Anyone with write access can do that for 30 days after the run, and the re-run uses that run's commit, which may be older than `main`. To retry a stage, start a new run with that stage ticked; "Re-run all jobs" asks for approval again.
+
+The tokens reach only pve1, with the privileges listed below.
 
 ### Proxmox users and tokens
 
@@ -252,6 +269,6 @@ To run a script by hand, save the variable's value to a file and export `LAB_NET
 
 ## Not done yet
 
-- A scheduled **janitor** workflow for what a cancelled job leaves (CI VMs, `user-data-*.iso`). `cluster.sh sweep` covers lab01; a scheduled run needs an environment without reviewers.
-- A scheduled run, and per-job approval fatigue: `lab-write` asks for approval on each of the three stages of an `all` run.
+- A scheduled **janitor** workflow for what a cancelled job leaves (CI VMs, `user-data-*.iso`). `cluster.sh sweep` covers lab01; a scheduled run can't go through the gate (see the scheduled run below).
+- A scheduled run: it would need a way past the gate (or its own environment), which the gate test refuses today.
 - The `untaint-control-plane` input on `lab.yml` and `lab-mgmt.yml` is a workaround for issue #112 (a worker-less MGMT can't schedule cert-manager). It is off by default so CI shows the failure.

@@ -52,9 +52,10 @@ Every job has root on this VM and reaches real infrastructure. The repository is
    - **A refusal kills the runner.** The runner runs the hook as an ordinary pre-job step, and a failed step still lets later `if: always()` steps run. So the hook kills every process of the job user, itself included, before the job's first step can start. The loop then cleans up and registers a new runner. GitHub shows the job as failed, with the refusal in the "Set up runner" step's log (or as the runner losing contact), and the VM's journal records it (`journalctl -t dciab-lab-runner`).
 2. **GitHub settings:**
    - Under Actions → General, require approval for workflows from fork pull requests (all outside contributors).
-   - Use **two Environments**, so read-only and scheduled jobs don't wait for a person:
+   - Use **three Environments**, so read-only and scheduled jobs don't wait for a person:
      - `lab-read`, with no reviewers, for smoke tests, `dciab validate --live` and the janitor
-     - `lab-write`, with required reviewers, for anything that creates or destroys infrastructure
+     - `lab-write`, for anything that creates or destroys infrastructure: no reviewer, `main` only, reached only through `lab.yml`'s gate
+     - `lab-approve`, with the required reviewer: the gate's one approval per `lab.yml` run ([hack/lab/README.md](../../hack/lab/README.md#one-approval-per-run))
 
      Each holds only the hypervisor token for its purpose, as an environment secret.
 3. **Workflow rules**, checked by `tests/test_lab_runner.py` for every workflow that runs on a self-hosted runner:
