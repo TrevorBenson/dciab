@@ -369,7 +369,8 @@ mkdir -p "$state" && chmod 700 "$state"
 exec 9>>/run/dciab-services.lock
 flock -n 9 || die "another dciab services is running on this host"
 export DCIAB_SERVICES_LOCKED=1   # the helper's record changes run under this lock (fd 9; it checks)
-# Commands that leave processes behind (podman's conmon) must not inherit the lock: "9>&-".
+# Commands that leave processes behind must not inherit the lock: "9>&-" (the podman wrapper
+# does it for every podman call).
 finish_if preflight
 
 step render
