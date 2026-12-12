@@ -1,26 +1,43 @@
 name: lab
 
 # The entry point for the lab's infrastructure tests, run by hand from the Actions tab (main
-# only: the runner refuses every other ref). It chains the reusable workflows:
+# only: the runner refuses every other ref). Tick the stages to run; it chains the reusable
+# workflows in this order:
 #   template  build the node template (or take the pinned disk: node-disk pinned), publish it
 #             with dciab templates, test a clone                     (task 0006)
 #   cluster   a real cluster on that template                        (task 0003)
 #   mgmt      dciab seed and dciab mgmt                              (task 0007)
 #   appliance the bootstrap appliance from the USB on a Secure Boot VM: install, first boot,
 #             services, reboot, a boot without the stick                (tasks 0005, 0009, 0014)
-# "all" runs them in that order; each later job needs the one before, and skipped earlier
-# stages are fine when you name an existing template. The appliance needs no template: it runs
+# Each later stage needs the ones before; a stage left unticked is skipped, which is fine for
+# cluster and mgmt when you name an existing template. The appliance needs no template: it runs
 # after the others, whatever their result, since it shares their addresses (testVM.ip, the DNS
 # service IPs). One lab, one set of addresses: the concurrency group serializes whole runs, and
 # the stages never overlap.
+#
+# One approval per run: the gate job deploys to lab-approve, the only environment with a
+# required reviewer. The stages deploy to lab-write (the secrets; main only, no reviewer), and
+# every one of them needs the gate. Re-running a failed stage reuses the gate's approval, so
+# start a new run instead (hack/lab/README.md, "One approval per run").
 on:
   workflow_dispatch:
     inputs:
-      run:
-        description: What to run
-        type: choice
-        options: [template, cluster, mgmt, appliance, all]
-        default: template
+      template:
+        description: template - build or publish the node template and test a clone
+        type: boolean
+        default: false
+      cluster:
+        description: cluster - a real cluster on the template
+        type: boolean
+        default: false
+      mgmt:
+        description: mgmt - dciab seed and dciab mgmt
+        type: boolean
+        default: false
+      appliance:
+        description: appliance - the bootstrap appliance on a Secure Boot VM
+        type: boolean
+        default: false
       node-disk:
         description: template - build the recipe, or publish the disk bundle.lock pins (pinned)
         type: choice
@@ -48,11 +65,41 @@ concurrency:
 
 # secrets: inherit is what lets the called workflows' jobs read lab-write's environment
 # secrets: without it the job deploys to lab-write and gets its variables, but every
-# secrets.* is empty (the first lab mgmt runs). The secrets still sit behind lab-write's
-# required reviewer; lab.yml itself runs in no environment.
+# secrets.* is empty (the first lab mgmt runs). lab-write has no reviewer and takes main only;
+# the gate's lab-approve holds the run's one approval.
 jobs:
+  # The one approval. It names what will run and refuses a plan that can't work, before anyone
+  # approves it; it holds no secrets.
+  gate:
+    runs-on: [self-hosted, dciab-lab]
+    environment: lab-approve
+    permissions:
+      contents: read
+    steps:
+      - name: The stages to run
+        env:
+          TEMPLATE: ${{ inputs.template }}
+          CLUSTER: ${{ inputs.cluster }}
+          MGMT: ${{ inputs.mgmt }}
+          APPLIANCE: ${{ inputs.appliance }}
+          TEMPLATE_NAME: ${{ inputs.template-name }}
+          REPLACE_TEST: ${{ inputs.replace-test }}
+        run: |
+          set -euo pipefail
+          stages=()
+          for s in TEMPLATE CLUSTER MGMT APPLIANCE; do [[ "${!s}" == true ]] && stages+=("${s,,}"); done
+          (( ${#stages[@]} )) || { echo "::error::lab: tick at least one stage"; exit 1; }
+          if [[ "$TEMPLATE" != true && -z "$TEMPLATE_NAME" ]] && [[ "$CLUSTER" == true || "$MGMT" == true ]]; then
+            echo "::error::lab: cluster and mgmt need a template: tick template or set template-name"; exit 1
+          fi
+          if [[ "$REPLACE_TEST" == true && "$TEMPLATE" != true ]]; then
+            echo "::error::lab: replace-test is part of the template stage: tick template"; exit 1
+          fi
+          echo "lab: ${stages[*]}${TEMPLATE_NAME:+ (template $TEMPLATE_NAME)}" | tee -a "$GITHUB_STEP_SUMMARY"
+
   template:
-    if: ${{ contains(fromJSON('["template","all"]'), inputs.run) }}
+    needs: [gate]
+    if: ${{ inputs.template }}
     uses: ./.github/workflows/lab-template.yml
     secrets: inherit
     with:
@@ -60,16 +107,16 @@ jobs:
       replace-test: ${{ inputs.replace-test }}
 
   cluster:
-    needs: [template]
-    if: ${{ !cancelled() && needs.template.result != 'failure' && contains(fromJSON('["cluster","all"]'), inputs.run) }}
+    needs: [gate, template]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.template.result != 'failure' && inputs.cluster }}
     uses: ./.github/workflows/lab-cluster.yml
     secrets: inherit
     with:
       template-name: ${{ needs.template.outputs.template-name || inputs.template-name }}
 
   mgmt:
-    needs: [template, cluster]
-    if: ${{ !cancelled() && needs.template.result != 'failure' && needs.cluster.result != 'failure' && contains(fromJSON('["mgmt","all"]'), inputs.run) }}
+    needs: [gate, template, cluster]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.template.result != 'failure' && needs.cluster.result != 'failure' && inputs.mgmt }}
     uses: ./.github/workflows/lab-mgmt.yml
     secrets: inherit
     with:
@@ -77,7 +124,7 @@ jobs:
       untaint-control-plane: ${{ inputs.untaint-control-plane }}
 
   appliance:
-    needs: [template, cluster, mgmt]
-    if: ${{ !cancelled() && contains(fromJSON('["appliance","all"]'), inputs.run) }}
+    needs: [gate, template, cluster, mgmt]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && inputs.appliance }}
     uses: ./.github/workflows/lab-appliance-boot.yml
     secrets: inherit

@@ -40,22 +40,78 @@ def test_reusable_workflows_run_on_the_lab_in_the_write_environment(name):
 
 def test_entry_chains_the_stages_in_order_without_overlap():
     jobs = load("lab.yml")["jobs"]
-    assert list(jobs) == ["template", "cluster", "mgmt", "appliance"]
+    assert list(jobs) == ["gate", "template", "cluster", "mgmt", "appliance"]
     assert jobs["template"]["uses"] == "./.github/workflows/lab-template.yml"
-    assert jobs["cluster"]["needs"] == ["template"]
-    assert jobs["mgmt"]["needs"] == ["template", "cluster"]
+    assert jobs["template"]["needs"] == ["gate"] and jobs["template"]["if"] == "${{ inputs.template }}"
+    assert jobs["cluster"]["needs"] == ["gate", "template"]
+    assert jobs["mgmt"]["needs"] == ["gate", "template", "cluster"]
     for name in ("cluster", "mgmt"):
         # A stage still runs when an earlier one was skipped (an existing template), not when it failed.
         assert "needs.template.result != 'failure'" in jobs[name]["if"] and "!cancelled()" in jobs[name]["if"]
+        assert f"inputs.{name}" in jobs[name]["if"]
         assert "inputs.template-name" in jobs[name]["with"]["template-name"]
     # The appliance needs no template, but shares the lab's addresses: after the others, whatever
     # their result (#247).
     a = jobs["appliance"]
     assert a["uses"] == "./.github/workflows/lab-appliance-boot.yml" and a["secrets"] == "inherit"
-    assert a["needs"] == ["template", "cluster", "mgmt"] and "!cancelled()" in a["if"]
-    assert '["appliance","all"]' in a["if"] and "failure" not in a["if"]
-    options = load("lab.yml")[True]["workflow_dispatch"]["inputs"]["run"]["options"]
-    assert options == ["template", "cluster", "mgmt", "appliance", "all"]
+    assert a["needs"] == ["gate", "template", "cluster", "mgmt"] and "!cancelled()" in a["if"]
+    assert "inputs.appliance" in a["if"] and "failure" not in a["if"]
+    inputs = load("lab.yml")[True]["workflow_dispatch"]["inputs"]
+    assert "run" not in inputs
+    for stage in ("template", "cluster", "mgmt", "appliance"):
+        assert inputs[stage]["type"] == "boolean" and inputs[stage]["default"] is False
+
+
+def test_one_approval_per_run_and_no_way_around_the_gate():
+    """lab-approve holds the run's one approval; lab-write (the secrets) has no reviewer, so
+    nothing may reach it but the stages behind the gate."""
+    jobs = load("lab.yml")["jobs"]
+    gate = jobs["gate"]
+    assert gate["environment"] == "lab-approve" and gate["runs-on"] == ["self-hosted", "dciab-lab"]
+    assert "secrets" not in gate and gate["permissions"] == {"contents": "read"}
+    assert all(not str(v).startswith("${{ secrets") for v in gate["steps"][0].get("env", {}).values())
+    for name, job in jobs.items():
+        if name == "gate":
+            continue
+        assert "gate" in job["needs"], name
+        # cancelled() aside, a job with a status function in its if must still require the gate.
+        if "cancelled()" in job["if"] or "always()" in job["if"]:
+            assert "needs.gate.result == 'success'" in job["if"], name
+    # Every job that deploys to lab-write lives in a workflow only lab.yml can call.
+    callers = {job["uses"].rsplit("/", 1)[1] for job in jobs.values() if "uses" in job}
+    users = set()
+    for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+        doc = yaml.safe_load(path.read_text())
+        for job in (doc.get("jobs") or {}).values():
+            env = job.get("environment")
+            if (env.get("name") if isinstance(env, dict) else env) == "lab-write":
+                users.add(path.name)
+                assert set(doc[True]) == {"workflow_call"}, f"{path.name} reaches lab-write without the gate"
+            assert "lab-approve" != (env.get("name") if isinstance(env, dict) else env) or path.name == "lab.yml"
+    assert users == callers == {"lab-template.yml", "lab-cluster.yml", "lab-mgmt.yml", "lab-appliance-boot.yml"}
+    for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+        if path.name == "lab.yml":
+            continue
+        for job in (yaml.safe_load(path.read_text()).get("jobs") or {}).values():
+            assert job.get("uses", "").rsplit("/", 1)[-1] not in callers, f"{path.name} calls a lab stage"
+
+
+def test_the_gate_refuses_a_plan_that_cannot_run(tmp_path):
+    run = load("lab.yml")["jobs"]["gate"]["steps"][0]["run"]
+
+    def gate(**inputs):
+        env = {"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+               "TEMPLATE": "false", "CLUSTER": "false", "MGMT": "false", "APPLIANCE": "false",
+               "TEMPLATE_NAME": "", "REPLACE_TEST": "false"}
+        env.update(inputs)
+        return subprocess.run(["bash", "-c", run], env=env, capture_output=True, text=True)
+
+    assert "tick at least one stage" in gate().stdout
+    assert "need a template" in gate(MGMT="true").stdout
+    assert "replace-test is part of the template stage" in gate(APPLIANCE="true", REPLACE_TEST="true").stdout
+    ok = gate(MGMT="true", TEMPLATE_NAME="dciab-node-x", APPLIANCE="true")
+    assert ok.returncode == 0 and "lab: mgmt appliance (template dciab-node-x)" in ok.stdout
+    assert gate(TEMPLATE="true", CLUSTER="true", MGMT="true").returncode == 0
 
 
 def test_cleanup_always_runs_and_nothing_interpolates_inputs_into_scripts():
