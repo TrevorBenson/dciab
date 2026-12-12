@@ -3608,7 +3608,7 @@ def test_lab_mgmt_prints_diagnostics_before_clean_up():
     steps = yaml.safe_load((ROOT / ".github/workflows/lab-mgmt.yml").read_text())["jobs"]["mgmt"]["steps"]
     runs = [s.get("run", "") for s in steps]
     diag = runs.index("hack/lab/mgmt.sh diagnostics")
-    assert steps[diag]["if"] == "failure()" and steps[diag]["timeout-minutes"] <= 15
+    assert steps[diag]["if"] == "failure()" and steps[diag]["timeout-minutes"] <= 20
     assert diag < runs.index("hack/lab/mgmt.sh down")
     text = (ROOT / "hack/lab/mgmt.sh").read_text()
     assert "diagnostics) diagnostics ;;" in text
@@ -3620,3 +3620,56 @@ def test_lab_mgmt_prints_diagnostics_before_clean_up():
             assert "--request-timeout" in line, line
     assert "curl -sk --connect-timeout" in body and "--max-time" in body
     assert 'mktemp -p "$LAB_DIR"' in body and 'rm -f "$tmp"' in body
+
+
+def _node_diagnostics(tmp_path, rows, agent='{"pid":7}', status='{"exited":1,"out-data":"status: running\\n"}'):
+    """node_diagnostics with the cluster, the Proxmox API and SSH stubbed."""
+    text = (ROOT / "hack/lab/mgmt.sh").read_text()
+    script = text[text.index("NODE_SCRIPT='"):text.index("'\n", text.index("NODE_SCRIPT='") + 13) + 2]
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "ssh").write_text("#!/bin/bash\ncat >/dev/null\necho \"ssh $*\"\necho 'kubeadm join x --token abc.def --certificate-key 123'\necho '[bootstrap-token] Using token: zzz.yyy'\n")
+    (stub / "sleep").write_text("#!/bin/bash\necho \"sleep $*\" >&2\n")
+    for f in ("ssh", "sleep"):
+        (stub / f).chmod(0o755)
+    body = f"""set -euo pipefail
+LAB_DIR={tmp_path}; STATE={tmp_path}
+{script}
+lab_get() {{ echo pve1; }}
+pve_init() {{ :; }}
+sudo() {{ if [[ "$1" == test ]]; then [[ "$3" == *bootstrap.kubeconfig ]]; else "$@"; fi; }}
+sk() {{ printf '%s' "$ROWS_JSON"; }}
+pve() {{ case "$1" in POST) printf '%s' "$AGENT";; GET) printf '%s' "$STATUS";; esac; }}
+{_functions_in("mgmt.sh", "guest_run", "node_ssh", "node_rows", "node_diagnostics")}
+node_diagnostics
+echo "rc=$?"
+"""
+    env = {"PATH": f"{stub}:/usr/bin:/bin", "ROWS_JSON": json.dumps({"items": rows}), "AGENT": agent, "STATUS": status}
+    return subprocess.run(["bash", "-c", body], env=env, capture_output=True, text=True)
+
+
+def test_node_diagnostics_asks_each_machine_and_masks_join_secrets(tmp_path):
+    old = "2020-01-01T00:00:00Z"
+    rows = [{"metadata": {"name": "mgmt-a", "creationTimestamp": old}, "spec": {"virtualMachineID": 9101},
+             "status": {"addresses": [{"type": "InternalIP", "address": "10.186.0.11"}]}},
+            {"metadata": {"name": "mgmt-b", "creationTimestamp": old}, "spec": {}}]
+    r = _node_diagnostics(tmp_path, rows)
+    assert r.returncode == 0 and "rc=0" in r.stdout, r.stderr
+    assert "== mgmt-a (VM 9101, 10.186.0.11" in r.stdout and "status: running" in r.stdout
+    assert "dciab@10.186.0.11 sudo bash -s" in r.stdout
+    assert "zzz.yyy" not in r.stdout and "Using token: <masked>" in r.stdout
+    assert "abc.def" not in r.stdout and "--token <masked>" in r.stdout and "--certificate-key <masked>" in r.stdout
+    assert "== mgmt-b (VM none yet, no address yet" in r.stdout
+    assert "sleep" not in r.stderr   # old machines: no wait
+
+
+def test_node_diagnostics_waits_for_a_young_machine_and_never_fails(tmp_path):
+    import datetime
+    young = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [{"metadata": {"name": "mgmt-c", "creationTimestamp": young}, "spec": {"virtualMachineID": 9102}}]
+    r = _node_diagnostics(tmp_path, rows, agent="QEMU guest agent is not running")
+    assert r.returncode == 0 and "rc=0" in r.stdout, r.stderr
+    assert "waiting 4" in r.stdout and "sleep 4" in r.stderr
+    assert "guest agent on 9102: QEMU guest agent is not running" in r.stdout
+    (tmp_path / "none").mkdir()
+    assert "MGMT's machines: none to ask" in _node_diagnostics(tmp_path / "none", []).stdout
