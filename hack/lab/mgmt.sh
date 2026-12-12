@@ -419,7 +419,8 @@ echo "--- images"; crictl images 2>&1 | head -20
 node_ssh() {
   timeout --kill-after=10 90 ssh -i "$LAB_DIR/admin-key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes "dciab@$1" sudo bash -s 2>&1 <<<"$NODE_SCRIPT" \
-    | sed -E 's/(--token|--discovery-token-ca-cert-hash|--certificate-key)[ =][^ ]+/\1 <masked>/g' || true
+    | sed -E -e 's/(--token|--discovery-token-ca-cert-hash|--certificate-key)[ =][^ ]+/\1 <masked>/g' \
+        -e 's/(Using token:) *[^ ]+/\1 <masked>/g' || true
 }
 
 # The machines, as name, creation time, VM ID and address (tab-separated; a field may be empty),
@@ -460,8 +461,10 @@ node_diagnostics() {
       sleep $(( 480 - youngest ))
       rows="$(node_rows)"
     fi
+    local budget=$(( SECONDS + 540 ))   # with the wait, inside the step's 20 minutes
     while IFS=$'\t' read -r name created vmid ip; do
       [[ -n "$name" ]] || continue
+      (( SECONDS < budget )) || { echo "== $name: skipped (out of time)"; continue; }
       echo "== $name (VM ${vmid:-none yet}, ${ip:-no address yet}, created $created)"
       [[ -n "$vmid" ]] && guest_run "$vmid" cloud-init status --long
       [[ -n "$ip" ]] && node_ssh "$ip"

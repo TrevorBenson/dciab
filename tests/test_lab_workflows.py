@@ -3628,7 +3628,7 @@ def _node_diagnostics(tmp_path, rows, agent='{"pid":7}', status='{"exited":1,"ou
     script = text[text.index("NODE_SCRIPT='"):text.index("'\n", text.index("NODE_SCRIPT='") + 13) + 2]
     stub = tmp_path / "bin"
     stub.mkdir()
-    (stub / "ssh").write_text("#!/bin/bash\ncat >/dev/null\necho \"ssh $*\"\necho 'kubeadm join x --token abc.def --certificate-key 123'\n")
+    (stub / "ssh").write_text("#!/bin/bash\ncat >/dev/null\necho \"ssh $*\"\necho 'kubeadm join x --token abc.def --certificate-key 123'\necho '[bootstrap-token] Using token: zzz.yyy'\n")
     (stub / "sleep").write_text("#!/bin/bash\necho \"sleep $*\" >&2\n")
     for f in ("ssh", "sleep"):
         (stub / f).chmod(0o755)
@@ -3657,6 +3657,7 @@ def test_node_diagnostics_asks_each_machine_and_masks_join_secrets(tmp_path):
     assert r.returncode == 0 and "rc=0" in r.stdout, r.stderr
     assert "== mgmt-a (VM 9101, 10.186.0.11" in r.stdout and "status: running" in r.stdout
     assert "dciab@10.186.0.11 sudo bash -s" in r.stdout
+    assert "zzz.yyy" not in r.stdout and "Using token: <masked>" in r.stdout
     assert "abc.def" not in r.stdout and "--token <masked>" in r.stdout and "--certificate-key <masked>" in r.stdout
     assert "== mgmt-b (VM none yet, no address yet" in r.stdout
     assert "sleep" not in r.stderr   # old machines: no wait
