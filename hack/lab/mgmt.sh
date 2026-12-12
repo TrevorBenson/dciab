@@ -380,31 +380,35 @@ rerun() {
 # no CAPMOX ran and EARLIER_FAILED=1 (the workflow sets it when a step before this one failed).
 # A lookup or a log read that fails fails the check, after every saved log has been scanned.
 
-# guest_run VMID SCRIPT: SCRIPT as root inside VMID through the guest agent (the publisher token
-# holds VM.GuestAgent.Unrestricted on /vms, as CAPMOX's does). Prints its output; never fails.
+# guest_run VMID ARG...: a command inside VMID through the guest agent (the publisher token holds
+# VM.GuestAgent.Unrestricted on /vms, as CAPMOX's does). The agent runs in its own SELinux domain,
+# which allows cloud-init status (images/node-bootc's module) and little else: logs, ip and
+# crictl come over SSH instead. Prints the output, or why there is none; never fails; about a
+# minute at most.
 guest_run() {
-  local vmid="$1" script="$2" pid st _
-  pid="$(pve POST "/nodes/$PVE_NODE/qemu/$vmid/agent/exec" --data-urlencode command=bash \
-    --data-urlencode command=-c --data-urlencode "command=$script" 2>&1 | jq -r '.pid // empty' 2>/dev/null)" || true
-  [[ -n "$pid" ]] || { echo "guest agent on $vmid: no answer"; return 0; }
-  for _ in $(seq 1 45); do
-    st="$(pve GET "/nodes/$PVE_NODE/qemu/$vmid/agent/exec-status?pid=$pid" 2>/dev/null)" || st=""
+  local vmid="$1" args=() out pid st deadline a; shift
+  for a in "$@"; do args+=(--data-urlencode "command=$a"); done
+  out="$(PVE_MAX_TIME=15 pve POST "/nodes/$PVE_NODE/qemu/$vmid/agent/exec" "${args[@]}" 2>&1)" || true
+  pid="$(jq -r '.pid // empty' <<<"$out" 2>/dev/null)" || pid=""
+  [[ -n "$pid" ]] || { echo "guest agent on $vmid: ${out:0:300}"; return 0; }
+  deadline=$(( SECONDS + 60 ))
+  while (( SECONDS < deadline )); do
+    st="$(PVE_MAX_TIME=15 pve GET "/nodes/$PVE_NODE/qemu/$vmid/agent/exec-status?pid=$pid" 2>/dev/null)" || st=""
     if [[ "$(jq -r '.exited // 0' <<<"$st" 2>/dev/null)" == 1 ]]; then
       jq -r '(."out-data" // "") + (."err-data" // "")' <<<"$st" 2>/dev/null || true
       return 0
     fi
     sleep 2
   done
-  echo "guest agent on $vmid: the command didn't finish in 90s"
+  echo "guest agent on $vmid: the command didn't finish in 60s"
 }
 
-# What MGMT's machines say about themselves: cloud-init, kubeadm, the kubelet and CRI-O, the
-# network. KCP replaces a machine that has no Node after its startup timeout, so a failed run
-# often ends with a fresh one: wait until the youngest is 8 minutes old (well past a good
-# kubeadm init) before asking it (lab run 49027852309: one 2 minutes old, nothing to read).
+# What MGMT's machines say about themselves, over SSH as the site's initial admin (dciab, with
+# $LAB_DIR/admin-key; the runner is on the offline VNet with them). Join tokens are masked: the
+# job log is public.
 NODE_SCRIPT='
 echo "--- cloud-init"; cloud-init status --long 2>&1
-echo "--- cloud-init-output.log (last 60)"; tail -n 60 /var/log/cloud-init-output.log 2>&1
+echo "--- cloud-init-output.log (last 80)"; tail -n 80 /var/log/cloud-init-output.log 2>&1
 echo "--- network"; ip -br addr; ip route; cat /etc/resolv.conf
 echo "--- units"; systemctl is-active crio kubelet 2>&1; systemctl --failed --no-legend 2>&1
 echo "--- kubelet (last 40)"; journalctl -u kubelet --no-pager -n 40 2>&1
@@ -412,26 +416,55 @@ echo "--- crio (last 30)"; journalctl -u crio --no-pager -n 30 2>&1
 echo "--- containers"; crictl ps -a 2>&1 | head -20
 echo "--- images"; crictl images 2>&1 | head -20
 '
+node_ssh() {
+  timeout --kill-after=10 90 ssh -i "$LAB_DIR/admin-key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes "dciab@$1" sudo bash -s 2>&1 <<<"$NODE_SCRIPT" \
+    | sed -E 's/(--token|--discovery-token-ca-cert-hash|--certificate-key)[ =][^ ]+/\1 <masked>/g' || true
+}
+
+# The machines, as name, creation time, VM ID and address (tab-separated; a field may be empty),
+# from whichever cluster holds them: the bootstrap cluster until the move, MGMT after it.
+node_rows() {
+  local where
+  for where in bootstrap mgmt; do
+    sudo test -s "$STATE/$where.kubeconfig" || continue
+    sk "$where" --request-timeout=30s -n cluster-mgmt get proxmoxmachines -o json 2>/dev/null | python3 -c 'import json, sys
+items = json.load(sys.stdin)["items"]
+for o in items:
+    ips = [a.get("address", "") for a in (o.get("status") or {}).get("addresses") or [] if a.get("type") == "InternalIP"]
+    print("\t".join([o["metadata"]["name"], o["metadata"]["creationTimestamp"],
+                     str((o.get("spec") or {}).get("virtualMachineID") or ""), (ips or [""])[0]]))
+sys.exit(0 if items else 1)' 2>/dev/null && return 0
+  done
+  return 0
+}
+
+# KCP replaces a machine that has no Node after its startup timeout, so a failed run often ends
+# with a fresh one: wait until the youngest is 8 minutes old (well past a good kubeadm init)
+# before asking (lab run 49027852309: one 2 minutes old, nothing to read). KCP may still replace
+# one during the wait; the list is read again after it.
 node_diagnostics() {
   export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)" || return 0
   (
     pve_init || exit 0   # a subshell: pve_init's lab_die stays in it
-    local rows vmid created age youngest=999999 name
-    rows="$(sk bootstrap --request-timeout=30s -n cluster-mgmt get proxmoxmachines -o jsonpath='{range .items[*]}{.metadata.name} {.spec.virtualMachineID} {.metadata.creationTimestamp}{"\n"}{end}' 2>/dev/null)" || rows=""
+    local rows name created vmid ip t age youngest=999999
+    rows="$(node_rows)"
     [[ -n "$rows" ]] || { echo "== MGMT's machines: none to ask"; exit 0; }
-    while read -r name vmid created; do
-      age=$(( $(date +%s) - $(date -d "$created" +%s) ))
-      (( age < youngest )) && youngest=$age
+    while IFS=$'\t' read -r name created vmid ip; do
+      t="$(date -d "$created" +%s 2>/dev/null)" || continue
+      age=$(( $(date +%s) - t ))
+      if (( age < youngest )); then youngest=$age; fi
     done <<<"$rows"
     if (( youngest < 480 )); then
       echo "== MGMT's machines: the youngest is ${youngest}s old; waiting $(( 480 - youngest ))s"
       sleep $(( 480 - youngest ))
-      rows="$(sk bootstrap --request-timeout=30s -n cluster-mgmt get proxmoxmachines -o jsonpath='{range .items[*]}{.metadata.name} {.spec.virtualMachineID} {.metadata.creationTimestamp}{"\n"}{end}' 2>/dev/null)" || rows=""
+      rows="$(node_rows)"
     fi
-    while read -r name vmid created; do
-      [[ -n "$vmid" ]] || { echo "== $name: no VM yet"; continue; }
-      echo "== $name (VM $vmid, created $created)"
-      guest_run "$vmid" "$NODE_SCRIPT"
+    while IFS=$'\t' read -r name created vmid ip; do
+      [[ -n "$name" ]] || continue
+      echo "== $name (VM ${vmid:-none yet}, ${ip:-no address yet}, created $created)"
+      [[ -n "$vmid" ]] && guest_run "$vmid" cloud-init status --long
+      [[ -n "$ip" ]] && node_ssh "$ip"
     done <<<"$rows"
   ) || true
 }
