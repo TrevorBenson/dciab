@@ -3608,7 +3608,7 @@ def test_lab_mgmt_prints_diagnostics_before_clean_up():
     steps = yaml.safe_load((ROOT / ".github/workflows/lab-mgmt.yml").read_text())["jobs"]["mgmt"]["steps"]
     runs = [s.get("run", "") for s in steps]
     diag = runs.index("hack/lab/mgmt.sh diagnostics")
-    assert steps[diag]["if"] == "failure()" and steps[diag]["timeout-minutes"] <= 15
+    assert steps[diag]["if"] == "failure()" and steps[diag]["timeout-minutes"] <= 20
     assert diag < runs.index("hack/lab/mgmt.sh down")
     text = (ROOT / "hack/lab/mgmt.sh").read_text()
     assert "diagnostics) diagnostics ;;" in text

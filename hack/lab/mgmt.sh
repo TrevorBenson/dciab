@@ -380,6 +380,62 @@ rerun() {
 # no CAPMOX ran and EARLIER_FAILED=1 (the workflow sets it when a step before this one failed).
 # A lookup or a log read that fails fails the check, after every saved log has been scanned.
 
+# guest_run VMID SCRIPT: SCRIPT as root inside VMID through the guest agent (the publisher token
+# holds VM.GuestAgent.Unrestricted on /vms, as CAPMOX's does). Prints its output; never fails.
+guest_run() {
+  local vmid="$1" script="$2" pid st _
+  pid="$(pve POST "/nodes/$PVE_NODE/qemu/$vmid/agent/exec" --data-urlencode command=bash \
+    --data-urlencode command=-c --data-urlencode "command=$script" 2>&1 | jq -r '.pid // empty' 2>/dev/null)" || true
+  [[ -n "$pid" ]] || { echo "guest agent on $vmid: no answer"; return 0; }
+  for _ in $(seq 1 45); do
+    st="$(pve GET "/nodes/$PVE_NODE/qemu/$vmid/agent/exec-status?pid=$pid" 2>/dev/null)" || st=""
+    if [[ "$(jq -r '.exited // 0' <<<"$st" 2>/dev/null)" == 1 ]]; then
+      jq -r '(."out-data" // "") + (."err-data" // "")' <<<"$st" 2>/dev/null || true
+      return 0
+    fi
+    sleep 2
+  done
+  echo "guest agent on $vmid: the command didn't finish in 90s"
+}
+
+# What MGMT's machines say about themselves: cloud-init, kubeadm, the kubelet and CRI-O, the
+# network. KCP replaces a machine that has no Node after its startup timeout, so a failed run
+# often ends with a fresh one: wait until the youngest is 8 minutes old (well past a good
+# kubeadm init) before asking it (lab run 49027852309: one 2 minutes old, nothing to read).
+NODE_SCRIPT='
+echo "--- cloud-init"; cloud-init status --long 2>&1
+echo "--- cloud-init-output.log (last 60)"; tail -n 60 /var/log/cloud-init-output.log 2>&1
+echo "--- network"; ip -br addr; ip route; cat /etc/resolv.conf
+echo "--- units"; systemctl is-active crio kubelet 2>&1; systemctl --failed --no-legend 2>&1
+echo "--- kubelet (last 40)"; journalctl -u kubelet --no-pager -n 40 2>&1
+echo "--- crio (last 30)"; journalctl -u crio --no-pager -n 30 2>&1
+echo "--- containers"; crictl ps -a 2>&1 | head -20
+echo "--- images"; crictl images 2>&1 | head -20
+'
+node_diagnostics() {
+  export PVE_NODE; PVE_NODE="$(lab_get proxmox.node)" || return 0
+  (
+    pve_init || exit 0   # a subshell: pve_init's lab_die stays in it
+    local rows vmid created age youngest=999999 name
+    rows="$(sk bootstrap --request-timeout=30s -n cluster-mgmt get proxmoxmachines -o jsonpath='{range .items[*]}{.metadata.name} {.spec.virtualMachineID} {.metadata.creationTimestamp}{"\n"}{end}' 2>/dev/null)" || rows=""
+    [[ -n "$rows" ]] || { echo "== MGMT's machines: none to ask"; exit 0; }
+    while read -r name vmid created; do
+      age=$(( $(date +%s) - $(date -d "$created" +%s) ))
+      (( age < youngest )) && youngest=$age
+    done <<<"$rows"
+    if (( youngest < 480 )); then
+      echo "== MGMT's machines: the youngest is ${youngest}s old; waiting $(( 480 - youngest ))s"
+      sleep $(( 480 - youngest ))
+      rows="$(sk bootstrap --request-timeout=30s -n cluster-mgmt get proxmoxmachines -o jsonpath='{range .items[*]}{.metadata.name} {.spec.virtualMachineID} {.metadata.creationTimestamp}{"\n"}{end}' 2>/dev/null)" || rows=""
+    fi
+    while read -r name vmid created; do
+      [[ -n "$vmid" ]] || { echo "== $name: no VM yet"; continue; }
+      echo "== $name (VM $vmid, created $created)"
+      guest_run "$vmid" "$NODE_SCRIPT"
+    done <<<"$rows"
+  ) || true
+}
+
 # After a failed step, before Clean up deletes the evidence: where the cluster stands, why, and
 # the controllers' logs, on whichever cluster holds it (lab run 48952003959 timed out waiting for
 # ControlPlaneInitialized with nothing to show why).
@@ -426,6 +482,7 @@ for o in json.load(sys.stdin)["items"]:
     fi
     rm -f "$tmp"
   done
+  node_diagnostics
 }
 
 # save_capmox_logs WHERE TAG: CAPMOX's current and previous container logs on WHERE, to
