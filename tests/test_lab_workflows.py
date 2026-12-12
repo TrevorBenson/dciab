@@ -3517,3 +3517,16 @@ def test_appliance_ausearch_reads_the_logs_not_the_piped_script():
     body = _appliance_function("no_denials")
     assert "<no matches>" in body and "systemctl is-active --quiet auditd" in body
     assert "|| true" not in body.split("journal=")[0]
+
+
+def test_lab_mgmt_prints_diagnostics_before_clean_up():
+    """A failed mgmt run must show where the clusters stood before down deletes them (lab run
+    48952003959: ControlPlaneInitialized timed out with nothing to show why)."""
+    import yaml
+    steps = yaml.safe_load((ROOT / ".github/workflows/lab-mgmt.yml").read_text())["jobs"]["mgmt"]["steps"]
+    names = [s.get("run", "") for s in steps]
+    diag = names.index("hack/lab/mgmt.sh diagnostics")
+    assert steps[diag]["if"] == "failure()"
+    assert diag < names.index("hack/lab/mgmt.sh down")
+    text = (ROOT / "hack/lab/mgmt.sh").read_text()
+    assert "diagnostics) diagnostics ;;" in text

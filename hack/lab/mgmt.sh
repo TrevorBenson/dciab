@@ -382,6 +382,50 @@ rerun() {
 # save_capmox_logs WHERE TAG: CAPMOX's current and previous container logs on WHERE, to
 # $LAB_DIR/capmox-WHERE-TAG.log. Returns 2 when WHERE has no kubeconfig or no CAPMOX
 # controller, 1 when the lookup or the log read fails. Each request is bounded.
+# After a failed step, before Clean up deletes the evidence: where the cluster stands, why, and
+# the controllers' logs, on whichever cluster holds it (lab run 48952003959 timed out waiting for
+# ControlPlaneInitialized with nothing to show why).
+diagnostics() {
+  local where tmp vip
+  for where in bootstrap mgmt; do
+    sudo test -s "$STATE/$where.kubeconfig" || { echo "== $where: no kubeconfig"; continue; }
+    echo "== $where: Cluster API objects"
+    sk "$where" --request-timeout=30s get cluster,kcp,md,machines,proxmoxmachines,proxmoxclusters -A -o wide 2>&1 || true
+    [[ -n "$(sk "$where" --request-timeout=30s get clusters -A --no-headers 2>/dev/null)" ]] || continue
+    echo "== $where: conditions that aren't True"
+    sk "$where" --request-timeout=30s get cluster,kcp,machines,proxmoxmachines,proxmoxclusters -A -o json 2>/dev/null \
+      | python3 -c 'import json, sys
+for o in json.load(sys.stdin)["items"]:
+    name = o["kind"] + "/" + o["metadata"]["name"]
+    for c in (o.get("status") or {}).get("conditions") or []:
+        if c.get("status") != "True":
+            print("%s: %s=%s %s: %s" % (name, c.get("type"), c.get("status"), c.get("reason", ""), c.get("message", "")))' || true
+    echo "== $where: recent events"
+    sk "$where" --request-timeout=30s get events -A --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+    local ns deploy ns_deploy
+    for ns_deploy in capmox-system/capmox-controller-manager capi-system/capi-controller-manager \
+        capi-kubeadm-control-plane-system/capi-kubeadm-control-plane-controller-manager \
+        capi-kubeadm-bootstrap-system/capi-kubeadm-bootstrap-controller-manager; do
+      ns=${ns_deploy%/*}; deploy=${ns_deploy#*/}
+      echo "== $where: $deploy (last 80 lines)"
+      sk "$where" --request-timeout=60s -n "$ns" logs "deploy/$deploy" --all-containers --tail=80 2>&1 || true
+    done
+    # The workload cluster, once kubeadm wrote its kubeconfig: is the API at the VIP up, and the nodes?
+    vip="$(sk "$where" --request-timeout=30s -n cluster-mgmt get cluster mgmt -o jsonpath='{.spec.controlPlaneEndpoint.host}' 2>/dev/null || true)"
+    if [[ -n "$vip" ]]; then
+      echo "== the VIP $vip: /readyz from this host"
+      curl -sk --connect-timeout 5 --max-time 10 -w ' (HTTP %{http_code})\n' "https://$vip:6443/readyz" 2>&1 || echo "no answer"
+    fi
+    tmp="$(mktemp)"
+    if sk "$where" --request-timeout=30s -n cluster-mgmt get secret mgmt-kubeconfig -o jsonpath='{.data.value}' 2>/dev/null | base64 -d > "$tmp" && [[ -s "$tmp" ]]; then
+      echo "== MGMT: nodes and pods that aren't Running"
+      kubectl --kubeconfig "$tmp" --request-timeout=20s get nodes -o wide 2>&1 || true
+      kubectl --kubeconfig "$tmp" --request-timeout=20s get pods -A --field-selector=status.phase!=Running 2>&1 || true
+    fi
+    rm -f "$tmp"
+  done
+}
+
 save_capmox_logs() {
   local where=$1 log="$LAB_DIR/capmox-$1-$2.log" found
   sudo test -s "$STATE/$where.kubeconfig" || return 2
@@ -512,6 +556,6 @@ leftovers() {
 
 case "${1:-}" in
   vnet) vnet ;; payload) payload ;; config) shift; config "$@" ;; token) token ;; seed) seed ;; mgmt) mgmt ;;
-  checks) checks ;; egress) egress ;; rerun) rerun ;; denials) denials ;; down) down ;; leftovers) leftovers ;;
+  checks) checks ;; diagnostics) diagnostics ;; egress) egress ;; rerun) rerun ;; denials) denials ;; down) down ;; leftovers) leftovers ;;
   *) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
