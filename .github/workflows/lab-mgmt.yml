@@ -90,6 +90,11 @@ jobs:
         run: hack/lab/mgmt.sh egress
       - name: dciab mgmt again changes nothing
         run: hack/lab/mgmt.sh rerun
+      # Before Clean up deletes the clusters: where they stand and the controllers' logs.
+      - name: Diagnostics after a failure
+        if: failure()
+        timeout-minutes: 10
+        run: hack/lab/mgmt.sh diagnostics
       # Also after a failed step: a hidden internet dependency usually fails seed or mgmt first,
       # and this names it.
       - name: "Offline: seed, mgmt and their containers reached nothing outside the lab"

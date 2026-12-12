@@ -3517,3 +3517,23 @@ def test_appliance_ausearch_reads_the_logs_not_the_piped_script():
     body = _appliance_function("no_denials")
     assert "<no matches>" in body and "systemctl is-active --quiet auditd" in body
     assert "|| true" not in body.split("journal=")[0]
+
+
+def test_lab_mgmt_prints_diagnostics_before_clean_up():
+    """A failed mgmt run must show where the clusters stood before down deletes them (lab run
+    48952003959: ControlPlaneInitialized timed out with nothing to show why)."""
+    steps = yaml.safe_load((ROOT / ".github/workflows/lab-mgmt.yml").read_text())["jobs"]["mgmt"]["steps"]
+    runs = [s.get("run", "") for s in steps]
+    diag = runs.index("hack/lab/mgmt.sh diagnostics")
+    assert steps[diag]["if"] == "failure()" and steps[diag]["timeout-minutes"] <= 15
+    assert diag < runs.index("hack/lab/mgmt.sh down")
+    text = (ROOT / "hack/lab/mgmt.sh").read_text()
+    assert "diagnostics) diagnostics ;;" in text
+    body = text[text.index("\ndiagnostics() {"):]
+    body = body[:body.index("\n}\n")]
+    # It can't fail the job or hang it: every cluster call is bounded and tolerated.
+    for line in body.splitlines():
+        if re.search(r"(^|[\s(])(sk|kubectl) ", line):
+            assert "--request-timeout" in line, line
+    assert "curl -sk --connect-timeout" in body and "--max-time" in body
+    assert 'mktemp -p "$LAB_DIR"' in body and 'rm -f "$tmp"' in body
