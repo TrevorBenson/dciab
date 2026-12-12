@@ -186,7 +186,7 @@ Every environment deploys from `main` only. Nothing here uses SSH to a Proxmox h
 
 ### One approval per run
 
-`lab.yml`'s first job, `gate`, deploys to `lab-approve`, the only environment with a required reviewer. It prints the stages it will run and refuses a plan that can't work (nothing ticked; `cluster` or `mgmt` with no template ticked and no `template-name`; `replace-test` without `template`) before anyone approves it. The stages deploy to `lab-write`, which holds the secrets and has no reviewer, and each one needs `gate`. `tests/test_lab_workflows.py` keeps it that way: only `lab.yml` deploys to `lab-approve`; every job that deploys to `lab-write` is in a `workflow_call`-only workflow that only `lab.yml` calls; and every stage there needs the gate.
+`lab.yml` runs `plan` first, on a hosted runner with no environment or secrets. It prints the stages it will run and refuses a plan that can't work: nothing ticked; `cluster` or `mgmt` with no template ticked and no `template-name`; `template-name` with `template` ticked; `replace-test` without `template`. Then `gate` deploys to `lab-approve`, the only environment with a required reviewer; the run's name in the approval list shows the plan (`lab: mgmt appliance (dciab-node-…)`). The stages deploy to `lab-write`, which holds the secrets and has no reviewer, and each one needs `gate`. `tests/test_lab_workflows.py` keeps it that way: only `lab.yml` deploys to `lab-approve`; every job that deploys to `lab-write` is in a `workflow_call`-only workflow that only `lab.yml` calls, by its local path; environments are named plainly, not by expressions; and every stage needs the gate's success, with no `||` in its condition.
 
 Settings, under Settings, Environments:
 
@@ -196,7 +196,7 @@ Settings, under Settings, Environments:
 What this trades away. Before, `lab-write`'s reviewer stopped anything that reached the tokens, whatever started it. Now the gate does, and two routes skip it:
 
 - **A workflow merged to `main`** that deploys to `lab-write` without the gate would get the tokens unapproved. The test catches that by mistake, not on purpose, and `main` takes no required review today. To close it, require your review for PRs that touch `.github/workflows/**` (a ruleset rule scoped to those paths).
-- **Re-running failed jobs** reuses the gate's approval: GitHub doesn't re-run a successful `gate`. To retry a stage with a fresh approval, start a new run with that stage ticked.
+- **Re-running failed jobs** (or one job) reuses the gate's approval: GitHub doesn't re-run a successful `gate`. Anyone with write access can do that for 30 days after the run, and the re-run uses that run's commit, which may be older than `main`. To retry a stage, start a new run with that stage ticked; "Re-run all jobs" asks for approval again.
 
 The tokens reach only pve1, with the privileges listed below.
 
@@ -269,6 +269,6 @@ To run a script by hand, save the variable's value to a file and export `LAB_NET
 
 ## Not done yet
 
-- A scheduled **janitor** workflow for what a cancelled job leaves (CI VMs, `user-data-*.iso`). `cluster.sh sweep` covers lab01; a scheduled run needs an environment without reviewers.
+- A scheduled **janitor** workflow for what a cancelled job leaves (CI VMs, `user-data-*.iso`). `cluster.sh sweep` covers lab01; a scheduled run can't go through the gate (see the scheduled run below).
 - A scheduled run: it would need a way past the gate (or its own environment), which the gate test refuses today.
 - The `untaint-control-plane` input on `lab.yml` and `lab-mgmt.yml` is a workaround for issue #112 (a worker-less MGMT can't schedule cert-manager). It is off by default so CI shows the failure.

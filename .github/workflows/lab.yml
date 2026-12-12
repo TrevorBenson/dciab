@@ -15,10 +15,13 @@ name: lab
 # service IPs). One lab, one set of addresses: the concurrency group serializes whole runs, and
 # the stages never overlap.
 #
-# One approval per run: the gate job deploys to lab-approve, the only environment with a
-# required reviewer. The stages deploy to lab-write (the secrets; main only, no reviewer), and
-# every one of them needs the gate. Re-running a failed stage reuses the gate's approval, so
-# start a new run instead (hack/lab/README.md, "One approval per run").
+# One approval per run: the plan job checks the ticked stages (no environment, no secrets), then
+# the gate job deploys to lab-approve, the only environment with a required reviewer; the run's
+# name shows the plan in the approval list. The stages deploy to lab-write (the secrets; main
+# only, no reviewer), and every one of them needs the gate. Re-running a failed stage reuses the
+# gate's approval, so start a new run instead (hack/lab/README.md, "One approval per run").
+run-name: "lab:${{ inputs.template && ' template' || '' }}${{ inputs.cluster && ' cluster' || '' }}${{ inputs.mgmt && ' mgmt' || '' }}${{ inputs.appliance && ' appliance' || '' }}${{ inputs.template-name && format(' ({0})', inputs.template-name) || '' }}"
+
 on:
   workflow_dispatch:
     inputs:
@@ -68,11 +71,10 @@ concurrency:
 # secrets.* is empty (the first lab mgmt runs). lab-write has no reviewer and takes main only;
 # the gate's lab-approve holds the run's one approval.
 jobs:
-  # The one approval. It names what will run and refuses a plan that can't work, before anyone
-  # approves it; it holds no secrets.
-  gate:
-    runs-on: [self-hosted, dciab-lab]
-    environment: lab-approve
+  # The plan, before the approval: what will run, and a refusal of a plan that can't work. No
+  # environment and no secrets, so it runs on a hosted runner.
+  plan:
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -89,6 +91,10 @@ jobs:
           stages=()
           for s in TEMPLATE CLUSTER MGMT APPLIANCE; do [[ "${!s}" == true ]] && stages+=("${s,,}"); done
           (( ${#stages[@]} )) || { echo "::error::lab: tick at least one stage"; exit 1; }
+          if [[ -n "$TEMPLATE_NAME" ]]; then
+            [[ "$TEMPLATE_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::lab: template-name isn't a template name"; exit 1; }
+            [[ "$TEMPLATE" != true ]] || { echo "::error::lab: template-name and template don't go together: the template stage names its own"; exit 1; }
+          fi
           if [[ "$TEMPLATE" != true && -z "$TEMPLATE_NAME" ]] && [[ "$CLUSTER" == true || "$MGMT" == true ]]; then
             echo "::error::lab: cluster and mgmt need a template: tick template or set template-name"; exit 1
           fi
@@ -96,6 +102,16 @@ jobs:
             echo "::error::lab: replace-test is part of the template stage: tick template"; exit 1
           fi
           echo "lab: ${stages[*]}${TEMPLATE_NAME:+ (template $TEMPLATE_NAME)}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The run's one approval: lab-approve's required reviewer. It holds no secrets.
+  gate:
+    needs: [plan]
+    runs-on: ubuntu-latest
+    environment: lab-approve
+    permissions:
+      contents: read
+    steps:
+      - run: echo approved
 
   template:
     needs: [gate]
