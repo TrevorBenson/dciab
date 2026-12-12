@@ -108,6 +108,9 @@ if [[ -z "$state" ]]; then
 fi
 state="$(realpath -m "$state")"
 export PYTHONPATH="$ROOT/lib${PYTHONPATH:+:$PYTHONPATH}"
+# Every podman call closes fd 9, the services lock: podman's helpers inherit it otherwise, and
+# SELinux denies pasta_t the file (lab run 48500493270: "podman info" ran "pasta --version").
+podman() { command podman "$@" 9>&-; }
 
 if (( down )); then
   # Teardown needs no valid config: it undoes what <state>/services/created lists.
@@ -319,7 +322,7 @@ if (( print )); then
   [[ "$DHCP" == 1 ]] && echo "  DHCP:        Kea from $BOOTSTRAP_ADDRESS on ${dhcp_nic:-the interface that holds it (not exactly one here)} (leases in $CONF_DIR/kea-leases)"
   echo "  images:      $IMAGES${payload:+ (from $payload)}"
   [[ "$NTP" == 1 ]] && echo "  chrony:      $CHRONY_IMAGE$chrony_local"
-  if [[ $EUID -eq 0 ]] && command -v podman >/dev/null; then
+  if [[ $EUID -eq 0 ]] && type -P podman >/dev/null; then
     if applied && pod_running; then echo "  pod $POD:  running with this config (no change)"
     else echo "  pod $POD:  would be (re)created"; fi
     if [[ "$IPAM" == 1 ]]; then
@@ -335,7 +338,7 @@ fi
 step preflight
 [[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 on the site network (try: sudo dciab services ...)"
 for tool in podman ip flock python3; do
-  command -v "$tool" >/dev/null || die "$tool is not on PATH"
+  type -P "$tool" >/dev/null || die "$tool is not on PATH"
 done
 nic="$(nic_name "$INTERFACE")" || die "no network interface matches spec.bootstrap.interface ($INTERFACE)"
 if [[ "$TAGGED" == 1 ]]; then
@@ -366,7 +369,8 @@ mkdir -p "$state" && chmod 700 "$state"
 exec 9>>/run/dciab-services.lock
 flock -n 9 || die "another dciab services is running on this host"
 export DCIAB_SERVICES_LOCKED=1   # the helper's record changes run under this lock (fd 9; it checks)
-# Commands that leave processes behind (podman's conmon) must not inherit the lock: "9>&-".
+# Commands that leave processes behind must not inherit the lock: "9>&-" (the podman wrapper
+# does it for every podman call).
 finish_if preflight
 
 step render
