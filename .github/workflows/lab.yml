@@ -20,7 +20,7 @@ name: lab
 # name shows the plan in the approval list. The stages deploy to lab-write (the secrets; main
 # only, no reviewer), and every one of them needs the gate. Re-running a failed stage reuses the
 # gate's approval, so start a new run instead (hack/lab/README.md, "One approval per run").
-run-name: "lab:${{ inputs.template && ' template' || '' }}${{ inputs.cluster && ' cluster' || '' }}${{ inputs.mgmt && ' mgmt' || '' }}${{ inputs.appliance && ' appliance' || '' }}${{ inputs.template-name && format(' ({0})', inputs.template-name) || '' }}"
+run-name: "lab:${{ inputs.template && ' template' || '' }}${{ inputs.cluster && ' cluster' || '' }}${{ inputs.mgmt && ' mgmt' || '' }}${{ inputs.appliance && ' appliance' || '' }}${{ inputs.replace-test && ' +replace-test' || '' }}${{ inputs.template-name && format(' ({0})', inputs.template-name) || '' }}"
 
 on:
   workflow_dispatch:

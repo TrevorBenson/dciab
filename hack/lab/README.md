@@ -195,7 +195,7 @@ Settings, under Settings, Environments:
 
 What this trades away. Before, `lab-write`'s reviewer stopped anything that reached the tokens, whatever started it. Now the gate does, and two routes skip it:
 
-- **A workflow merged to `main`** that deploys to `lab-write` without the gate would get the tokens unapproved. The test catches that by mistake, not on purpose, and `main` takes no required review today. To close it, require your review for PRs that touch `.github/workflows/**` (a ruleset rule scoped to those paths).
+- **A workflow merged to `main`** that deploys to `lab-write` without the gate would get the tokens unapproved. The test catches that by mistake, not on purpose, and `main` takes no required review today. To close it, make `.github/workflows/` code-owned by you (`.github/CODEOWNERS`) and turn on "Require review from Code Owners" in the `main` ruleset (path-scoped required reviewers take teams, not a user). GitHub never lets a PR's author approve it, so a PR opened under your account would then need another reviewer.
 - **Re-running failed jobs** (or one job) reuses the gate's approval: GitHub doesn't re-run a successful `gate`. Anyone with write access can do that for 30 days after the run, and the re-run uses that run's commit, which may be older than `main`. To retry a stage, start a new run with that stage ticked; "Re-run all jobs" asks for approval again.
 
 The tokens reach only pve1, with the privileges listed below.
