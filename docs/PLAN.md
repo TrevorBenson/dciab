@@ -35,7 +35,7 @@ Other operating systems can write the config and run `dciab validate`, but can't
 - whether the bootstrap host's NIC (`spec.bootstrap.managementVLAN`) and the hypervisors' (`spec.hypervisors.managementVLAN`) reach the node network on an access port (`untagged`) or a trunk (`tagged`);
 - time: the site's NTP servers (`spec.time.servedBy: site`), or `servedBy: dciab` to have the bootstrap host serve it on the DNS service IPs. On an isolated site that serves its own clock, every certificate DCiaB issues carries the bootstrap host's time, so set that clock first.
 
-**Failure domains (`spec.failureDomains`):** the hosts, racks or rooms that fail independently, and which hypervisor nodes (or vSphere zones) each one is. With fewer than three, the site isn't highly available, and the config must say why (`notHighlyAvailable.reason`); `dciab validate` then warns on every run ([ADR 0010](adr/0010-failure-domains.md)).
+**Failure domains (`spec.failureDomains`):** the hosts, racks or rooms that fail independently, and which hypervisor nodes (or vSphere compute clusters or DRS host groups) each one is. With fewer than three, the site isn't highly available, and the config must say why (`notHighlyAvailable.reason`); `dciab validate` then warns on every run ([ADR 0010](adr/0010-failure-domains.md)).
 
 **Bare servers (`spec.hypervisors`):**
 - a route from the node network's gateway to the BMC networks and back, with HTTPS allowed from the bootstrap host to each BMC and HTTP from each BMC to the bootstrap host;
@@ -52,7 +52,7 @@ Other operating systems can write the config and run `dciab validate`, but can't
 - a backup target outside DCiaB's clusters: an S3 bucket or an NFS export, plus an off-site copy or a stated reason for none ([BACKUP.md](BACKUP.md));
 - identity: DCiaB's own Authentik, or the site's OIDC issuer with one client per consumer ([IDENTITY.md](IDENTITY.md));
 - PKI: let DCiaB generate a root CA, or give it the site's intermediate CA (`spec.pki`);
-- block storage for INFRA (`spec.storage.block.provider`): Longhorn, the site's array, or an existing StorageClass.
+- block storage for INFRA (`spec.storage.block.provider`, no default): usually the hypervisor's own CSI (`proxmox-csi` with a token of its own, [PROXMOX.md](PROXMOX.md); `vsphere-csi`), or Longhorn, the site's array, or an existing StorageClass.
 
 ## 4. Recipients and their keys
 
