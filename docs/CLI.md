@@ -19,6 +19,7 @@ Steps that change the host run as root. `services`, `hypervisors`, `templates`, 
   - [`dciab seed`](#dciab-seed)
   - [`dciab mgmt`](#dciab-mgmt)
 - [Other commands](#other-commands)
+  - [`dciab up`](#dciab-up)
   - [`dciab status`](#dciab-status)
   - [`dciab cluster-values`](#dciab-cluster-values)
   - [`dciab verify-archive`](#dciab-verify-archive)
@@ -178,6 +179,22 @@ dciab mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle 
 | `--until STEP` | Stop after this step: `preflight`, `values`, `cluster`, `control-plane`, `cpi`, `cilium`, `providers`, `move`, `adopt`, `identity`, `storage`, `backups`. |
 
 ## Other commands
+
+### `dciab up`
+
+Runs every Day 0 step the config needs, in order: `validate` (offline), then `services` and `hypervisors` (bare servers), `templates` (Proxmox VE, when DCiaB has credentials for `templateNode`), `seed` and `mgmt`. Each step prints its own checks; the first that fails stops the run with its message. Fix it and run `up` again: finished steps go by quickly. Run `validate --live` before it, as its own command. It runs from the copy `media` made, and implies nothing destructive: a held host stops it, and `dciab hypervisors --reinstall` is yours to run. Runs as root. See [QUICKSTART.md](QUICKSTART.md).
+
+```text
+dciab up <config> [--age-identity FILE] [--state DIR] [--until STEP] [--print]
+```
+
+| Option | What it does |
+| --- | --- |
+| `<config>` | Path to the site config (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
+| `--age-identity FILE` | One recipient's age identity, for the steps that open generated secrets (hypervisors, templates, seed). |
+| `--state DIR` | The state folder, passed to every step (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
+| `--until STEP` | Stop after this step: `validate`, `services`, `hypervisors`, `templates`, `seed`, `mgmt`. |
+| `--print` | Show each step's plan; change nothing (validate, and the `--print` of services and hypervisors; the other steps are named). |
 
 ### `dciab status`
 

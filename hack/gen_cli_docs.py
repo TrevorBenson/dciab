@@ -58,6 +58,13 @@ STEPS = [
 ]
 
 OTHERS = [
+    Command("up", "module:dciab_up.cli", ("QUICKSTART.md", "QUICKSTART.md"),
+            "Runs every Day 0 step the config needs, in order: `validate` (offline), then `services` and "
+            "`hypervisors` (bare servers), `templates` (Proxmox VE, when DCiaB has credentials for `templateNode`), "
+            "`seed` and `mgmt`. Each step prints its own checks; the first that fails stops the run with its "
+            "message. Fix it and run `up` again: finished steps go by quickly. Run `validate --live` before it, "
+            "as its own command. It runs from the copy `media` made, and implies nothing destructive: a held host "
+            "stops it, and `dciab hypervisors --reinstall` is yours to run. Runs as root."),
     Command("status", "module:dciab_status.cli", ("STATE.md", "STATE.md"),
             "Where the bootstrap stands, read-only: the Day 0 pod, the platform CA and registry certificate, "
             "the seed registry, the bootstrap cluster, and where MGMT's Cluster lives. On Proxmox it also lists "

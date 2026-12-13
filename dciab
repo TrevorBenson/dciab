@@ -13,6 +13,10 @@ usage() {
 Usage: dciab <command> [options]
 
 Commands:
+  up <config> [--age-identity FILE] [--state DIR] [--until STEP] [--print]
+                                           Every Day 0 step the config needs, in order (validate,
+                                           services, hypervisors, templates, seed, mgmt); stops at the
+                                           first problem: fix it and run up again
   validate <config> [--output text|json] [--state DIR] [--live [--timeout SECONDS]]
                                            Check a site config; changes nothing. --live also asks the
                                            hypervisor API, BMCs, NTP and DNS servers, and probes addresses.
@@ -50,8 +54,8 @@ Commands:
 
 Each command's --help shows its options: dciab <command> --help.
 Every site-specific value comes from the config. Nothing has a default.
-On the bootstrap appliance, validate, media, services, hypervisors, templates, seed, mgmt and
-status may leave <config> out: they read the site copy (/var/lib/dciab/site/dciab.yaml, as
+On the bootstrap appliance, up, validate, media, services, hypervisors, templates, seed, mgmt
+and status may leave <config> out: they read the site copy (/var/lib/dciab/site/dciab.yaml, as
 root), and the state and ISOs default to the work disk.
 EOF
 }
@@ -88,6 +92,10 @@ case "$cmd" in
     require_python
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" \
       exec python3 -m dciab_media --root "$ROOT" "$@"
+    ;;
+  up)
+    require_python
+    PYTHONPATH="$ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m dciab_up --root "$ROOT" "$@"
     ;;
   status)
     require_python

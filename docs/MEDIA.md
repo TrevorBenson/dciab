@@ -38,16 +38,13 @@ Keep the stick in until `dciab media` has finished: the archive, the pinned inst
 When a whole run with `--key` has passed, it points `<work>/current` at the copy. On the appliance, `dciab` runs that copy for every command but `media` and `verify-archive` (which make and check it), so the steps use the archive's own `dciab`, with no `cd`. It runs it only when the copy is root's alone (owned by root, writable by nobody else); otherwise it says why and runs its own. A rerun that changes the copy removes the link first, and only a run that verifies again puts it back. With `--checksums-only` the link isn't made: the signature wasn't checked. On the appliance the steps also need no paths: the config defaults to the site copy, and the state and ISOs to the work disk. When it's done it prints the next commands. On the appliance:
 
 ```text
-sudo dciab services      # sites with spec.hypervisors
-sudo dciab hypervisors   # sites with spec.hypervisors
-sudo dciab templates     # Proxmox VE, when the node template isn't there yet
-sudo dciab seed
-sudo dciab mgmt
+sudo dciab up   # every step this site needs, in order; stops at the first problem
 ```
 
 On a host you provide, they run the copy with the paths spelled out (run each as root):
 
 ```text
+<work>/dciab-<VERSION>/dciab up dciab.yaml --state <work>/state   # every step this site needs; or one at a time:
 <work>/dciab-<VERSION>/dciab services dciab.yaml --state <work>/state --isos <work>/isos   # sites with spec.hypervisors
 <work>/dciab-<VERSION>/dciab hypervisors dciab.yaml --state <work>/state --isos <work>/isos   # sites with spec.hypervisors
 <work>/dciab-<VERSION>/dciab seed dciab.yaml --state <work>/state

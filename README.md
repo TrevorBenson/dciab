@@ -39,7 +39,7 @@ The bootstrap host is temporary. Its DNS addresses move to MGMT on Day 1 and its
 
 ## The run at a glance
 
-Each step has a page with its options and what it does. The bootstrap host is Rocky Linux 10: the DCiaB appliance on "server zero", or a host you provide ([PLAN.md](docs/PLAN.md#2-the-bootstrap-host)).
+On the bootstrap appliance, Day 0 is three commands once the config is written: `dciab validate --live`, `dciab media --key cosign.pub`, then `dciab up` (with `--age-identity` when DCiaB generates the hosts' root passwords), which runs each step below that the site needs, in order, and stops at the first problem; fix it and run `up` again ([QUICKSTART.md](docs/QUICKSTART.md)). Each step also runs alone, and has a page with its options and what it does. The bootstrap host is Rocky Linux 10: the DCiaB appliance on "server zero", or a host you provide ([PLAN.md](docs/PLAN.md#2-the-bootstrap-host)).
 
 | # | Command | What it does | Stage |
 | --- | --- | --- | --- |
