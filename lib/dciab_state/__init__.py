@@ -223,7 +223,7 @@ def default_config(prog: str = "dciab") -> str:
     """The config for a step given none: the appliance's site copy, SITE/dciab.yaml. Elsewhere
     there is no default. Exits 2 with what to do when there's none to use."""
     config = SITE / SITE_CONFIG_NAME
-    if config.is_file():
+    if os.path.isfile(config):   # False, not PermissionError, in a root-only folder (Path.is_file raises on 3.12)
         return str(config)
     if SITE.exists() and not os.access(SITE, os.R_OK | os.X_OK):
         print(f"{prog}: the site copy of the config ({config}) is root-only: run it with sudo", file=sys.stderr)
