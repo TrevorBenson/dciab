@@ -1216,6 +1216,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             say(f"preload: {'the Day 0 images from ' + str(plan.dest / 'payload') if (payload / 'images.yaml').is_file() else 'none (the archive carries no images)'}")
             return 0
         work.mkdir(parents=True, exist_ok=True)
+        work.chmod(0o755)   # root's alone: the appliance's dciab runs the copy under it as root
         lock_path = HOST_LOCK if HOST_LOCK.parent.is_dir() and os.access(HOST_LOCK.parent, os.W_OK) \
             else work / ".dciab-media.lock"
         # One run per host: the storage drop-in is host-wide.
@@ -1277,7 +1278,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 f"archive is rebuilt with it (build/archive.py images)")
                     else:
                         say("  none (the archive carries no images)")
-                if step == args.until:
+                if step == args.until and step != STEPS[-1]:
                     say(f"stopped after {step} (--until)")
                     return 0
     except MediaError as exc:

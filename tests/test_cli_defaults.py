@@ -67,12 +67,15 @@ def test_help_is_help(site):
 def _copy(tmp_path, mode=0o755):
     fake = tmp_path / "work/dciab-9/dciab"
     fake.parent.mkdir(parents=True)
+    (tmp_path / "work").chmod(0o755)
     fake.write_text('#!/bin/bash\necho "copy $*"\n')
     fake.chmod(mode)
     return fake
 
 
 def wrapper(tmp_path, *args):
+    if os.geteuid() != 0:
+        pytest.skip("the appliance runs only a root-owned copy")
     return subprocess.run(["bash", str(WRAPPER), *args], capture_output=True, text=True,
                           env={"PATH": os.environ["PATH"], "DCIAB_TEST_WORK": str(tmp_path / "work")})
 
@@ -94,6 +97,10 @@ def test_the_appliance_refuses_a_copy_others_can_write(tmp_path):
     assert "copy" not in r.stdout and "isn't root's alone" in r.stderr
     fake.chmod(0o755)
     fake.parent.chmod(0o777)
+    r = wrapper(tmp_path, "seed")
+    assert "copy" not in r.stdout and "isn't root's alone" in r.stderr
+    fake.parent.chmod(0o755)
+    (tmp_path / "work").chmod(0o777)   # the work folder too: else the link could be swapped
     r = wrapper(tmp_path, "seed")
     assert "copy" not in r.stdout and "isn't root's alone" in r.stderr
 
