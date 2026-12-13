@@ -48,7 +48,7 @@ dciab validate <config> [--output text|json] [--state DIR] [--live [--timeout SE
 
 | Option | What it does |
 | --- | --- |
-| `<config>` | Path to the site config, for example `./dciab.yaml`. |
+| `<config>` | Path to the site config, for example `./dciab.yaml` (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
 | `--output text\|json` | Report format: `text`, `json` (default: `text`). |
 | `--state DIR` | The state folder the steps use, whose install records say whether a bare site's Proxmox VE is set up yet (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--live` | Also check the site's services over the network (hypervisor API, BMCs, NTP, DNS, unused addresses); off by default so review works offline. |
@@ -65,7 +65,7 @@ dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN
 
 | Option | What it does |
 | --- | --- |
-| `<config>` | Path to the site config. |
+| `<config>` | Path to the site config (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
 | `--key PUB` | The cosign public key the archive was signed with. |
 | `--checksums-only` | Skip the signature: only compare the copy with `MANIFEST` (unsigned builds). |
 | `--source DIR` | The archive to copy (default: the one this dciab runs from). |
@@ -87,7 +87,7 @@ dciab services <config> --down [--state DIR] [--forget LINE]
 | --- | --- |
 | `<config>` | Path to the site config. |
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
-| `--isos DIR` | The installer ISOs to serve (default: `spec.bootstrap.workDisk.path/isos`, else `<state>/isos`); per-host installer ISOs come from `<state>/host-isos`. |
+| `--isos DIR` | The installer ISOs to serve (default: `spec.bootstrap.workDisk.path/isos`; on the appliance `<work>/isos`; else `<state>/isos`); per-host ISOs come from `<state>/host-isos`. |
 | `--payload DIR` | The archive's payload, so nothing is pulled from the internet (default: `DCIAB_PAYLOAD`, else `<archive>/payload` when it exists). |
 | `--until STEP` | Stop after this step: `preflight`, `render`, `address`, `firewall`, `images`, `pod`, `ready`, `ipam`. |
 | `--print` | Show the plan and the rendered files; change nothing. |
@@ -106,9 +106,9 @@ dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME 
 
 | Option | What it does |
 | --- | --- |
-| `<config>` | Path to the site config. |
+| `<config>` | Path to the site config (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
-| `--isos DIR` | The installer ISOs folder (default: `spec.bootstrap.workDisk.path/isos`, else `<state>/isos`). |
+| `--isos DIR` | The installer ISOs folder (default: `spec.bootstrap.workDisk.path/isos`; on the appliance `<work>/isos`; else `<state>/isos`). |
 | `--iso FILE` | Installer ISO file name in the ISOs folder (default: the `bundle.lock` file name). |
 | `--host NAME` | Only this host (repeatable). |
 | `--reinstall NAME` | Wipe and reinstall this host even if its Proxmox VE API answers, it has a recorded install or its firmware lists an OS boot entry (repeatable); without it such a host is never reset. |
@@ -130,7 +130,7 @@ dciab templates <config> [--state DIR] [--payload DIR] [--age-identity FILE] [--
 
 | Option | What it does |
 | --- | --- |
-| `<config>` | Path to the site config. |
+| `<config>` | Path to the site config (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--payload DIR` | The archive's payload (default: `DCIAB_PAYLOAD`, else `<archive>/payload`). |
 | `--age-identity FILE` | An age identity for one of `spec.bootstrap.recipients`: opens `templateNode`'s generated root password (hosts dciab hypervisors installed, without `templateImport`). |
@@ -149,7 +149,7 @@ dciab seed <config> --remove [--state DIR] [--force] [--purge-state]
 
 | Option | What it does |
 | --- | --- |
-| `<config>` | Path to the site config. |
+| `<config>` | Path to the site config (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
 | `--payload DIR` | The archive's payload folder (default: `<archive>/payload`). |
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--age-identity FILE` | An age identity of `spec.bootstrap.recipients`; needed only to reissue the registry certificate after the CA was generated. |
@@ -189,7 +189,7 @@ dciab status <config> [--state DIR] [--output text|json]
 
 | Option | What it does |
 | --- | --- |
-| `<config>` | Path to the site config. |
+| `<config>` | Path to the site config (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--output text\|json` | Report format: `text`, `json` (default: `text`). |
 

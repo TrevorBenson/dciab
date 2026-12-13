@@ -2,6 +2,7 @@
 
 import collections
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -291,17 +292,43 @@ def test_printed_commands_are_quoted(tmp_path):
     assert "'/a b/dciab.yaml'" in lines[1]
 
 
-def test_printed_hypervisors_command_finds_the_copied_isos():
-    # On the appliance (workDisk.disk) hypervisors' default ISOs folder is <state>/isos, not
-    # <work>/isos where the isos step put the installers: the command must name it.
-    lines = cli.next_commands(Path("/var/lib/dciab/work/dciab-1"), Path("/var/lib/dciab/site/dciab.yaml"),
-                              Path("/var/lib/dciab/work"))
+def test_on_the_appliance_the_printed_commands_need_no_paths(tmp_path, monkeypatch):
+    # The appliance's dciab finds the config, the state, the ISOs and the copy itself, once
+    # <work>/current names the copy.
+    work, site = tmp_path / "work", tmp_path / "site"
+    (work / "dciab-1" / "lib" / "dciab_state").mkdir(parents=True)
+    (work / "dciab-1" / "lib" / "dciab_state" / "__init__.py").write_text("def default_config(prog): ...\n")
+    site.mkdir()
+    monkeypatch.setattr(cli, "WORK_DIR_APPLIANCE", work)
+    monkeypatch.setattr(cli, "SITE", site)
+    full = cli.next_commands(work / "dciab-1", site / "dciab.yaml", work)
+    assert "--state" in full[0]   # no current link yet: the copy and its paths, spelled out
+    cli.point_current(work, work / "dciab-1")
+    lines = cli.next_commands(work / "dciab-1", site / "dciab.yaml", work)
+    assert [line.split("#")[0].split() for line in lines] == [
+        ["sudo", "dciab", step] for step in ("services", "hypervisors", "templates", "seed", "mgmt")]
+    # Another config in the site folder isn't the default: spell it out.
+    assert "--state" in " ".join(cli.next_commands(work / "dciab-1", site / "other.yaml", work))
+    # An archive older than this dciab: its steps don't default the config, so spell it out.
+    (work / "dciab-1" / "lib" / "dciab_state" / "__init__.py").write_text("")
+    assert "--state" in cli.next_commands(work / "dciab-1", site / "dciab.yaml", work)[0]
+
+
+def test_elsewhere_the_printed_commands_name_the_copy_state_and_isos():
+    lines = cli.next_commands(Path("/w/dciab-1"), Path("/c/dciab.yaml"), Path("/w"))
     hv = next(line for line in lines if " hypervisors " in line)
-    assert hv.split("#")[0].split() == [
-        "/var/lib/dciab/work/dciab-1/dciab", "hypervisors", "/var/lib/dciab/site/dciab.yaml",
-        "--state", "/var/lib/dciab/work/state", "--isos", "/var/lib/dciab/work/isos"]
-    services = next(line for line in lines if " services " in line)
-    assert "--isos /var/lib/dciab/work/isos" in services
+    assert hv.split("#")[0].split() == ["/w/dciab-1/dciab", "hypervisors", "/c/dciab.yaml",
+                                        "--state", "/w/state", "--isos", "/w/isos"]
+
+
+def test_current_names_the_verified_copy_and_is_replaced_atomically(tmp_path):
+    (tmp_path / "dciab-1").mkdir()
+    (tmp_path / "dciab-2").mkdir()
+    cli.point_current(tmp_path, tmp_path / "dciab-1")
+    assert os.readlink(tmp_path / "current") == "dciab-1"
+    cli.point_current(tmp_path, tmp_path / "dciab-2")
+    assert os.readlink(tmp_path / "current") == "dciab-2"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["current", "dciab-1", "dciab-2"]
 
 
 def appliance_site(tmp_path):

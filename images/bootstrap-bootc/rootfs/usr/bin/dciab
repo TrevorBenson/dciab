@@ -1,3 +1,24 @@
 #!/usr/bin/env bash
-# dciab on the bootstrap appliance: the read-only copy shipped in the image.
-exec /usr/share/dciab/dciab "$@"
+# dciab on the bootstrap appliance. Once dciab media has copied the archive, verified its
+# signature and finished, every step runs that copy (<work>/current names it), so the steps
+# match the archive's images and pins. Until then, and for media and verify-archive (which make
+# and check the copy), the read-only copy shipped in the image runs. The copy runs as root, so
+# it must be root's alone: owned by root and writable by nobody else: the work folder, the copy's
+# folder and its dciab.
+set -euo pipefail
+image=/usr/share/dciab/dciab
+work="${DCIAB_TEST_WORK:-/var/lib/dciab/work}"   # DCIAB_TEST_WORK: tests only
+case "${1:-}" in
+  media|verify-archive|help|-h|--help|"") exec "$image" "$@" ;;
+esac
+copy="$work/current/dciab"
+[[ -x "$copy" ]] || exec "$image" "$@"
+owner=0
+for f in "$work/" "$work/current/" "$copy"; do
+  read -r uid mode < <(stat -L -c '%u %a' "$f")
+  if [[ "$uid" != "$owner" ]] || (( 8#$mode & 8#022 )); then
+    echo "dciab: not running $copy: $f isn't root's alone (owner $uid, mode $mode); running $image" >&2
+    exec "$image" "$@"
+  fi
+done
+exec "$copy" "$@"

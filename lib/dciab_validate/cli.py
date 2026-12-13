@@ -10,6 +10,8 @@ import sys
 from pathlib import Path as FsPath
 from typing import List, Optional
 
+import dciab_state
+
 from .findings import ERROR, Finding, attach_lines, render_json, render_text
 
 LIVE_NOTE = ("live checks (hypervisor credentials and templates, BMC Redfish, NTP, upstream DNS, "
@@ -21,7 +23,8 @@ def parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dciab validate", description="Check a site config; changes nothing.",
         usage="dciab validate <config> [--output text|json] [--state DIR] [--live [--timeout SECONDS]]")
-    parser.add_argument("config", help="path to the site config, for example ./dciab.yaml")
+    parser.add_argument("config", nargs="?", help="path to the site config, for example ./dciab.yaml (default: the site copy, "
+                        "/var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     parser.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     parser.add_argument("--output", choices=["text", "json"], default="text", metavar="text|json",
                         help="report format: %(choices)s (default: %(default)s)")
@@ -39,7 +42,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser_ = parser()
-    args = parser_.parse_args(argv)
+    args = dciab_state.with_default_config(parser_.parse_args(argv), "dciab validate")
     if args.timeout <= 0:
         parser_.error("--timeout must be more than 0")
 

@@ -66,6 +66,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import dciab_state
+
 STEPS = ("answer", "iso", "media", "wait", "post")
 
 
@@ -570,8 +572,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step: %(choices)s")
     ap.add_argument("--iso", metavar="FILE",
                     help="installer ISO file name in the ISOs folder (default: the bundle.lock file name)")
-    ap.add_argument("--isos", metavar="DIR", help="the installer ISOs folder (default: spec.bootstrap.workDisk.path/isos, "
-                                                   "else <state>/isos)")
+    ap.add_argument("--isos", metavar="DIR", help="the installer ISOs folder (default: spec.bootstrap.workDisk.path/isos; "
+                                                   "on the appliance <work>/isos; else <state>/isos)")
     ap.add_argument("--timeout", type=float, default=3600, metavar="SECONDS",
                     help="seconds to wait for each host's install (default: %(default)s)")
     ap.add_argument("--attach-timeout", type=_positive_seconds, default=60, metavar="SECONDS",
@@ -590,7 +592,7 @@ def parser() -> argparse.ArgumentParser:
                          "password with it, and the CAPMOX token's sealed copy to write it where tokenSecret "
                          "points when that file is missing or stale")
     ap.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
-    ap.add_argument("config", help="path to the site config")
+    ap.add_argument("config", nargs="?", help="path to the site config (default: the site copy, /var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     return ap
 
 
@@ -638,7 +640,7 @@ def root_only_state(config: Path, state: Optional[Path]) -> Optional[str]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = parser().parse_args(argv)
+    args = dciab_state.with_default_config(parser().parse_args(argv), "dciab hypervisors")
     try:
         import jsonschema  # noqa: F401
         import yaml  # noqa: F401

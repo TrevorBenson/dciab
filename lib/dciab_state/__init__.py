@@ -32,7 +32,9 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Union
 
-SITE = Path("/var/lib/dciab/site")
+# DCIAB_TEST_SITE moves the appliance's site for tests only.
+SITE = Path(os.environ.get("DCIAB_TEST_SITE") or "/var/lib/dciab/site")
+SITE_CONFIG_NAME = "dciab.yaml"
 LEGACY = Path(".dciab") / "state"
 LOCAL_SECRETS = "secrets"
 
@@ -215,3 +217,28 @@ def find_state(config: PathLike, site: PathLike = SITE) -> Path:
             pass
         return state
     return config_dir / LEGACY
+
+
+def default_config(prog: str = "dciab") -> str:
+    """The config for a step given none: the appliance's site copy, SITE/dciab.yaml. Elsewhere
+    there is no default. Exits 2 with what to do when there's none to use."""
+    config = SITE / SITE_CONFIG_NAME
+    if os.path.isfile(config):   # False, not PermissionError, in a root-only folder (Path.is_file raises on 3.12)
+        return str(config)
+    try:
+        hidden = SITE.exists() and not os.access(SITE, os.R_OK | os.X_OK)
+    except PermissionError:
+        hidden = True   # a folder above it is closed to this user
+    if hidden:
+        print(f"{prog}: the site copy of the config ({config}) is root-only: run it with sudo", file=sys.stderr)
+    else:
+        print(f"{prog}: give the config file, for example: {prog} ./dciab.yaml (only the bootstrap appliance "
+              f"has a default: {config})", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def with_default_config(args, prog: str = "dciab"):
+    """args, with args.config the site copy (default_config) when the command line gave none."""
+    if not args.config:
+        args.config = default_config(prog)
+    return args

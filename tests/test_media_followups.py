@@ -735,3 +735,56 @@ def test_a_link_to_a_services_only_state_folder_is_moved(site, tmp_path):
     assert cli.main(args(src, cfg)) == 0
     assert (work / "state" / "services" / "created").read_text().startswith("address eth0")
     assert legacy.resolve() == (work / "state").resolve()
+
+
+# --- <work>/current: the copy the appliance's dciab runs -------------------------------------------
+
+def _keyed(src, cfg):
+    key = src.parent / "cosign.pub"   # do_verify is stubbed: the key only has to exist
+    key.write_text("key")
+    return [str(cfg), "--root", str(src), "--key", str(key)]
+
+
+def test_current_names_the_copy_only_after_a_whole_signed_run(site, monkeypatch, capsys):
+    src, work, cfg = site
+    assert cli.main(args(src, cfg)) == 0   # --checksums-only: the signature unchecked
+    assert not os.path.lexists(work / "current")
+    assert "left alone, since this copy's signature wasn't checked" in capsys.readouterr().out
+    monkeypatch.setattr(cli, "do_verify", lambda dest, key, cosign: None)
+    assert cli.main(_keyed(src, cfg) + ["--until", "verify"]) == 0
+    assert not os.path.lexists(work / "current")   # stopped early: not a whole run
+    assert cli.main(_keyed(src, cfg)) == 0
+    dest = next(p for p in work.iterdir() if p.name.startswith("dciab-"))
+    assert os.readlink(work / "current") == dest.name
+
+
+def test_a_changing_copy_loses_current_until_it_verifies_again(site, monkeypatch):
+    src, work, cfg = site
+    monkeypatch.setattr(cli, "do_verify", lambda dest, key, cosign: None)
+    assert cli.main(_keyed(src, cfg)) == 0
+    assert os.path.islink(work / "current")
+    # The same version again, with different content: the copy changes in place.
+    (src / "VERSION").write_text((src / "VERSION").read_text())
+    extra = src / "lib" / "changed.txt"
+    extra.parent.mkdir(exist_ok=True)
+    extra.write_text("new")
+    files = [p for p in src.rglob("*") if p.is_file() and p.name != "MANIFEST"]
+    (src / "MANIFEST").write_text(verify_mod.manifest_text(
+        {str(p.relative_to(src)): verify_mod.sha256_file(p) for p in files}))
+
+    def bad(dest, key, cosign):
+        raise cli.MediaError("signature doesn't match")
+    monkeypatch.setattr(cli, "do_verify", bad)
+    assert cli.main(_keyed(src, cfg)) == 1
+    assert not os.path.lexists(work / "current")
+
+
+def test_a_private_work_folder_stays_private(site, monkeypatch):
+    src, work, cfg = site
+    work.chmod(0o700)
+    monkeypatch.setattr(cli, "do_verify", lambda dest, key, cosign: None)
+    assert cli.main(_keyed(src, cfg)) == 0
+    assert work.stat().st_mode & 0o777 == 0o700
+    work.chmod(0o777)
+    assert cli.main(_keyed(src, cfg)) == 0
+    assert work.stat().st_mode & 0o777 == 0o755   # nobody else may write where root runs the copy from

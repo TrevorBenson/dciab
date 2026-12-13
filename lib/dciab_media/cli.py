@@ -34,11 +34,12 @@ re-run, and a finished run changes nothing:
            root's storage from the copy's payload, each checked against its bundle.lock digest
            before it gets the pinned name, so dciab services finds them there
 
-Then it prints the commands that run the next steps from the copy, with their state on
-the work disk (--state <work>/state) and services and hypervisors given the ISOs the isos
-step placed (--isos <work>/isos). On the appliance they name the config by the stable
-SITE path (/var/lib/dciab/site/...), never the versioned folder it links to, which the
-next boot's sync replaces.
+After a whole run with --key it points <work>/current at the copy, which the appliance's
+dciab runs from then on; a copy about to change loses the link first. Then it prints the
+next commands. On the appliance (with current pointed) they need no paths: sudo dciab
+services, and so on. Elsewhere they run the copy with their state on the work disk
+(--state <work>/state), services and hypervisors given the ISOs the isos step placed
+(--isos <work>/isos).
 
 Exit codes: 0 done, 1 a step failed, 2 could not run.
 """
@@ -46,6 +47,7 @@ Exit codes: 0 done, 1 a step failed, 2 could not run.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import filecmp
 import json
@@ -58,6 +60,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
+import dciab_state
+
 import yaml
 
 from dciab_archive import verify as verify_mod
@@ -67,6 +71,7 @@ from dciab_state import SITE
 STEPS = ["target", "state", "copy", "verify", "storage", "isos", "preload"]
 # On the appliance, the root filesystem is on workDisk.disk; dciab's state lives under /var.
 WORK_DIR_APPLIANCE = Path("/var/lib/dciab/work")
+CURRENT = "current"   # <work>/current: the verified copy the appliance's dciab runs
 STORAGE_DROPIN = Path("/etc/containers/storage.conf.d/50-dciab-media.conf")
 # The appliance mounts the stick here (images/bootstrap-bootc, var-mnt-dciab.mount).
 USB_MOUNT = Path("/var/mnt/dciab")
@@ -1078,7 +1083,71 @@ def stable_config(config: str, site: Optional[Path] = None) -> Path:
     return path
 
 
+def point_current(work: Path, dest: Path) -> Optional[str]:
+    """<work>/current -> the copy a whole run just verified (signature included) and set up.
+    The appliance's dciab runs the copy it names (images/bootstrap-bootc/rootfs/usr/bin/dciab),
+    so later steps use the archive's own dciab without a cd. Replaced atomically. Returns a note
+    when the link can't be made (the printed commands then name the copy)."""
+    link, tmp = work / CURRENT, work / f".{CURRENT}.tmp"
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        os.symlink(dest.name, tmp)
+        os.replace(tmp, link)
+    except OSError as exc:
+        return f"couldn't point {link} at {dest.name} ({exc.strerror or exc}): run the copy's own dciab"
+    return None
+
+
+def unpoint_current(work: Path, plan) -> None:
+    """Remove <work>/current when it names the copy this run is about to change, so the
+    appliance's dciab never runs a copy that is changing or unverified: it comes back when the
+    whole run has passed (finish)."""
+    link = work / CURRENT
+    if plan.to_copy and os.path.islink(link) and os.path.realpath(link) == os.path.realpath(plan.dest):
+        os.unlink(link)
+
+
+def finish(args, plan, config: Path, work: Path, say) -> int:
+    """After a whole run: point <work>/current at the copy (signature checked) and print the
+    next commands."""
+    if args.key:
+        note = point_current(work, plan.dest)
+        if note:
+            say(f"note: {note}")
+    else:
+        say(f"{work / CURRENT}: left alone, since this copy's signature wasn't checked (pass --key): "
+            f"run the copy's own dciab")
+    say("Next, from the copy on the work disk:")
+    for line in next_commands(plan.dest, config, work):
+        say(f"  {line}")
+    return 0
+
+
+def copy_has_defaults(dest: Path) -> bool:
+    """Does the copy's dciab default the config to the site copy? An archive older than this
+    image's dciab doesn't, and its steps still need the paths."""
+    try:
+        return "def default_config(" in (dest / "lib" / "dciab_state" / "__init__.py").read_text()
+    except OSError:
+        return False
+
+
+def on_appliance(config: Path, work: Path) -> bool:
+    """Is this the appliance: its site config and its work folder?"""
+    return (os.path.realpath(work) == os.path.realpath(WORK_DIR_APPLIANCE)
+            and os.path.realpath(config) == os.path.realpath(SITE / dciab_state.SITE_CONFIG_NAME))
+
+
 def next_commands(dest: Path, config: Path, work: Path) -> List[str]:
+    if (on_appliance(config, work) and os.path.realpath(work / CURRENT) == os.path.realpath(dest)
+            and copy_has_defaults(dest)):
+        # The appliance's dciab finds the config, the state, the ISOs and this copy itself.
+        return ["sudo dciab services      # sites with spec.hypervisors",
+                "sudo dciab hypervisors   # sites with spec.hypervisors",
+                "sudo dciab templates     # Proxmox VE, when the node template isn't there yet",
+                "sudo dciab seed",
+                "sudo dciab mgmt"]
     q = shlex.quote
     dciab, state, isos = q(str(dest / "dciab")), q(str(work / "state")), q(str(work / "isos"))
     # The isos step put the copy's installers in <work>/isos. Without --isos, services and
@@ -1097,7 +1166,7 @@ def parser() -> argparse.ArgumentParser:
         usage="dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN] [--isos-from DIR] "
               "[--until STEP]\n"
               "                   [--print]")
-    p.add_argument("config", help="path to the site config")
+    p.add_argument("config", nargs="?", help="path to the site config (default: the site copy, /var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     p.add_argument("--source", metavar="DIR", help="the archive to copy (default: the one this dciab runs from)")
     key = p.add_mutually_exclusive_group(required=True)
@@ -1115,7 +1184,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = parser().parse_args(argv)
+    args = dciab_state.with_default_config(parser().parse_args(argv), "dciab media")
 
     if not args.print_only and os.geteuid() != 0:
         print("dciab media: run as root (it writes the work disk and /etc/containers); --print needs no root",
@@ -1163,6 +1232,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             say(f"preload: {'the Day 0 images from ' + str(plan.dest / 'payload') if (payload / 'images.yaml').is_file() else 'none (the archive carries no images)'}")
             return 0
         work.mkdir(parents=True, exist_ok=True)
+        work.chmod(work.stat().st_mode & 0o7755)   # nobody else writes it: the appliance's dciab runs the copy under it as root
         lock_path = HOST_LOCK if HOST_LOCK.parent.is_dir() and os.access(HOST_LOCK.parent, os.W_OK) \
             else work / ".dciab-media.lock"
         # One run per host: the storage drop-in is host-wide.
@@ -1186,6 +1256,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     moved = move_state(config, work)
                     say(f"  {moved}" if moved else f"  unchanged ({work / 'state'})")
                 elif step == "copy":
+                    unpoint_current(work, plan)
                     n = do_copy(plan)
                     say(f"  copied {n} files" if n else "  unchanged")
                 elif step == "verify":
@@ -1193,6 +1264,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     do_verify(plan.dest, args.key, cosign)
                     say("  ok: signature and checksums match" if args.key else
                         "  ok: checksums match (signature not checked; pass --key)")
+
                 elif step == "storage":
                     say(f"  {STORAGE_DROPIN}: graphroot {graphroot}" if set_storage(graphroot)
                         else "  unchanged (root's container storage is already on the work disk)")
@@ -1219,9 +1291,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 f"archive is rebuilt with it (build/archive.py images)")
                     else:
                         say("  none (the archive carries no images)")
-                if step == args.until:
+                if step == args.until != STEPS[-1]:
                     say(f"stopped after {step} (--until)")
                     return 0
+            return finish(args, plan, config, work, say)   # still under the lock: current names this run's copy
     except MediaError as exc:
         print(f"dciab media: {exc}", file=sys.stderr)
         return 1
@@ -1229,7 +1302,3 @@ def main(argv: Optional[List[str]] = None) -> int:
         detail = getattr(exc, "stderr", "") or ""
         print(f"dciab media: {exc} {detail.strip()}".rstrip(), file=sys.stderr)
         return 1
-    say("Next, from the copy on the work disk:")
-    for line in next_commands(plan.dest, config, work):
-        say(f"  {line}")
-    return 0

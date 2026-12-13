@@ -44,6 +44,8 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import dciab_state
+
 try:
     from . import ipam, lifecycle, probe, render, units
 except ImportError:  # PyYAML missing: main() says what to install
@@ -93,10 +95,19 @@ class Paths:
         state = Path(os.path.abspath(state))   # the pod's hostPath volumes must be absolute
         self.conf = state / "services"
         self.host_isos = state / "host-isos"   # dciab hypervisors builds one ISO per host here
-        work = doc["spec"]["bootstrap"].get("workDisk", {}).get("path")
-        # ISOs live with the payload dciab media copies; on the appliance /var (the state) is
-        # on the work disk already.
-        self.isos = Path(os.path.abspath(isos)) if isos else (Path(work) / "isos" if work else state / "isos")
+        self.isos = Path(os.path.abspath(isos)) if isos else default_isos(doc, state)
+
+
+def default_isos(doc: dict, state: Path) -> Path:
+    """Where dciab media placed the installers: <workDisk.path>/isos; on the appliance (its
+    workDisk is a disk:, and its state is <work>/state) <work>/isos; else <state>/isos."""
+    work = doc["spec"]["bootstrap"].get("workDisk", {}).get("path")
+    if work:
+        return Path(work) / "isos"
+    appliance_state = dciab_state.site_state(dciab_state.SITE)
+    if os.path.realpath(state) == os.path.realpath(appliance_state):
+        return appliance_state.parent / "isos"   # where media puts them, even when state links elsewhere
+    return state / "isos"
 
 
 def chrony_image(doc: dict, images: Dict[str, str]) -> Optional[str]:
@@ -322,7 +333,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="dciab_services")
     ap.add_argument("--root", required=True)
     ap.add_argument("--state", required=True)
-    ap.add_argument("--isos", help="installer ISOs to serve (default: workDisk.path/isos, else <state>/isos)")
+    ap.add_argument("--isos", help="installer ISOs to serve (default: workDisk.path/isos; on the appliance <work>/isos; else <state>/isos)")
     ap.add_argument("--payload", help="the archive's payload: images come from its OCI layout")
     ap.add_argument("--nic", help="apply, prune: the bootstrap interface's name (with a tagged management "
                     "VLAN, the interface that holds spec.bootstrap.address)")

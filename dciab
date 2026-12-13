@@ -50,6 +50,9 @@ Commands:
 
 Each command's --help shows its options: dciab <command> --help.
 Every site-specific value comes from the config. Nothing has a default.
+On the bootstrap appliance, validate, media, services, hypervisors, templates, seed, mgmt and
+status may leave <config> out: they read the site copy (/var/lib/dciab/site/dciab.yaml, as
+root), and the state and ISOs default to the work disk.
 EOF
 }
 
@@ -67,12 +70,9 @@ require_python() {
 cmd="${1:-help}"
 [[ $# -gt 0 ]] && shift
 
+
 case "$cmd" in
   validate)
-    if [[ $# -lt 1 ]]; then
-      echo "dciab validate: give the config file, for example: ./dciab validate ./dciab.yaml" >&2
-      exit 2
-    fi
     require_python
     PYTHONPATH="$ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m dciab_validate --root "$ROOT" "$@"
     ;;

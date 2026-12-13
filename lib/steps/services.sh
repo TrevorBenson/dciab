@@ -9,8 +9,8 @@
 # Options:
 #   --state DIR     the state folder (default: .dciab/state next to the config;
 #                   /var/lib/dciab/work/state on the bootstrap appliance)
-#   --isos DIR      the installer ISOs to serve (default: spec.bootstrap.workDisk.path/isos, else
-#                   <state>/isos); per-host installer ISOs come from <state>/host-isos
+#   --isos DIR      the installer ISOs to serve (default: spec.bootstrap.workDisk.path/isos; on the
+#                   appliance <work>/isos; else <state>/isos); per-host ISOs come from <state>/host-isos
 #   --payload DIR   the archive's payload, so nothing is pulled from the internet (default:
 #                   DCIAB_PAYLOAD, else <archive>/payload when it exists)
 #   --until STEP    stop after this step: preflight, render, address, firewall, images, pod,
@@ -95,7 +95,7 @@ while (( $# )); do
     *) [[ -z "$config" ]] || usage; config="$1"; shift ;;
   esac
 done
-[[ -n "$config" ]] || usage
+[[ -n "$config" ]] || config="$(PYTHONPATH="$ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" python3 -m dciab_state --site-config "dciab services")" || usage
 [[ -f "$config" ]] || die "no such config: $config"
 [[ -z "$forget" ]] || (( down )) || die "--forget goes with --down"
 if [[ -n "$until" ]] && ! printf '%s\n' "${STEPS[@]}" | grep -qx "$until"; then

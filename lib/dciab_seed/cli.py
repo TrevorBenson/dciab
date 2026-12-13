@@ -54,6 +54,8 @@ import urllib.request
 from pathlib import Path
 from typing import List, Optional
 
+import dciab_state
+
 import yaml
 from dciab_services import units
 from dciab_state import default_state
@@ -665,7 +667,7 @@ def parser() -> argparse.ArgumentParser:
         usage="dciab seed <config> [--payload DIR] [--state DIR] [--age-identity FILE] [--force-new-ca] "
               "[--until STEP]\n"
               "       dciab seed <config> --remove [--state DIR] [--force] [--purge-state]")
-    p.add_argument("config", help="path to the site config")
+    p.add_argument("config", nargs="?", help="path to the site config (default: the site copy, /var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     p.add_argument("--payload", metavar="DIR", help="the archive's payload folder (default: <archive>/payload)")
     p.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
@@ -689,7 +691,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     p = parser()
-    args = p.parse_args(argv)
+    args = dciab_state.with_default_config(p.parse_args(argv), "dciab seed")
     if (args.purge_state or args.force) and not args.remove:
         p.error("--purge-state and --force go with --remove")
 
