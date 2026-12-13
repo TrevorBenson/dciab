@@ -1,3 +1,13 @@
 #!/usr/bin/env bash
-# dciab on the bootstrap appliance: the read-only copy shipped in the image.
+# dciab on the bootstrap appliance. Once dciab media has copied and verified the archive, every
+# step runs that copy (<work>/current names it), so the steps match the archive's images and
+# pins; until then, and for media itself, the read-only copy shipped in the image runs.
+set -euo pipefail
+current="${DCIAB_WORK:-/var/lib/dciab/work}/current/dciab"
+case "${1:-}" in
+  media|verify-archive|help|-h|--help|"") exec /usr/share/dciab/dciab "$@" ;;
+esac
+if [[ -x "$current" ]]; then
+  exec "$current" "$@"
+fi
 exec /usr/share/dciab/dciab "$@"

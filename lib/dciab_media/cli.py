@@ -46,6 +46,7 @@ Exit codes: 0 done, 1 a step failed, 2 could not run.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import filecmp
 import json
@@ -67,6 +68,7 @@ from dciab_state import SITE
 STEPS = ["target", "state", "copy", "verify", "storage", "isos", "preload"]
 # On the appliance, the root filesystem is on workDisk.disk; dciab's state lives under /var.
 WORK_DIR_APPLIANCE = Path("/var/lib/dciab/work")
+CURRENT = "current"   # <work>/current: the verified copy the appliance's dciab runs
 STORAGE_DROPIN = Path("/etc/containers/storage.conf.d/50-dciab-media.conf")
 # The appliance mounts the stick here (images/bootstrap-bootc, var-mnt-dciab.mount).
 USB_MOUNT = Path("/var/mnt/dciab")
@@ -1078,7 +1080,36 @@ def stable_config(config: str, site: Optional[Path] = None) -> Path:
     return path
 
 
+def point_current(work: Path, dest: Path) -> Optional[str]:
+    """<work>/current -> the copy just verified. The appliance's dciab runs the copy it names
+    (images/bootstrap-bootc/rootfs/usr/bin/dciab), so later steps use the archive's own dciab
+    without a cd. Replaced atomically; only ever names a verified copy. Returns a note when the
+    link can't be made (the printed commands still name the copy)."""
+    link, tmp = work / CURRENT, work / f".{CURRENT}.tmp"
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        os.symlink(dest.name, tmp)
+        os.replace(tmp, link)
+    except OSError as exc:
+        return f"couldn't point {link} at {dest.name} ({exc.strerror or exc}): run the copy's own dciab"
+    return None
+
+
+def on_appliance(config: Path, work: Path) -> bool:
+    """Is this the appliance: its site config and its work folder?"""
+    return (os.path.realpath(work) == os.path.realpath(WORK_DIR_APPLIANCE)
+            and os.path.realpath(Path(config).parent) == os.path.realpath(SITE))
+
+
 def next_commands(dest: Path, config: Path, work: Path) -> List[str]:
+    if on_appliance(config, work) and os.path.realpath(work / CURRENT) == os.path.realpath(dest):
+        # The appliance's dciab finds the config, the state, the ISOs and this copy itself.
+        return ["sudo dciab services      # sites with spec.hypervisors",
+                "sudo dciab hypervisors   # sites with spec.hypervisors",
+                "sudo dciab templates     # Proxmox VE, when the node template isn't there yet",
+                "sudo dciab seed",
+                "sudo dciab mgmt"]
     q = shlex.quote
     dciab, state, isos = q(str(dest / "dciab")), q(str(work / "state")), q(str(work / "isos"))
     # The isos step put the copy's installers in <work>/isos. Without --isos, services and
@@ -1193,6 +1224,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     do_verify(plan.dest, args.key, cosign)
                     say("  ok: signature and checksums match" if args.key else
                         "  ok: checksums match (signature not checked; pass --key)")
+                    note = point_current(work, plan.dest)
+                    if note:
+                        say(f"  note: {note}")
                 elif step == "storage":
                     say(f"  {STORAGE_DROPIN}: graphroot {graphroot}" if set_storage(graphroot)
                         else "  unchanged (root's container storage is already on the work disk)")

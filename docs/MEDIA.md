@@ -35,7 +35,17 @@ Before copying it checks the free space: what is left to copy, plus 5% of the ar
 
 Keep the stick in until `dciab media` has finished: the archive, the pinned installer ISOs and (off the appliance) the config come from it.
 
-When it's done it prints the next commands, run from the copy with their state on the work disk (run each as root):
+After `verify` it points `<work>/current` at the verified copy. On the appliance, `dciab` runs that copy for every step but `media` itself, so the steps use the archive's own `dciab`, with no `cd`. They also need no paths there: the config defaults to the site copy, and the state and ISOs to the work disk. When it's done it prints the next commands. On the appliance:
+
+```text
+sudo dciab services      # sites with spec.hypervisors
+sudo dciab hypervisors   # sites with spec.hypervisors
+sudo dciab templates     # Proxmox VE, when the node template isn't there yet
+sudo dciab seed
+sudo dciab mgmt
+```
+
+On a host you provide, they run the copy with the paths spelled out (run each as root):
 
 ```text
 <work>/dciab-<VERSION>/dciab services dciab.yaml --state <work>/state --isos <work>/isos   # sites with spec.hypervisors

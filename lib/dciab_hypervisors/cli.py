@@ -570,8 +570,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step: %(choices)s")
     ap.add_argument("--iso", metavar="FILE",
                     help="installer ISO file name in the ISOs folder (default: the bundle.lock file name)")
-    ap.add_argument("--isos", metavar="DIR", help="the installer ISOs folder (default: spec.bootstrap.workDisk.path/isos, "
-                                                   "else <state>/isos)")
+    ap.add_argument("--isos", metavar="DIR", help="the installer ISOs folder (default: spec.bootstrap.workDisk.path/isos; "
+                                                   "on the appliance <work>/isos; else <state>/isos)")
     ap.add_argument("--timeout", type=float, default=3600, metavar="SECONDS",
                     help="seconds to wait for each host's install (default: %(default)s)")
     ap.add_argument("--attach-timeout", type=_positive_seconds, default=60, metavar="SECONDS",

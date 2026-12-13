@@ -50,6 +50,8 @@ Commands:
 
 Each command's --help shows its options: dciab <command> --help.
 Every site-specific value comes from the config. Nothing has a default.
+On the bootstrap appliance <config> may be left out: the steps read the site copy
+(/var/lib/dciab/site/dciab.yaml), and the state and ISOs default to the work disk.
 EOF
 }
 
@@ -67,10 +69,18 @@ require_python() {
 cmd="${1:-help}"
 [[ $# -gt 0 ]] && shift
 
+# On the bootstrap appliance the config is always the site copy: a step given no config (its
+# first argument missing or an option) reads that one. Elsewhere the config stays required.
+SITE_CONFIG="${DCIAB_SITE_CONFIG:-/var/lib/dciab/site/dciab.yaml}"
+if [[ " validate media services hypervisors templates seed mgmt status " == *" $cmd "* ]] \
+    && [[ ( $# -eq 0 || "${1:-}" == -* ) && -f "$SITE_CONFIG" && "${1:-}" != -h && "${1:-}" != --help ]]; then
+  set -- "$SITE_CONFIG" "$@"
+fi
+
 case "$cmd" in
   validate)
     if [[ $# -lt 1 ]]; then
-      echo "dciab validate: give the config file, for example: ./dciab validate ./dciab.yaml" >&2
+      echo "dciab validate: give the config file, for example: ./dciab validate ./dciab.yaml (on the bootstrap appliance, it reads the site copy)" >&2
       exit 2
     fi
     require_python

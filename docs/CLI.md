@@ -108,7 +108,7 @@ dciab hypervisors <config> [--state DIR] [--isos DIR] [--iso FILE] [--host NAME 
 | --- | --- |
 | `<config>` | Path to the site config. |
 | `--state DIR` | The state folder (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
-| `--isos DIR` | The installer ISOs folder (default: `spec.bootstrap.workDisk.path/isos`, else `<state>/isos`). |
+| `--isos DIR` | The installer ISOs folder (default: `spec.bootstrap.workDisk.path/isos`; on the appliance `<work>/isos`; else `<state>/isos`). |
 | `--iso FILE` | Installer ISO file name in the ISOs folder (default: the `bundle.lock` file name). |
 | `--host NAME` | Only this host (repeatable). |
 | `--reinstall NAME` | Wipe and reinstall this host even if its Proxmox VE API answers, it has a recorded install or its firmware lists an OS boot entry (repeatable); without it such a host is never reset. |
