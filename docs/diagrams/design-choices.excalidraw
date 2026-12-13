@@ -599,7 +599,7 @@
    "id": "t17",
    "type": "text",
    "x": 235,
-   "y": 254.875,
+   "y": 276.125,
    "width": 145,
    "height": 21.25,
    "angle": 0,
@@ -638,7 +638,7 @@
    "id": "t18",
    "type": "text",
    "x": 235,
-   "y": 276.125,
+   "y": 297.375,
    "width": 145,
    "height": 21.25,
    "angle": 0,
@@ -661,8 +661,8 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "proxmox-bare",
-   "originalText": "proxmox-bare",
+   "text": "proxmox-bare.",
+   "originalText": "proxmox-bare.",
    "fontSize": 17,
    "fontFamily": 2,
    "textAlign": "center",
@@ -677,7 +677,7 @@
    "id": "t19",
    "type": "text",
    "x": 235,
-   "y": 297.375,
+   "y": 318.625,
    "width": 145,
    "height": 21.25,
    "angle": 0,
@@ -700,8 +700,8 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": ".yaml",
-   "originalText": ".yaml",
+   "text": "yaml",
+   "originalText": "yaml",
    "fontSize": 17,
    "fontFamily": 2,
    "textAlign": "center",
@@ -713,85 +713,7 @@
    "autoResize": true
   },
   {
-   "id": "t20",
-   "type": "text",
-   "x": 235,
-   "y": 318.625,
-   "width": 145,
-   "height": 21.25,
-   "angle": 0,
-   "strokeColor": "#1e1e1e",
-   "backgroundColor": "transparent",
-   "fillStyle": "solid",
-   "strokeWidth": 2,
-   "strokeStyle": "solid",
-   "roughness": 0,
-   "opacity": 100,
-   "groupIds": [
-    "gr16"
-   ],
-   "frameId": null,
-   "seed": 20,
-   "version": 1,
-   "versionNonce": 20,
-   "isDeleted": false,
-   "boundElements": [],
-   "updated": 1,
-   "link": null,
-   "locked": false,
-   "text": "(spec.",
-   "originalText": "(spec.",
-   "fontSize": 17,
-   "fontFamily": 2,
-   "textAlign": "center",
-   "verticalAlign": "top",
-   "containerId": null,
-   "lineHeight": 1.25,
-   "baseline": 17,
-   "roundness": null,
-   "autoResize": true
-  },
-  {
-   "id": "t21",
-   "type": "text",
-   "x": 235,
-   "y": 339.875,
-   "width": 145,
-   "height": 21.25,
-   "angle": 0,
-   "strokeColor": "#1e1e1e",
-   "backgroundColor": "transparent",
-   "fillStyle": "solid",
-   "strokeWidth": 2,
-   "strokeStyle": "solid",
-   "roughness": 0,
-   "opacity": 100,
-   "groupIds": [
-    "gr16"
-   ],
-   "frameId": null,
-   "seed": 21,
-   "version": 1,
-   "versionNonce": 21,
-   "isDeleted": false,
-   "boundElements": [],
-   "updated": 1,
-   "link": null,
-   "locked": false,
-   "text": "hypervisors)",
-   "originalText": "hypervisors)",
-   "fontSize": 17,
-   "fontFamily": 2,
-   "textAlign": "center",
-   "verticalAlign": "top",
-   "containerId": null,
-   "lineHeight": 1.25,
-   "baseline": 17,
-   "roundness": null,
-   "autoResize": true
-  },
-  {
-   "id": "r22",
+   "id": "r20",
    "type": "rectangle",
    "x": 430,
    "y": 100,
@@ -807,9 +729,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 22,
+   "seed": 20,
    "version": 1,
-   "versionNonce": 22,
+   "versionNonce": 20,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -819,7 +741,7 @@
    "strokeSharpness": "sharp"
   },
   {
-   "id": "t23",
+   "id": "t21",
    "type": "text",
    "x": 446,
    "y": 110.0,
@@ -835,9 +757,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 23,
+   "seed": 21,
    "version": 1,
-   "versionNonce": 23,
+   "versionNonce": 21,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -856,7 +778,7 @@
    "autoResize": true
   },
   {
-   "id": "r24",
+   "id": "r22",
    "type": "rectangle",
    "x": 450,
    "y": 150,
@@ -871,12 +793,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr24"
+    "gr22"
    ],
    "frameId": null,
-   "seed": 24,
+   "seed": 22,
    "version": 1,
-   "versionNonce": 24,
+   "versionNonce": 22,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -888,7 +810,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t25",
+   "id": "t23",
    "type": "text",
    "x": 460,
    "y": 166.25,
@@ -903,12 +825,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr24"
+    "gr22"
    ],
    "frameId": null,
-   "seed": 25,
+   "seed": 23,
    "version": 1,
-   "versionNonce": 25,
+   "versionNonce": 23,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -927,7 +849,7 @@
    "autoResize": true
   },
   {
-   "id": "t26",
+   "id": "t24",
    "type": "text",
    "x": 460,
    "y": 188.75,
@@ -942,12 +864,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr24"
+    "gr22"
    ],
    "frameId": null,
-   "seed": 26,
+   "seed": 24,
    "version": 1,
-   "versionNonce": 26,
+   "versionNonce": 24,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -966,7 +888,7 @@
    "autoResize": true
   },
   {
-   "id": "t27",
+   "id": "t25",
    "type": "text",
    "x": 460,
    "y": 211.25,
@@ -981,12 +903,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr24"
+    "gr22"
    ],
    "frameId": null,
-   "seed": 27,
+   "seed": 25,
    "version": 1,
-   "versionNonce": 27,
+   "versionNonce": 25,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1005,7 +927,7 @@
    "autoResize": true
   },
   {
-   "id": "r28",
+   "id": "r26",
    "type": "rectangle",
    "x": 450,
    "y": 270,
@@ -1020,12 +942,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr28"
+    "gr26"
    ],
    "frameId": null,
-   "seed": 28,
+   "seed": 26,
    "version": 1,
-   "versionNonce": 28,
+   "versionNonce": 26,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1037,7 +959,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t29",
+   "id": "t27",
    "type": "text",
    "x": 460,
    "y": 297.5,
@@ -1052,12 +974,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr28"
+    "gr26"
    ],
    "frameId": null,
-   "seed": 29,
+   "seed": 27,
    "version": 1,
-   "versionNonce": 29,
+   "versionNonce": 27,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1076,7 +998,7 @@
    "autoResize": true
   },
   {
-   "id": "t30",
+   "id": "t28",
    "type": "text",
    "x": 460,
    "y": 320.0,
@@ -1091,12 +1013,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr28"
+    "gr26"
    ],
    "frameId": null,
-   "seed": 30,
+   "seed": 28,
    "version": 1,
-   "versionNonce": 30,
+   "versionNonce": 28,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1115,7 +1037,7 @@
    "autoResize": true
   },
   {
-   "id": "r31",
+   "id": "r29",
    "type": "rectangle",
    "x": 840,
    "y": 100,
@@ -1131,9 +1053,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 31,
+   "seed": 29,
    "version": 1,
-   "versionNonce": 31,
+   "versionNonce": 29,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1143,7 +1065,7 @@
    "strokeSharpness": "sharp"
   },
   {
-   "id": "t32",
+   "id": "t30",
    "type": "text",
    "x": 856,
    "y": 110.0,
@@ -1159,9 +1081,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 32,
+   "seed": 30,
    "version": 1,
-   "versionNonce": 32,
+   "versionNonce": 30,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1180,7 +1102,7 @@
    "autoResize": true
   },
   {
-   "id": "r33",
+   "id": "r31",
    "type": "rectangle",
    "x": 860,
    "y": 150,
@@ -1195,12 +1117,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr33"
+    "gr31"
    ],
    "frameId": null,
-   "seed": 33,
+   "seed": 31,
    "version": 1,
-   "versionNonce": 33,
+   "versionNonce": 31,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1212,7 +1134,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t34",
+   "id": "t32",
    "type": "text",
    "x": 870,
    "y": 161.75,
@@ -1227,12 +1149,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr33"
+    "gr31"
    ],
    "frameId": null,
-   "seed": 34,
+   "seed": 32,
    "version": 1,
-   "versionNonce": 34,
+   "versionNonce": 32,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1251,7 +1173,7 @@
    "autoResize": true
   },
   {
-   "id": "t35",
+   "id": "t33",
    "type": "text",
    "x": 964,
    "y": 162.0,
@@ -1267,9 +1189,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 35,
+   "seed": 33,
    "version": 1,
-   "versionNonce": 35,
+   "versionNonce": 33,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1288,7 +1210,7 @@
    "autoResize": true
   },
   {
-   "id": "r36",
+   "id": "r34",
    "type": "rectangle",
    "x": 860,
    "y": 206,
@@ -1303,12 +1225,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr36"
+    "gr34"
    ],
    "frameId": null,
-   "seed": 36,
+   "seed": 34,
    "version": 1,
-   "versionNonce": 36,
+   "versionNonce": 34,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1320,7 +1242,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t37",
+   "id": "t35",
    "type": "text",
    "x": 870,
    "y": 217.75,
@@ -1335,12 +1257,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr36"
+    "gr34"
    ],
    "frameId": null,
-   "seed": 37,
+   "seed": 35,
    "version": 1,
-   "versionNonce": 37,
+   "versionNonce": 35,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1359,7 +1281,7 @@
    "autoResize": true
   },
   {
-   "id": "t39",
+   "id": "t37",
    "type": "text",
    "x": 964,
    "y": 208.0,
@@ -1374,12 +1296,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gt38"
+    "gt36"
    ],
    "frameId": null,
-   "seed": 39,
+   "seed": 37,
    "version": 1,
-   "versionNonce": 39,
+   "versionNonce": 37,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1398,7 +1320,7 @@
    "autoResize": true
   },
   {
-   "id": "t40",
+   "id": "t38",
    "type": "text",
    "x": 964,
    "y": 229.25,
@@ -1413,12 +1335,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gt38"
+    "gt36"
    ],
    "frameId": null,
-   "seed": 40,
+   "seed": 38,
    "version": 1,
-   "versionNonce": 40,
+   "versionNonce": 38,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1437,7 +1359,7 @@
    "autoResize": true
   },
   {
-   "id": "r41",
+   "id": "r39",
    "type": "rectangle",
    "x": 860,
    "y": 262,
@@ -1452,12 +1374,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr41"
+    "gr39"
    ],
    "frameId": null,
-   "seed": 41,
+   "seed": 39,
    "version": 1,
-   "versionNonce": 41,
+   "versionNonce": 39,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1469,7 +1391,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t42",
+   "id": "t40",
    "type": "text",
    "x": 870,
    "y": 273.75,
@@ -1484,12 +1406,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr41"
+    "gr39"
    ],
    "frameId": null,
-   "seed": 42,
+   "seed": 40,
    "version": 1,
-   "versionNonce": 42,
+   "versionNonce": 40,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1508,7 +1430,7 @@
    "autoResize": true
   },
   {
-   "id": "t43",
+   "id": "t41",
    "type": "text",
    "x": 964,
    "y": 274.0,
@@ -1524,9 +1446,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 43,
+   "seed": 41,
    "version": 1,
-   "versionNonce": 43,
+   "versionNonce": 41,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1545,7 +1467,7 @@
    "autoResize": true
   },
   {
-   "id": "r44",
+   "id": "r42",
    "type": "rectangle",
    "x": 860,
    "y": 318,
@@ -1560,12 +1482,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr44"
+    "gr42"
    ],
    "frameId": null,
-   "seed": 44,
+   "seed": 42,
    "version": 1,
-   "versionNonce": 44,
+   "versionNonce": 42,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1577,7 +1499,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t45",
+   "id": "t43",
    "type": "text",
    "x": 870,
    "y": 329.75,
@@ -1592,12 +1514,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr44"
+    "gr42"
    ],
    "frameId": null,
-   "seed": 45,
+   "seed": 43,
    "version": 1,
-   "versionNonce": 45,
+   "versionNonce": 43,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1616,7 +1538,7 @@
    "autoResize": true
   },
   {
-   "id": "t46",
+   "id": "t44",
    "type": "text",
    "x": 964,
    "y": 330.0,
@@ -1632,9 +1554,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 46,
+   "seed": 44,
    "version": 1,
-   "versionNonce": 46,
+   "versionNonce": 44,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1653,12 +1575,12 @@
    "autoResize": true
   },
   {
-   "id": "t47",
+   "id": "t45",
    "type": "text",
    "x": 860,
    "y": 372.0,
-   "width": 156.75,
-   "height": 18.75,
+   "width": 167.20000000000002,
+   "height": 20.0,
    "angle": 0,
    "strokeColor": "#868e96",
    "backgroundColor": "transparent",
@@ -1669,9 +1591,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 47,
+   "seed": 45,
    "version": 1,
-   "versionNonce": 47,
+   "versionNonce": 45,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1679,18 +1601,18 @@
    "locked": false,
    "text": "* bare servers only",
    "originalText": "* bare servers only",
-   "fontSize": 15,
+   "fontSize": 16,
    "fontFamily": 2,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
    "lineHeight": 1.25,
-   "baseline": 15,
+   "baseline": 16,
    "roundness": null,
    "autoResize": true
   },
   {
-   "id": "r48",
+   "id": "r46",
    "type": "rectangle",
    "x": 20,
    "y": 420,
@@ -1706,9 +1628,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 48,
+   "seed": 46,
    "version": 1,
-   "versionNonce": 48,
+   "versionNonce": 46,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1718,7 +1640,7 @@
    "strokeSharpness": "sharp"
   },
   {
-   "id": "t49",
+   "id": "t47",
    "type": "text",
    "x": 36,
    "y": 430.0,
@@ -1734,9 +1656,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 49,
+   "seed": 47,
    "version": 1,
-   "versionNonce": 49,
+   "versionNonce": 47,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1755,7 +1677,7 @@
    "autoResize": true
   },
   {
-   "id": "r50",
+   "id": "r48",
    "type": "rectangle",
    "x": 40,
    "y": 472,
@@ -1770,12 +1692,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr50"
+    "gr48"
    ],
    "frameId": null,
-   "seed": 50,
+   "seed": 48,
    "version": 1,
-   "versionNonce": 50,
+   "versionNonce": 48,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1787,7 +1709,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t51",
+   "id": "t49",
    "type": "text",
    "x": 50,
    "y": 485.75,
@@ -1802,12 +1724,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr50"
+    "gr48"
    ],
    "frameId": null,
-   "seed": 51,
+   "seed": 49,
    "version": 1,
-   "versionNonce": 51,
+   "versionNonce": 49,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1826,7 +1748,7 @@
    "autoResize": true
   },
   {
-   "id": "t52",
+   "id": "t50",
    "type": "text",
    "x": 46,
    "y": 532.0,
@@ -1842,9 +1764,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 52,
+   "seed": 50,
    "version": 1,
-   "versionNonce": 52,
+   "versionNonce": 50,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1863,7 +1785,7 @@
    "autoResize": true
   },
   {
-   "id": "r53",
+   "id": "r51",
    "type": "rectangle",
    "x": 237,
    "y": 472,
@@ -1878,12 +1800,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr53"
+    "gr51"
    ],
    "frameId": null,
-   "seed": 53,
+   "seed": 51,
    "version": 1,
-   "versionNonce": 53,
+   "versionNonce": 51,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1895,7 +1817,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t54",
+   "id": "t52",
    "type": "text",
    "x": 247,
    "y": 485.75,
@@ -1910,12 +1832,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr53"
+    "gr51"
    ],
    "frameId": null,
-   "seed": 54,
+   "seed": 52,
    "version": 1,
-   "versionNonce": 54,
+   "versionNonce": 52,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1934,7 +1856,7 @@
    "autoResize": true
   },
   {
-   "id": "t55",
+   "id": "t53",
    "type": "text",
    "x": 243,
    "y": 532.0,
@@ -1950,9 +1872,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 55,
+   "seed": 53,
    "version": 1,
-   "versionNonce": 55,
+   "versionNonce": 53,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -1971,7 +1893,7 @@
    "autoResize": true
   },
   {
-   "id": "r56",
+   "id": "r54",
    "type": "rectangle",
    "x": 434,
    "y": 472,
@@ -1986,12 +1908,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr56"
+    "gr54"
    ],
    "frameId": null,
-   "seed": 56,
+   "seed": 54,
    "version": 1,
-   "versionNonce": 56,
+   "versionNonce": 54,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2003,7 +1925,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t57",
+   "id": "t55",
    "type": "text",
    "x": 444,
    "y": 485.75,
@@ -2018,12 +1940,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr56"
+    "gr54"
    ],
    "frameId": null,
-   "seed": 57,
+   "seed": 55,
    "version": 1,
-   "versionNonce": 57,
+   "versionNonce": 55,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2042,7 +1964,7 @@
    "autoResize": true
   },
   {
-   "id": "t59",
+   "id": "t57",
    "type": "text",
    "x": 440,
    "y": 532.0,
@@ -2057,12 +1979,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gt58"
+    "gt56"
    ],
    "frameId": null,
-   "seed": 59,
+   "seed": 57,
    "version": 1,
-   "versionNonce": 59,
+   "versionNonce": 57,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2081,7 +2003,7 @@
    "autoResize": true
   },
   {
-   "id": "t60",
+   "id": "t58",
    "type": "text",
    "x": 440,
    "y": 553.25,
@@ -2096,12 +2018,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gt58"
+    "gt56"
    ],
    "frameId": null,
-   "seed": 60,
+   "seed": 58,
    "version": 1,
-   "versionNonce": 60,
+   "versionNonce": 58,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2120,7 +2042,7 @@
    "autoResize": true
   },
   {
-   "id": "r61",
+   "id": "r59",
    "type": "rectangle",
    "x": 631,
    "y": 472,
@@ -2135,12 +2057,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr61"
+    "gr59"
    ],
    "frameId": null,
-   "seed": 61,
+   "seed": 59,
    "version": 1,
-   "versionNonce": 61,
+   "versionNonce": 59,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2152,7 +2074,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t62",
+   "id": "t60",
    "type": "text",
    "x": 641,
    "y": 485.75,
@@ -2167,12 +2089,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr61"
+    "gr59"
    ],
    "frameId": null,
-   "seed": 62,
+   "seed": 60,
    "version": 1,
-   "versionNonce": 62,
+   "versionNonce": 60,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2191,7 +2113,7 @@
    "autoResize": true
   },
   {
-   "id": "t63",
+   "id": "t61",
    "type": "text",
    "x": 637,
    "y": 532.0,
@@ -2207,9 +2129,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 63,
+   "seed": 61,
    "version": 1,
-   "versionNonce": 63,
+   "versionNonce": 61,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2228,7 +2150,7 @@
    "autoResize": true
   },
   {
-   "id": "r64",
+   "id": "r62",
    "type": "rectangle",
    "x": 828,
    "y": 472,
@@ -2243,12 +2165,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr64"
+    "gr62"
    ],
    "frameId": null,
-   "seed": 64,
+   "seed": 62,
    "version": 1,
-   "versionNonce": 64,
+   "versionNonce": 62,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2260,7 +2182,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t65",
+   "id": "t63",
    "type": "text",
    "x": 838,
    "y": 485.75,
@@ -2275,12 +2197,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr64"
+    "gr62"
    ],
    "frameId": null,
-   "seed": 65,
+   "seed": 63,
    "version": 1,
-   "versionNonce": 65,
+   "versionNonce": 63,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2299,7 +2221,7 @@
    "autoResize": true
   },
   {
-   "id": "t66",
+   "id": "t64",
    "type": "text",
    "x": 834,
    "y": 532.0,
@@ -2315,9 +2237,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 66,
+   "seed": 64,
    "version": 1,
-   "versionNonce": 66,
+   "versionNonce": 64,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2336,7 +2258,7 @@
    "autoResize": true
   },
   {
-   "id": "r67",
+   "id": "r65",
    "type": "rectangle",
    "x": 1025,
    "y": 472,
@@ -2351,12 +2273,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr67"
+    "gr65"
    ],
    "frameId": null,
-   "seed": 67,
+   "seed": 65,
    "version": 1,
-   "versionNonce": 67,
+   "versionNonce": 65,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2368,7 +2290,7 @@
    "strokeSharpness": "round"
   },
   {
-   "id": "t68",
+   "id": "t66",
    "type": "text",
    "x": 1035,
    "y": 485.75,
@@ -2383,12 +2305,12 @@
    "roughness": 0,
    "opacity": 100,
    "groupIds": [
-    "gr67"
+    "gr65"
    ],
    "frameId": null,
-   "seed": 68,
+   "seed": 66,
    "version": 1,
-   "versionNonce": 68,
+   "versionNonce": 66,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2407,7 +2329,7 @@
    "autoResize": true
   },
   {
-   "id": "t69",
+   "id": "t67",
    "type": "text",
    "x": 1031,
    "y": 532.0,
@@ -2423,9 +2345,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 69,
+   "seed": 67,
    "version": 1,
-   "versionNonce": 69,
+   "versionNonce": 67,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
@@ -2444,7 +2366,7 @@
    "autoResize": true
   },
   {
-   "id": "t70",
+   "id": "t68",
    "type": "text",
    "x": 40,
    "y": 600.0,
@@ -2460,9 +2382,9 @@
    "opacity": 100,
    "groupIds": [],
    "frameId": null,
-   "seed": 70,
+   "seed": 68,
    "version": 1,
-   "versionNonce": 70,
+   "versionNonce": 68,
    "isDeleted": false,
    "boundElements": [],
    "updated": 1,
