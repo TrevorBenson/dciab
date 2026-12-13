@@ -347,7 +347,7 @@ class Doc:
         ]
         out += ["Each section, what it holds, and its keys. The examples fill them in a similar order; "
                 "[PLAN.md](PLAN.md) says what to gather from the site for each.", "",
-                "| Section | | What it holds |", "| --- | --- | --- |",
+                "| Section | Required | What it holds |", "| --- | --- | --- |",
                 "| [Top level](#top-level) | required | `metadata`, `spec.bundleVersion`: the site's name and the archive "
                 "version this config is for |"]
         for path, req, text in summary:
@@ -456,9 +456,8 @@ def _links(links: List[Tuple[str, str]]) -> str:
 def _first_sentence(text: str) -> str:
     """The text's first sentence, without a leading "optional;" (the table says so), for a
     one-line summary."""
-    import re
-    text = re.sub(r"^(optional|required)[;:,] *", "", " ".join(text.split()), flags=re.I)
-    return text.split(". ", 1)[0].rstrip(".")
+    text = re.sub(r"^(optional|required)\b[.,;:]?\s*", "", " ".join(text.split()), flags=re.I)
+    return re.split(r"(?<!\be\.g)(?<!\bi\.e)(?<![0-9])\. (?![^(]*\))", text, maxsplit=1)[0].rstrip(".")
 
 
 def _table(rows: List[List[str]], head: Optional[List[str]] = None) -> List[str]:
