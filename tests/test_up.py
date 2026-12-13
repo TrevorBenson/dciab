@@ -19,8 +19,21 @@ def doc(name):
 
 def test_each_site_runs_only_the_steps_it_needs():
     assert cli.needed(doc("proxmox-bare.yaml")) == ["validate", "services", "hypervisors", "templates", "seed", "mgmt"]
-    assert cli.needed(doc("proxmox.yaml")) == ["validate", "templates", "seed", "mgmt"]
     assert cli.needed(doc("vsphere.yaml")) == ["validate", "seed", "mgmt"]
+    # An existing Proxmox VE: templates only with a token of its own (it refuses without one).
+    existing = doc("proxmox.yaml")
+    assert "templateImport" not in existing["spec"]["platform"]["proxmox"]
+    assert cli.needed(existing) == ["validate", "seed", "mgmt"]
+    existing["spec"]["platform"]["proxmox"]["templateImport"] = {"credentials": {"tokenID": "t@pve!x"}}
+    assert cli.needed(existing) == ["validate", "templates", "seed", "mgmt"]
+
+
+def test_templates_refuses_without_credentials_where_up_skips_it(tmp_path):
+    """needed() and dciab templates agree: where up skips templates, templates would refuse."""
+    from dciab_templates import cli as templates
+    from dciab_templates.publish import PublishError
+    with pytest.raises(PublishError, match="no install record"):
+        templates.login_for(doc("proxmox.yaml"), tmp_path)
 
 
 @pytest.fixture
@@ -46,12 +59,12 @@ def up(root, cfg, log, *extra, fail=""):
 
 def test_runs_every_step_in_order(copy):
     root, cfg, log = copy
-    r = up(root, cfg, log, "--age-identity", "/k", "--reinstall", "pve1")
+    r = up(root, cfg, log, "--age-identity", "/k")
     assert r.returncode == 0, r.stderr
     lines = log.read_text().splitlines()
     assert [line.split()[0] for line in lines] == ["validate", "services", "hypervisors", "templates", "seed", "mgmt"]
-    assert lines[0] == f"validate {cfg} --live"
-    assert lines[2] == f"hypervisors {cfg} --age-identity /k --reinstall pve1"
+    assert lines[0] == f"validate {cfg}"   # offline: the live checks are their own command, before up
+    assert lines[2] == f"hypervisors {cfg} --age-identity /k"
     assert lines[5] == f"mgmt {cfg}"
 
 
@@ -71,15 +84,22 @@ def test_print_and_until(copy):
     r = up(root, cfg, log, "--print", "--until", "seed")
     assert r.returncode == 0
     lines = log.read_text().splitlines()
-    assert lines == [f"validate {cfg} --live", f"services {cfg} --print", f"hypervisors {cfg} --print",
-                     f"templates {cfg} --print"]
+    assert lines == [f"validate {cfg}", f"services {cfg} --print", f"hypervisors {cfg} --print"]
+    assert f"would run: dciab templates {cfg}" in r.stdout   # its --print needs the install records
     assert f"would run: dciab seed {cfg}" in r.stdout and "mgmt" not in r.stdout.split("seed")[-1]
+
+
+def test_a_signal_is_reported_as_a_shell_would(copy):
+    root, cfg, log = copy
+    (root / "dciab").write_text('#!/bin/bash\n[[ "$1" == services ]] && kill -TERM $$\nexit 0\n')
+    r = up(root, cfg, log)
+    assert r.returncode == 128 + 15 and "stopped at services" in r.stderr
 
 
 def test_refuses_to_run_from_anything_but_the_media_copy(copy, tmp_path):
     root, cfg, log = copy
     r = up(ROOT, cfg, log)
-    assert r.returncode == 2 and "run dciab media first" in r.stderr and not log.exists()
+    assert r.returncode == 2 and "run dciab media --key PUB first" in r.stderr and not log.exists()
 
 
 def test_until_names_a_step_this_site_runs(copy, tmp_path):

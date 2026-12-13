@@ -1,13 +1,19 @@
-"""dciab up [<config>] [--age-identity FILE] [--reinstall NAME ...] [--state DIR] [--until STEP] [--print]
+"""dciab up [<config>] [--age-identity FILE] [--state DIR] [--until STEP] [--print]
 
 Runs each Day 0 step the config needs, in order, as if typed one after another:
 
-  validate --live   always: the config, and the site's services, before anything changes
+  validate          always: the config (offline), so an edit that broke it stops here
   services          sites with spec.hypervisors (bare servers): Day 0 DNS, NTP, HTTP, DHCP, IPAM
   hypervisors       sites with spec.hypervisors: Proxmox VE through the BMCs
-  templates         Proxmox VE sites: the node template, kept when it's there already
+  templates         Proxmox VE sites where DCiaB has credentials for templateNode (it installed
+                    the host, or templateImport gives a token): the node template, kept when it's
+                    there already. Elsewhere the site publishes it (docs/TEMPLATES.md)
   seed              the platform CA, the seed registry and the bootstrap cluster
   mgmt              MGMT, which then manages itself
+
+`dciab validate --live`, which asks the site's services, is a command of its own, run before
+up: its checks of free addresses and the missing template describe a site before the steps,
+so a rerun of up halfway through would trip on them.
 
 Each step prints its own checks, as it does when run alone. The first step that fails stops
 the run, with the step's own message and its page. Fix what it reported (most often a value
@@ -16,7 +22,8 @@ quickly and nothing is redone. There is no resume state to keep.
 
 It doesn't run `dciab media`, which makes the copy of the archive `up` runs from: with
 spec.bootstrap.workDisk set it refuses to run from anything else. Nothing that destroys data is
-implied: a host held on signs of an existing install stays held unless --reinstall names it.
+implied: a host held on signs of an existing install stops the run at hypervisors; to wipe it,
+run `dciab hypervisors --reinstall <host>` yourself, then up again.
 
 Exit codes: the failed step's (1 a check failed, 2 could not run), 0 when every step passed.
 """
@@ -38,8 +45,18 @@ PROG = "dciab up"
 STEPS = ["validate", "services", "hypervisors", "templates", "seed", "mgmt"]
 PAGES = {"validate": "VALIDATE.md", "services": "SERVICES.md", "hypervisors": "HYPERVISORS.md",
          "templates": "TEMPLATES.md", "seed": "SEED.md", "mgmt": "MGMT.md"}
-PRINTS = {"services", "hypervisors", "templates"}   # the steps with a --print of their own
+# The steps whose own --print works before anything is installed. templates' needs the
+# hypervisors' install records (its login), so --print only names it.
+PRINTS = {"services", "hypervisors"}
 APPLIANCE_WORK = Path("/var/lib/dciab/work")
+
+
+def templates_has_credentials(spec: dict) -> bool:
+    """Can dciab templates log in: a templateImport token, or templateNode is a host dciab
+    hypervisors installs (its root password)? Without either it refuses (dciab_templates.cli)."""
+    px = (spec.get("platform") or {}).get("proxmox") or {}
+    hosts = [h.get("name") for h in (spec.get("hypervisors") or {}).get("hosts") or []]
+    return bool((px.get("templateImport") or {}).get("credentials")) or px.get("templateNode") in hosts
 
 
 def needed(doc: dict) -> List[str]:
@@ -48,14 +65,15 @@ def needed(doc: dict) -> List[str]:
     bare = bool(spec.get("hypervisors"))
     proxmox = (spec.get("platform") or {}).get("type") == "proxmox"
     return [s for s in STEPS if s in ("validate", "seed", "mgmt")
-            or (s in ("services", "hypervisors") and bare) or (s == "templates" and proxmox)]
+            or (s in ("services", "hypervisors") and bare)
+            or (s == "templates" and proxmox and templates_has_credentials(spec))]
 
 
 def work_dir(doc: dict) -> Optional[Path]:
     """Where dciab media puts the copy: workDisk.path, or the appliance's work folder."""
     work = ((doc.get("spec") or {}).get("bootstrap") or {}).get("workDisk")
-    if not work:
-        return None
+    if not isinstance(work, dict):
+        return None   # none, or malformed: validate says which
     return Path(work["path"]) if work.get("path") else APPLIANCE_WORK
 
 
@@ -69,38 +87,39 @@ def step_args(step: str, config: str, args: argparse.Namespace) -> List[str]:
     out = [config]
     if args.state:
         out += ["--state", args.state]
-    if step == "validate":
-        out.append("--live")
     if args.print_only and step in PRINTS:
         out.append("--print")
     if args.age_identity and step in ("hypervisors", "templates", "seed"):
         out += ["--age-identity", args.age_identity]
-    if step == "hypervisors":
-        for name in args.reinstall:
-            out += ["--reinstall", name]
     return out
+
+
+def run_step(root: Path, step: str, argv: List[str]) -> int:
+    """The step's exit code; a signal N as 128+N, as a shell reports it."""
+    try:
+        rc = subprocess.run([str(root / "dciab"), step, *argv]).returncode
+    except KeyboardInterrupt:
+        return 130
+    return 128 - rc if rc < 0 else rc
 
 
 def parser() -> argparse.ArgumentParser:
     """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
     p = argparse.ArgumentParser(
         prog=PROG, description="Every Day 0 step the config needs, in order; stops at the first problem.",
-        usage="dciab up <config> [--age-identity FILE] [--reinstall NAME ...] [--state DIR] [--until STEP] "
-              "[--print]")
+        usage="dciab up <config> [--age-identity FILE] [--state DIR] [--until STEP] [--print]")
     p.add_argument("config", nargs="?", help="path to the site config (default: the site copy, "
                                               "/var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     p.add_argument("--age-identity", metavar="FILE",
                    help="one recipient's age identity, for the steps that open generated secrets "
                         "(hypervisors, templates, seed)")
-    p.add_argument("--reinstall", action="append", default=[], metavar="NAME",
-                   help="passed to dciab hypervisors: wipe and reinstall this held host (see the reinstall guard)")
     p.add_argument("--state", metavar="DIR", help="the state folder, passed to every step (default: .dciab/state next to the config; "
                         "/var/lib/dciab/work/state on the bootstrap appliance)")
     p.add_argument("--until", choices=STEPS, metavar="STEP", help="stop after this step: %(choices)s")
     p.add_argument("--print", dest="print_only", action="store_true",
-                   help="show each step's plan; change nothing (validate, and services, hypervisors and "
-                        "templates' own --print)")
+                   help="show each step's plan; change nothing (validate, and the --print of services and "
+                        "hypervisors; the other steps are named)")
     return p
 
 
@@ -115,9 +134,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     work = work_dir(doc)
     if work and not from_the_copy(root, work):
-        print(f"{PROG}: run dciab media first: it copies the archive to {work} and verifies it, and dciab up "
-              f"runs from that copy (on the appliance, dciab does that by itself once media has passed)",
-              file=sys.stderr)
+        print(f"{PROG}: this isn't the copy dciab media makes in {work}: run dciab media --key PUB first, then "
+              f"the copy's dciab up. On the appliance, dciab runs the copy by itself once media has passed with "
+              f"--key; if it already has, the copy isn't root's alone (dciab said so above)", file=sys.stderr)
         return 2
     steps = needed(doc)
     if args.until and args.until not in steps:
@@ -130,7 +149,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.print_only and step not in PRINTS and step != "validate":
             print(f"  would run: dciab {step} {' '.join(step_args(step, args.config, args))}")
             continue
-        rc = subprocess.run([str(root / "dciab"), step, *step_args(step, args.config, args)]).returncode
+        rc = run_step(root, step, step_args(step, args.config, args))
         if rc:
             print(f"\n{PROG}: stopped at {step} (exit {rc}). Fix what it reported above, often a value in the "
                   f"config, then run dciab up again: the finished steps go by quickly. "

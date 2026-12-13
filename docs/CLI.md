@@ -182,20 +182,19 @@ dciab mgmt <config> [--bootstrap-kubeconfig FILE] [--state DIR] [--trust-bundle 
 
 ### `dciab up`
 
-Runs every Day 0 step the config needs, in order: `validate --live`, then `services` and `hypervisors` (bare servers), `templates` (Proxmox VE), `seed` and `mgmt`. Each step prints its own checks; the first that fails stops the run with its message. Fix it and run `up` again: finished steps go by quickly. It runs from the copy `media` made, and implies nothing destructive. Runs as root. See [QUICKSTART.md](QUICKSTART.md).
+Runs every Day 0 step the config needs, in order: `validate` (offline), then `services` and `hypervisors` (bare servers), `templates` (Proxmox VE, when DCiaB has credentials for `templateNode`), `seed` and `mgmt`. Each step prints its own checks; the first that fails stops the run with its message. Fix it and run `up` again: finished steps go by quickly. Run `validate --live` before it, as its own command. It runs from the copy `media` made, and implies nothing destructive: a held host stops it, and `dciab hypervisors --reinstall` is yours to run. Runs as root. See [QUICKSTART.md](QUICKSTART.md).
 
 ```text
-dciab up <config> [--age-identity FILE] [--reinstall NAME ...] [--state DIR] [--until STEP] [--print]
+dciab up <config> [--age-identity FILE] [--state DIR] [--until STEP] [--print]
 ```
 
 | Option | What it does |
 | --- | --- |
 | `<config>` | Path to the site config (default: the site copy, `/var/lib/dciab/site/dciab.yaml`, on the bootstrap appliance only). |
 | `--age-identity FILE` | One recipient's age identity, for the steps that open generated secrets (hypervisors, templates, seed). |
-| `--reinstall NAME` | Passed to dciab hypervisors: wipe and reinstall this held host (see the reinstall guard). Repeatable. |
 | `--state DIR` | The state folder, passed to every step (default: `.dciab/state` next to the config; `/var/lib/dciab/work/state` on the bootstrap appliance). |
 | `--until STEP` | Stop after this step: `validate`, `services`, `hypervisors`, `templates`, `seed`, `mgmt`. |
-| `--print` | Show each step's plan; change nothing (validate, and services, hypervisors and templates' own `--print`). |
+| `--print` | Show each step's plan; change nothing (validate, and the `--print` of services and hypervisors; the other steps are named). |
 
 ### `dciab status`
 

@@ -12,7 +12,7 @@ $ sudo dciab up --age-identity ~/alice.agekey
 
 `dciab up` runs every step the site needs, in order, each with its own checks, and stops at the first problem. Fix what it reports (usually a value in the config) and run it again: finished steps go by quickly, because every step is safe to rerun. The rest of this page is what each of those moments looks like.
 
-- **A site whose Proxmox VE already runs** has no `spec.hypervisors`, so `up` skips `services` and `hypervisors`. Its API token and fingerprint are in the config from the start, and `templates` needs a token for itself only if the node template isn't on `templateNode` yet (`platform.proxmox.templateImport`, [TEMPLATES.md](TEMPLATES.md#credentials)).
+- **A site whose Proxmox VE already runs** has no `spec.hypervisors`, so `up` skips `services` and `hypervisors`. Its API token and fingerprint are in the config from the start. `up` runs `templates` only when `platform.proxmox.templateImport` gives it a token ([TEMPLATES.md](TEMPLATES.md#credentials)); without one, publish the node template yourself before `up`.
 - **A Rocky Linux 10 host you provide:** unpack the archive there and give the config's path to each command (`./dciab validate dciab.yaml --live`, and so on). `media` prints the `up` command to run from its copy, with the paths spelled out.
 
 ## 1. Prepare the USB stick and the config
@@ -56,7 +56,7 @@ On the appliance every step reads the site copy of the config, and keeps its sta
 
 ## 4. Run the steps
 
-Look at the plan first. It changes nothing: it runs `validate --live`, shows each host's answer file, and what `services`, `hypervisors` and `templates` would do.
+Look at the plan first. It changes nothing: it checks the config, shows what `services` would set up and each host's answer file, and names the steps after them.
 
 ```console
 $ sudo dciab up --print
@@ -67,17 +67,17 @@ It runs, in order, each step the config needs, printing `=== dciab up: <step> (n
 
 | Step | What it does | Its page |
 | --- | --- | --- |
-| `validate --live` | The config and the site's services, before anything changes | [VALIDATE.md](VALIDATE.md) |
+| `validate` | The config, offline, so an edit that broke it stops here (the live checks were step 3) | [VALIDATE.md](VALIDATE.md) |
 | `services` | Day 0 DNS (and NTP, DHCP, IPAM when the config asks) on the DNS service IPs, HTTP for the installers | [SERVICES.md](SERVICES.md) |
 | `hypervisors` | Proxmox VE on each host through its BMC, then set up for CAPMOX; writes the CAPMOX token on the bootstrap host | [HYPERVISORS.md](HYPERVISORS.md) |
-| `templates` | The node template, from the archive's node disk; kept if it's there already | [TEMPLATES.md](TEMPLATES.md) |
+| `templates` | The node template, from the archive's node disk; kept if it's there already. Runs when DCiaB installed `templateNode` or `templateImport` gives it a token; otherwise publish the template yourself | [TEMPLATES.md](TEMPLATES.md) |
 | `seed` | The platform CA, the read-only seed registry, the kind bootstrap cluster with Cluster API | [SEED.md](SEED.md) |
 | `mgmt` | MGMT built, Cluster API moved into it; MGMT manages itself. The longest step | [MGMT.md](MGMT.md) |
 
 **When it stops,** it names the step and its page, under that step's own message. Fix the cause and run the same `dciab up` again. To run only part of it, `--until <step>`; to run one step alone, `sudo dciab <step>` (each has a page above).
 
 > [!WARNING]
-> A host that shows any sign of an existing install is held, not wiped, and `up` stops there. `--reinstall <host>` overrides that and wipes it. Read [the reinstall guard](HYPERVISORS.md#the-reinstall-guard) before using it.
+> A host that shows any sign of an existing install is held, not wiped, and `up` stops there. To wipe and reinstall it, run `sudo dciab hypervisors --reinstall <host>` yourself, then `dciab up` again. Read [the reinstall guard](HYPERVISORS.md#the-reinstall-guard) before using it.
 
 ## 5. Check MGMT, and tidy up
 

@@ -13,8 +13,8 @@ usage() {
 Usage: dciab <command> [options]
 
 Commands:
-  up <config> [--age-identity FILE] [--reinstall NAME ...] [--state DIR] [--until STEP] [--print]
-                                           Every Day 0 step the config needs, in order (validate --live,
+  up <config> [--age-identity FILE] [--state DIR] [--until STEP] [--print]
+                                           Every Day 0 step the config needs, in order (validate,
                                            services, hypervisors, templates, seed, mgmt); stops at the
                                            first problem: fix it and run up again
   validate <config> [--output text|json] [--state DIR] [--live [--timeout SECONDS]]
