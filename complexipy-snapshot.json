@@ -1,0 +1,348 @@
+[
+  {
+    "path": "lib/dciab_backup/__main__.py",
+    "file_name": "__main__.py",
+    "functions": [
+      {
+        "name": "main",
+        "complexity": 26
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_bootstrap_host/setup.py",
+    "file_name": "setup.py",
+    "functions": [
+      {
+        "name": "overlay_local",
+        "complexity": 32
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_cluster/values.py",
+    "file_name": "values.py",
+    "functions": [
+      {
+        "name": "_vm",
+        "complexity": 29
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_hypervisors/cli.py",
+    "file_name": "cli.py",
+    "functions": [
+      {
+        "name": "post_install",
+        "complexity": 35
+      },
+      {
+        "name": "media",
+        "complexity": 86
+      },
+      {
+        "name": "main",
+        "complexity": 103
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_hypervisors/post.py",
+    "file_name": "post.py",
+    "functions": [
+      {
+        "name": "token",
+        "complexity": 26
+      },
+      {
+        "name": "_write_token",
+        "complexity": 37
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_hypervisors/prepare.py",
+    "file_name": "prepare.py",
+    "functions": [
+      {
+        "name": "run",
+        "complexity": 45
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_media/cli.py",
+    "file_name": "cli.py",
+    "functions": [
+      {
+        "name": "state_plan",
+        "complexity": 29
+      },
+      {
+        "name": "place_isos",
+        "complexity": 39
+      },
+      {
+        "name": "main",
+        "complexity": 78
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_seed/cli.py",
+    "file_name": "cli.py",
+    "functions": [
+      {
+        "name": "step_registry",
+        "complexity": 32
+      },
+      {
+        "name": "remove",
+        "complexity": 35
+      },
+      {
+        "name": "main",
+        "complexity": 37
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_seed/pki.py",
+    "file_name": "pki.py",
+    "functions": [
+      {
+        "name": "ensure",
+        "complexity": 35
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_services/cli.py",
+    "file_name": "cli.py",
+    "functions": [
+      {
+        "name": "check",
+        "complexity": 29
+      },
+      {
+        "name": "main",
+        "complexity": 121
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_services/ipam.py",
+    "file_name": "ipam.py",
+    "functions": [
+      {
+        "name": "desired",
+        "complexity": 47
+      },
+      {
+        "name": "seed",
+        "complexity": 54
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_services/lifecycle.py",
+    "file_name": "lifecycle.py",
+    "functions": [
+      {
+        "name": "addresses",
+        "complexity": 39
+      },
+      {
+        "name": "undo",
+        "complexity": 39
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_status/cli.py",
+    "file_name": "cli.py",
+    "functions": [
+      {
+        "name": "check_backups",
+        "complexity": 40
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_templates/cli.py",
+    "file_name": "cli.py",
+    "functions": [
+      {
+        "name": "main",
+        "complexity": 31
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_templates/publish.py",
+    "file_name": "publish.py",
+    "functions": [
+      {
+        "name": "publish",
+        "complexity": 72
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_validate/checks.py",
+    "file_name": "checks.py",
+    "functions": [
+      {
+        "name": "Checker::_check_kubernetes_issuers",
+        "complexity": 27
+      },
+      {
+        "name": "Checker::_check_longhorn",
+        "complexity": 28
+      },
+      {
+        "name": "Checker::check_storage_networks",
+        "complexity": 45
+      },
+      {
+        "name": "Checker::check_addresses",
+        "complexity": 46
+      },
+      {
+        "name": "Checker::_check_dhcp_reservations",
+        "complexity": 47
+      },
+      {
+        "name": "Checker::check_failure_domains",
+        "complexity": 50
+      },
+      {
+        "name": "Checker::check_baremetal",
+        "complexity": 51
+      },
+      {
+        "name": "Checker::check_hypervisors",
+        "complexity": 52
+      },
+      {
+        "name": "Checker::check_dhcp",
+        "complexity": 57
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_validate/live.py",
+    "file_name": "live.py",
+    "functions": [
+      {
+        "name": "check_proxmox",
+        "complexity": 48
+      }
+    ]
+  },
+  {
+    "path": "lib/dciab_validate/schema_check.py",
+    "file_name": "schema_check.py",
+    "functions": [
+      {
+        "name": "_to_findings",
+        "complexity": 47
+      }
+    ]
+  },
+  {
+    "path": "build/archive.py",
+    "file_name": "archive.py",
+    "functions": [
+      {
+        "name": "fetch_binaries",
+        "complexity": 26
+      },
+      {
+        "name": "pull_nodes",
+        "complexity": 27
+      },
+      {
+        "name": "main",
+        "complexity": 31
+      },
+      {
+        "name": "copy_images",
+        "complexity": 53
+      }
+    ]
+  },
+  {
+    "path": "build/inventory.py",
+    "file_name": "inventory.py",
+    "functions": [
+      {
+        "name": "inventory",
+        "complexity": 34
+      }
+    ]
+  },
+  {
+    "path": "build/package.py",
+    "file_name": "package.py",
+    "functions": [
+      {
+        "name": "finalize",
+        "complexity": 26
+      }
+    ]
+  },
+  {
+    "path": "build/release.py",
+    "file_name": "release.py",
+    "functions": [
+      {
+        "name": "assets",
+        "complexity": 30
+      }
+    ]
+  },
+  {
+    "path": "hack/check_image_digests.py",
+    "file_name": "check_image_digests.py",
+    "functions": [
+      {
+        "name": "gate",
+        "complexity": 28
+      }
+    ]
+  },
+  {
+    "path": "hack/check_manifests.py",
+    "file_name": "check_manifests.py",
+    "functions": [
+      {
+        "name": "Checker::_apply",
+        "complexity": 29
+      },
+      {
+        "name": "cel_to_python",
+        "complexity": 33
+      },
+      {
+        "name": "Checker::check_clusterclass",
+        "complexity": 34
+      }
+    ]
+  },
+  {
+    "path": "hack/gen_config_docs.py",
+    "file_name": "gen_config_docs.py",
+    "functions": [
+      {
+        "name": "Doc::allowed",
+        "complexity": 29
+      },
+      {
+        "name": "Doc::props",
+        "complexity": 43
+      }
+    ]
+  }
+]
