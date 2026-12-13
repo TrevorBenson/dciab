@@ -1136,7 +1136,7 @@ def copy_has_defaults(dest: Path) -> bool:
 def on_appliance(config: Path, work: Path) -> bool:
     """Is this the appliance: its site config and its work folder?"""
     return (os.path.realpath(work) == os.path.realpath(WORK_DIR_APPLIANCE)
-            and os.path.realpath(Path(config).parent) == os.path.realpath(SITE))
+            and os.path.realpath(config) == os.path.realpath(SITE / dciab_state.SITE_CONFIG_NAME))
 
 
 def next_commands(dest: Path, config: Path, work: Path) -> List[str]:
@@ -1232,7 +1232,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             say(f"preload: {'the Day 0 images from ' + str(plan.dest / 'payload') if (payload / 'images.yaml').is_file() else 'none (the archive carries no images)'}")
             return 0
         work.mkdir(parents=True, exist_ok=True)
-        work.chmod(0o755)   # root's alone: the appliance's dciab runs the copy under it as root
+        work.chmod(work.stat().st_mode & 0o7755)   # nobody else writes it: the appliance's dciab runs the copy under it as root
         lock_path = HOST_LOCK if HOST_LOCK.parent.is_dir() and os.access(HOST_LOCK.parent, os.W_OK) \
             else work / ".dciab-media.lock"
         # One run per host: the storage drop-in is host-wide.
@@ -1294,6 +1294,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if step == args.until != STEPS[-1]:
                     say(f"stopped after {step} (--until)")
                     return 0
+            return finish(args, plan, config, work, say)   # still under the lock: current names this run's copy
     except MediaError as exc:
         print(f"dciab media: {exc}", file=sys.stderr)
         return 1
@@ -1301,4 +1302,3 @@ def main(argv: Optional[List[str]] = None) -> int:
         detail = getattr(exc, "stderr", "") or ""
         print(f"dciab media: {exc} {detail.strip()}".rstrip(), file=sys.stderr)
         return 1
-    return finish(args, plan, config, work, say)

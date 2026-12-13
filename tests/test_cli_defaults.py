@@ -74,35 +74,38 @@ def _copy(tmp_path, mode=0o755):
 
 
 def wrapper(tmp_path, *args):
+    """The appliance's wrapper, with the image's dciab swapped for a stub that says so."""
     if os.geteuid() != 0:
         pytest.skip("the appliance runs only a root-owned copy")
-    return subprocess.run(["bash", str(WRAPPER), *args], capture_output=True, text=True,
+    image = tmp_path / "image-dciab"
+    image.write_text('#!/bin/bash\necho "image $*"\n')
+    image.chmod(0o755)
+    script = tmp_path / "wrapper"
+    text = WRAPPER.read_text()
+    assert "image=/usr/share/dciab/dciab\n" in text
+    script.write_text(text.replace("image=/usr/share/dciab/dciab\n", f"image={image}\n"))
+    return subprocess.run(["bash", str(script), *args], capture_output=True, text=True,
                           env={"PATH": os.environ["PATH"], "DCIAB_TEST_WORK": str(tmp_path / "work")})
 
 
 def test_the_appliance_runs_the_verified_copy_once_media_named_it(tmp_path):
     _copy(tmp_path)
-    assert "copy" not in wrapper(tmp_path, "seed").stdout   # no <work>/current yet
+    assert wrapper(tmp_path, "seed").stdout == "image seed\n"   # no <work>/current yet
     os.symlink("dciab-9", tmp_path / "work/current")
     assert wrapper(tmp_path, "seed", "--print").stdout == "copy seed --print\n"
     for args in (["media"], ["verify-archive"], ["help"], ["-h"], []):
-        assert "copy" not in wrapper(tmp_path, *args).stdout, args
+        r = wrapper(tmp_path, *args)
+        assert r.returncode == 0 and r.stdout == f"image {' '.join(args)}\n", args
 
 
 def test_the_appliance_refuses_a_copy_others_can_write(tmp_path):
     fake = _copy(tmp_path)
     os.symlink("dciab-9", tmp_path / "work/current")
-    fake.chmod(0o777)
-    r = wrapper(tmp_path, "seed")
-    assert "copy" not in r.stdout and "isn't root's alone" in r.stderr
-    fake.chmod(0o755)
-    fake.parent.chmod(0o777)
-    r = wrapper(tmp_path, "seed")
-    assert "copy" not in r.stdout and "isn't root's alone" in r.stderr
-    fake.parent.chmod(0o755)
-    (tmp_path / "work").chmod(0o777)   # the work folder too: else the link could be swapped
-    r = wrapper(tmp_path, "seed")
-    assert "copy" not in r.stdout and "isn't root's alone" in r.stderr
+    for loosen in (fake, fake.parent, tmp_path / "work"):   # the work folder too: else the link could be swapped
+        loosen.chmod(0o777)
+        r = wrapper(tmp_path, "seed")
+        assert r.stdout == "image seed\n" and "isn't root's alone" in r.stderr, loosen
+        loosen.chmod(0o755)
 
 
 def test_services_finds_the_appliance_isos_without_flags(tmp_path, monkeypatch):
@@ -120,3 +123,17 @@ def test_services_finds_the_appliance_isos_without_flags(tmp_path, monkeypatch):
     assert cli.default_isos(doc, tmp_path / "elsewhere") == tmp_path / "elsewhere" / "isos"
     doc["spec"]["bootstrap"]["workDisk"]["path"] = "/srv/w"
     assert cli.default_isos(doc, state) == Path("/srv/w/isos")
+
+
+def test_a_closed_folder_above_the_site_still_says_to_use_sudo(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, str(ROOT / "lib"))
+    import dciab_state
+
+    class Closed(type(tmp_path)):
+        def exists(self, *a, **k):
+            raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(dciab_state, "SITE", Closed(tmp_path / "site"))
+    with pytest.raises(SystemExit) as e:
+        dciab_state.default_config("dciab seed")
+    assert e.value.code == 2

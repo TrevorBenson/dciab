@@ -225,7 +225,11 @@ def default_config(prog: str = "dciab") -> str:
     config = SITE / SITE_CONFIG_NAME
     if os.path.isfile(config):   # False, not PermissionError, in a root-only folder (Path.is_file raises on 3.12)
         return str(config)
-    if SITE.exists() and not os.access(SITE, os.R_OK | os.X_OK):
+    try:
+        hidden = SITE.exists() and not os.access(SITE, os.R_OK | os.X_OK)
+    except PermissionError:
+        hidden = True   # a folder above it is closed to this user
+    if hidden:
         print(f"{prog}: the site copy of the config ({config}) is root-only: run it with sudo", file=sys.stderr)
     else:
         print(f"{prog}: give the config file, for example: {prog} ./dciab.yaml (only the bootstrap appliance "

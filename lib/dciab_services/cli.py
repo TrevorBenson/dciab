@@ -104,8 +104,9 @@ def default_isos(doc: dict, state: Path) -> Path:
     work = doc["spec"]["bootstrap"].get("workDisk", {}).get("path")
     if work:
         return Path(work) / "isos"
-    if os.path.realpath(state) == os.path.realpath(dciab_state.site_state(dciab_state.SITE)):
-        return Path(os.path.realpath(state)).parent / "isos"
+    appliance_state = dciab_state.site_state(dciab_state.SITE)
+    if os.path.realpath(state) == os.path.realpath(appliance_state):
+        return appliance_state.parent / "isos"   # where media puts them, even when state links elsewhere
     return state / "isos"
 
 

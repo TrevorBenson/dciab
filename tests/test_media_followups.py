@@ -777,3 +777,14 @@ def test_a_changing_copy_loses_current_until_it_verifies_again(site, monkeypatch
     monkeypatch.setattr(cli, "do_verify", bad)
     assert cli.main(_keyed(src, cfg)) == 1
     assert not os.path.lexists(work / "current")
+
+
+def test_a_private_work_folder_stays_private(site, monkeypatch):
+    src, work, cfg = site
+    work.chmod(0o700)
+    monkeypatch.setattr(cli, "do_verify", lambda dest, key, cosign: None)
+    assert cli.main(_keyed(src, cfg)) == 0
+    assert work.stat().st_mode & 0o777 == 0o700
+    work.chmod(0o777)
+    assert cli.main(_keyed(src, cfg)) == 0
+    assert work.stat().st_mode & 0o777 == 0o755   # nobody else may write where root runs the copy from

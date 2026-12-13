@@ -307,6 +307,8 @@ def test_on_the_appliance_the_printed_commands_need_no_paths(tmp_path, monkeypat
     lines = cli.next_commands(work / "dciab-1", site / "dciab.yaml", work)
     assert [line.split("#")[0].split() for line in lines] == [
         ["sudo", "dciab", step] for step in ("services", "hypervisors", "templates", "seed", "mgmt")]
+    # Another config in the site folder isn't the default: spell it out.
+    assert "--state" in " ".join(cli.next_commands(work / "dciab-1", site / "other.yaml", work))
     # An archive older than this dciab: its steps don't default the config, so spell it out.
     (work / "dciab-1" / "lib" / "dciab_state" / "__init__.py").write_text("")
     assert "--state" in cli.next_commands(work / "dciab-1", site / "dciab.yaml", work)[0]
