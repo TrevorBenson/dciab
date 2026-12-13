@@ -58,6 +58,10 @@ def clusterclass(docs):
     return next(d for _, _, d in docs if d["kind"] == "ClusterClass")
 
 
+def patch(cc, name):
+    return next(p for p in cc["spec"]["patches"] if p["name"] == name)
+
+
 # --- the shipped classes ---------------------------------------------------------------
 
 def test_revision_folders_are_named_rN():
@@ -149,7 +153,7 @@ def test_classes_pass_the_checker(schemas, provider):
 def test_checker_catches_a_bad_patch_path(schemas):
     docs = class_docs()
     cc = clusterclass(docs)
-    cc["spec"]["patches"][3]["definitions"][0]["jsonPatches"][0]["path"] = "/spec/template/spec/servr"
+    patch(cc, "vsphereCluster")["definitions"][0]["jsonPatches"][0]["path"] = "/spec/template/spec/servr"
     assert any("path does not exist" in p for p in problems(schemas, docs))
 
 
@@ -157,7 +161,7 @@ def test_checker_catches_a_bad_patch_path(schemas):
 def test_checker_catches_replace_of_a_missing_field(schemas):
     docs = class_docs()
     cc = clusterclass(docs)
-    op = cc["spec"]["patches"][3]["definitions"][0]["jsonPatches"][1]
+    op = patch(cc, "vsphereCluster")["definitions"][0]["jsonPatches"][1]
     assert op["path"] == "/spec/template/spec/thumbprint"
     op["op"] = "replace"
     assert any("cannot replace or remove it (use add)" in p for p in problems(schemas, docs))
@@ -176,7 +180,7 @@ def test_checker_catches_append_to_a_missing_list(schemas):
 def test_checker_catches_an_undeclared_variable(schemas):
     docs = class_docs()
     cc = clusterclass(docs)
-    op = cc["spec"]["patches"][3]["definitions"][0]["jsonPatches"][2]
+    op = patch(cc, "vsphereCluster")["definitions"][0]["jsonPatches"][2]
     op["valueFrom"]["template"] = op["valueFrom"]["template"].replace(".apiVIP", ".apiVip")
     assert any("'.apiVip': variable 'apiVip' is not declared" in p for p in problems(schemas, docs))
 
@@ -191,7 +195,7 @@ def test_checker_catches_a_missing_template(schemas):
 def test_checker_catches_unknown_fields_from_templates(schemas):
     docs = class_docs()
     cc = clusterclass(docs)
-    op = cc["spec"]["patches"][3]["definitions"][0]["jsonPatches"][2]
+    op = patch(cc, "vsphereCluster")["definitions"][0]["jsonPatches"][2]
     op["valueFrom"]["template"] = "host: {{ .apiVIP }}\nprot: 6443\n"
     assert any("unknown field /prot" in p for p in problems(schemas, docs))
 
@@ -245,7 +249,7 @@ def test_checker_resolves_classes_by_namespace(schemas):
 def test_checker_catches_an_unknown_nested_variable_field(schemas):
     docs = class_docs()
     cc = clusterclass(docs)
-    op = cc["spec"]["patches"][3]["definitions"][0]["jsonPatches"][0]
+    op = patch(cc, "vsphereCluster")["definitions"][0]["jsonPatches"][0]
     assert op["valueFrom"]["variable"] == "vsphere.server"
     op["valueFrom"]["variable"] = "vsphere.servr"
     assert any("variable 'vsphere' has no field 'servr'" in p for p in problems(schemas, docs))

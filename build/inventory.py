@@ -124,6 +124,10 @@ def inventory(lock: dict, manifest_dirs: List[Path], extras: List[Path], kubeadm
 
     for ref, path in pinned_in_lock(lock):
         add(ref, f"bundle.lock {path}")
+    # The pause image CRI-O runs pods with (the classes' sandboxImage): kubeadm lists it too, but
+    # the archive must hold it even when kubeadm's list isn't passed.
+    if (lock.get("kubernetes") or {}).get("sandboxImage"):
+        add(lock["kubernetes"]["sandboxImage"], "bundle.lock kubernetes.sandboxImage")
 
     values = values_from(lock, {})
     try:

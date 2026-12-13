@@ -386,6 +386,10 @@ jobs:
           mapfile -t longhorn < "$RUNNER_TEMP/longhorn-images.txt"
           (( ${#longhorn[@]} > 0 )) || { echo "no Longhorn images listed" >&2; exit 1; }
           "$RUNNER_TEMP/kubeadm" config images list --kubernetes-version "$K8S" > "$RUNNER_TEMP/kubeadm.txt"
+          # Nodes run pods with bundle.lock's sandboxImage (CRI-O's pause_image): kubeadm's own.
+          sandbox="$(python3 -c 'import yaml; print(yaml.safe_load(open("bundle.lock"))["kubernetes"]["sandboxImage"])')"
+          grep -qxF "$sandbox" "$RUNNER_TEMP/kubeadm.txt" \
+            || { echo "::error::bundle.lock kubernetes.sandboxImage ($sandbox) isn't kubeadm $K8S's pause image: $(grep /pause: "$RUNNER_TEMP/kubeadm.txt")"; exit 1; }
           args=(--manifests "$crds" --extra "$RUNNER_TEMP/cilium.yaml" --extra "$RUNNER_TEMP/longhorn.yaml"
                 --extra "$RUNNER_TEMP/vsphere-cpi.yaml"
                 --extra "$RUNNER_TEMP/kubelet-csr-approver.yaml"

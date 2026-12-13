@@ -67,6 +67,8 @@ spec:
         value: {{ $v.nodes.registryMirror | quote }}
       - name: mirroredRegistries
         value: {{ toJson $v.nodes.mirroredRegistries }}
+      - name: sandboxImage
+        value: {{ required "nodes.sandboxImage: the pause image (bundle.lock kubernetes.sandboxImage)" $v.nodes.sandboxImage | quote }}
       - name: podSecurityExemptNamespaces
         value: {{ toJson $v.podSecurity.exemptNamespaces }}
       - name: trustBundle

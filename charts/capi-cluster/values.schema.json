@@ -60,6 +60,7 @@
       "required": [
         "registryMirror",
         "mirroredRegistries",
+        "sandboxImage",
         "trustBundle",
         "ntpServers",
         "sshAuthorizedKeys",
@@ -79,6 +80,11 @@
             "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
           },
           "description": "upstream registries nodes pull through registryMirror (bundle.lock mirroredRegistries)"
+        },
+        "sandboxImage": {
+          "type": "string",
+          "minLength": 1,
+          "description": "the pause image CRI-O runs pods with: kubeadm's for this Kubernetes version (bundle.lock kubernetes.sandboxImage)"
         },
         "trustBundle": {
           "type": "string",

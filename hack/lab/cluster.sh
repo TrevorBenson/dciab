@@ -57,6 +57,7 @@ print(yaml.safe_dump({
     "name": "lab01", "class": "proxmox", "kubernetesVersion": lock["kubernetes"]["version"],
     "apiVIP": c["apiVIP"], "podCIDR": c["podCIDR"], "serviceCIDR": c["serviceCIDR"],
     "nodes": {"registryMirror": "mirror.invalid", "mirroredRegistries": list(lock["mirroredRegistries"]),
+              "sandboxImage": lock["kubernetes"]["sandboxImage"],
               "trustBundle": open(os.environ["CA"]).read(),
               "ntpServers": net["ntp"], "sshAuthorizedKeys": [os.environ["PUB"]], "dnsServers": net["dns"]},
     "podSecurity": {"exemptNamespaces": list(POD_SECURITY_EXEMPT)},

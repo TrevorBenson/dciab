@@ -125,6 +125,18 @@ class Verifier:
         for upstream in nodes["mirroredRegistries"]:
             self.expect(f"{where}: CRI-O mirrors {upstream}", mirrors.get(upstream),
                         [f'{nodes["registryMirror"]}/{upstream}'])
+        sandbox = files.get("/etc/crio/crio.conf.d/20-dciab-sandbox.conf", "")
+        try:
+            pause = tomllib.loads(sandbox).get("crio", {}).get("image", {}).get("pause_image")
+        except tomllib.TOMLDecodeError as e:
+            pause = f"invalid TOML ({e})"
+        self.expect(f"{where}: CRI-O's pause image is kubeadm's", pause, nodes["sandboxImage"])
+        # Every preKubeadmCommand runs before kubeadm; later patches append their own after it.
+        pre = config.get("preKubeadmCommands") or []
+        self.expect(f"{where}: CRI-O restarts once before kubeadm", pre.count("systemctl restart crio"), 1)
+        self.expect_true(f"{where}: CRI-O restarts after the trust bundle is extracted",
+                         "update-ca-trust extract" in pre and "systemctl restart crio" in pre
+                         and pre.index("update-ca-trust extract") < pre.index("systemctl restart crio"))
         self.expect(f"{where}: kubelet serverTLSBootstrap patch",
                     yaml.safe_load(files.get(KUBELET_PATCH) or "{}"), {"serverTLSBootstrap": True})
         self.expect(f"{where}: NTP servers", config.get("ntp", {}).get("servers"), nodes["ntpServers"])

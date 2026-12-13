@@ -12,6 +12,10 @@ kind: BundleLock
 kubernetes:
   # CAPI v1.14 supports v1.33-v1.37 for management and workload clusters.
   version: v1.36.6
+  # The pod sandbox image for this version: kubeadm's (kubeadm config images list). Nodes set it
+  # as CRI-O's pause_image (the classes' sandboxImage), since CRI-O's packaged default can be
+  # another tag the archive doesn't hold. Bump it with version.
+  sandboxImage: registry.k8s.io/pause:3.10.2
   # Test only, never shipped: the version the Kubernetes upgrade gate starts from. Nodes
   # built at this version (images/node-bootc/build.sh --upgrade-from) are upgraded to
   # `version`. One minor below it.

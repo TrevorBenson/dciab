@@ -8,6 +8,7 @@ podCIDR: 10.244.0.0/16
 serviceCIDR: 10.245.0.0/16
 nodes:
   registryMirror: registry.dc1.example.com
+  sandboxImage: registry.k8s.io/pause:3.10.2
   mirroredRegistries:
   - docker.io
   - quay.io

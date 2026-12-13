@@ -36,7 +36,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LAB_DIR="${LAB_DIR:-$HOME/.dciab-ci}"; mkdir -p "$LAB_DIR"; chmod 700 "$LAB_DIR"
 CACHE=/var/cache/dciab-lab
 STATE=/root/.dciab/ci-state
-KEY="$(sha256sum "$ROOT/bundle.lock" | cut -c1-16)"
+# The cache key covers bundle.lock and payload()'s own text, so a change to either rebuilds it
+# (not a change only to the scripts it runs).
+KEY="$( { cat "$ROOT/bundle.lock"; sed -n '/^payload() {/,/^}/p' "$ROOT/hack/lab/mgmt.sh"; } | sha256sum | cut -c1-16)"
 PAYLOAD="$CACHE/payload-$KEY"
 CONFIG="$LAB_DIR/dciab.yaml"
 # The token reaches root's dciab through the environment (sudo --preserve-env), never on a command line.
@@ -88,7 +90,21 @@ payload() {
   cd "$ROOT"
   local crds; crds="$(python3 hack/fetch_crds.py)"
   addons/cilium/install.sh charts/capi-cluster/ci/proxmox-values.yaml --template > "$LAB_DIR/cilium.yaml"
-  python3 build/inventory.py --manifests "$crds" --extra "$LAB_DIR/cilium.yaml" --format yaml > "$LAB_DIR/images.yaml"
+  addons/kubelet-csr-approver/install.sh charts/capi-cluster/ci/proxmox-values.yaml --template > "$LAB_DIR/kubelet-csr-approver.yaml"
+  # kubeadm's own images (the control plane, etcd, CoreDNS, pause), as the archive lists them
+  # (ci.yml): offline, MGMT's nodes pull them from the seed registry or not at all (lab run
+  # 49043047551: kubeadm init's preflight failed on every one). kubeadm only lists them here.
+  local k8s; k8s="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["kubernetes"]["version"])' bundle.lock)"
+  [[ "$k8s" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || lab_die "bad kubernetes.version: $k8s"
+  curl -fsSL --connect-timeout 20 --max-time 300 -o "$LAB_DIR/kubeadm" "https://dl.k8s.io/release/$k8s/bin/linux/amd64/kubeadm"
+  echo "$(curl -fsSL --connect-timeout 20 --max-time 60 "https://dl.k8s.io/release/$k8s/bin/linux/amd64/kubeadm.sha256")  $LAB_DIR/kubeadm" | sha256sum -c --quiet -
+  chmod +x "$LAB_DIR/kubeadm"
+  "$LAB_DIR/kubeadm" config images list --kubernetes-version "$k8s" > "$LAB_DIR/kubeadm.txt"
+  local sandbox; sandbox="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["kubernetes"]["sandboxImage"])' bundle.lock)"
+  grep -qxF "$sandbox" "$LAB_DIR/kubeadm.txt" \
+    || lab_die "bundle.lock kubernetes.sandboxImage ($sandbox) isn't kubeadm $k8s's pause image: $(grep /pause: "$LAB_DIR/kubeadm.txt")"
+  python3 build/inventory.py --manifests "$crds" --extra "$LAB_DIR/cilium.yaml" --extra "$LAB_DIR/kubelet-csr-approver.yaml" \
+    --kubeadm-images "$LAB_DIR/kubeadm.txt" --format yaml > "$LAB_DIR/images.yaml"
   python3 build/archive.py binaries --out "$PAYLOAD"
   python3 build/archive.py images --inventory "$LAB_DIR/images.yaml" --out "$PAYLOAD" --oras "$PAYLOAD/bin/oras"
   python3 build/archive.py charts --out "$PAYLOAD"
