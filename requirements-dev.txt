@@ -3,3 +3,4 @@ jsonschema>=4.18
 PyYAML>=5.4
 pytest>=7
 pytest-xdist>=3   # CI runs the suite in parallel: python -m pytest -n auto
+complexipy==9.0.0 # the cognitive-complexity ratchet (hack/complexity.sh); scores change between versions

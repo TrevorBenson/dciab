@@ -10,7 +10,7 @@ $ python hack/fetch_crds.py      # CAPI and provider CRDs pinned in bundle.lock;
 $ python -m pytest
 ```
 
-DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, run `hack/check.sh`: what CI's quick jobs run, failing if a test CI runs was skipped (`--allow-skips` to let it). To run it before every push: `git config core.hooksPath .githooks`.
+DCiaB's Python floor is Rocky Linux 10's `python3` ([docs/VALIDATE.md](docs/VALIDATE.md)). Before pushing, run `hack/check.sh`: what CI's quick jobs run, failing if a test CI runs was skipped (`--allow-skips` to let it). To run it before every push: `git config core.hooksPath .githooks`. It includes the complexity ratchet, `hack/complexity.sh`: no function over a cognitive complexity of 25, except those in `complexipy-snapshot.json`, which may only get simpler (`hack/complexity.sh --update` after simplifying one).
 
 ## What CI checks
 

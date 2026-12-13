@@ -36,6 +36,7 @@ fail() { printf '\ncheck.sh: FAILED: %s\n' "$*" >&2; exit 1; }
 step "tools"
 python3 -c 'import jsonschema, pytest, xdist, yaml' 2>/dev/null \
   || fail "python3 lacks pytest, pytest-xdist, jsonschema or PyYAML: pip install -r requirements-dev.txt"
+command -v complexipy >/dev/null || fail "complexipy isn't installed: pip install -r requirements-dev.txt"
 command -v shellcheck >/dev/null || fail "shellcheck isn't installed (hack/lint.sh needs it)"
 missing=()
 for tool in helm openssl age age-keygen; do
@@ -65,6 +66,9 @@ python3 hack/gen_config_docs.py --check || fail "run python3 hack/gen_config_doc
 
 step "docs/CLI.md matches the commands (hack/gen_cli_docs.py --check)"
 python3 hack/gen_cli_docs.py --check || fail "run python3 hack/gen_cli_docs.py and commit docs/CLI.md"
+
+step "cognitive complexity doesn't grow (hack/complexity.sh)"
+hack/complexity.sh || fail "a function's cognitive complexity grew past the limit: split it (hack/complexity.sh says how)"
 
 step "released ClusterClasses are unchanged (hack/check_frozen_classes.sh)"
 # It reads the release tags and needs the full history, as CI's checkout (fetch-depth: 0) has:
