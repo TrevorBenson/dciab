@@ -250,6 +250,7 @@ def cluster_values(site: dict, name: str, trust_bundle: str, lock: Optional[dict
         "nodes": {
             "registryMirror": f"registry.{domain}",
             "mirroredRegistries": list(lock["mirroredRegistries"]),
+            "sandboxImage": lock["kubernetes"]["sandboxImage"],
             "trustBundle": trust_bundle,
             "ntpServers": time_servers(spec),
             "sshAuthorizedKeys": keys,

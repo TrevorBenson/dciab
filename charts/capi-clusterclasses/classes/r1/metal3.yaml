@@ -114,6 +114,17 @@ spec:
             Upstream registries (such as docker.io; no port) that nodes pull through registryMirror.
             Each one gets a CRI-O mirror entry. A list, so a new upstream needs no new
             class revision.
+    - name: sandboxImage
+      required: true
+      schema:
+        openAPIV3Schema:
+          type: string
+          minLength: 1
+          description: >-
+            The pod sandbox (pause) image CRI-O runs every pod with: kubeadm's own for the
+            cluster's Kubernetes version, so it comes from the registry mirror with the other
+            kubeadm images. CRI-O's packaged default may be another tag, which an offline site
+            wouldn't have.
     - name: podSecurityExemptNamespaces
       required: true
       schema:
@@ -365,6 +376,48 @@ spec:
                   - name: dciab
                     sudo: "ALL=(ALL) NOPASSWD:ALL"
                     sshAuthorizedKeys: {{ .sshAuthorizedKeys | toJson }}
+    - name: sandboxImage
+      description: CRI-O's pause image is kubeadm's (sandboxImage), set before kubeadm runs.
+      definitions:
+        - selector:
+            apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+            kind: KubeadmControlPlaneTemplate
+            matchResources:
+              controlPlane: true
+          jsonPatches:
+            - op: add
+              path: /spec/template/spec/kubeadmConfigSpec/files/-
+              valueFrom:
+                template: |
+                  path: /etc/crio/crio.conf.d/20-dciab-sandbox.conf
+                  owner: root:root
+                  permissions: "0644"
+                  content: |
+                    [crio.image]
+                    pause_image = {{ .sandboxImage | quote }}
+            - op: add
+              path: /spec/template/spec/kubeadmConfigSpec/preKubeadmCommands/-
+              value: systemctl restart crio
+        - selector:
+            apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+            kind: KubeadmConfigTemplate
+            matchResources:
+              machineDeploymentClass:
+                names: [default]
+          jsonPatches:
+            - op: add
+              path: /spec/template/spec/files/-
+              valueFrom:
+                template: |
+                  path: /etc/crio/crio.conf.d/20-dciab-sandbox.conf
+                  owner: root:root
+                  permissions: "0644"
+                  content: |
+                    [crio.image]
+                    pause_image = {{ .sandboxImage | quote }}
+            - op: add
+              path: /spec/template/spec/preKubeadmCommands/-
+              value: systemctl restart crio
     - name: kubeVip
       description: kube-vip static pod holding the API VIP on control plane nodes.
       definitions:

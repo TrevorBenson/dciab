@@ -28,6 +28,7 @@ encryption:
 
 # nodes:                            # settings shared by every node
 #   registryMirror: registry.dc1.example.com
+#   sandboxImage: registry.k8s.io/pause:3.10.2   # bundle.lock kubernetes.sandboxImage
 #   mirroredRegistries: [docker.io, quay.io, ghcr.io, registry.k8s.io]   # bundle.lock mirroredRegistries
 #   trustBundle: |                  # platform CA, PEM
 #     -----BEGIN CERTIFICATE-----

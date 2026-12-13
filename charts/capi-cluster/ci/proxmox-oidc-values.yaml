@@ -11,6 +11,7 @@ labels:
   dciab.io/role: mgmt
 nodes:
   registryMirror: registry.dc3.example.com
+  sandboxImage: registry.k8s.io/pause:3.10.2
   mirroredRegistries:
   - docker.io
   - quay.io
