@@ -10,6 +10,8 @@ $ sudo dciab media --key ~/cosign.pub
 $ sudo dciab up --age-identity ~/alice.agekey
 ```
 
+![The Day 0 run: validate, media and up; the steps up runs; Cluster API moving into MGMT](diagrams/day0-run.png)
+
 `dciab up` runs every step the site needs, in order, each with its own checks, and stops at the first problem. Fix what it reports (usually a value in the config) and run it again: finished steps go by quickly, because every step is safe to rerun. The rest of this page is what each of those moments looks like.
 
 - **A site whose Proxmox VE already runs** has no `spec.hypervisors`, so `up` skips `services` and `hypervisors`. Its API token and fingerprint are in the config from the start. `up` runs `templates` only when `platform.proxmox.templateImport` gives it a token ([TEMPLATES.md](TEMPLATES.md#credentials)); without one, publish the node template yourself before `up`.

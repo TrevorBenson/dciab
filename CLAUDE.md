@@ -47,3 +47,4 @@ DCiaB sets up a whole data center; the operator's path through it should stay as
 | `.github/workflows/` | `ci.yml` (hosted), `lab*.yml` (self-hosted lab runner), archive and release |
 | `handoff/` | Planner ↔ runner tasks and reports; finished ones in `handoff/ARCHIVE.md` |
 | `docs/` | Components (what a site runs), roadmap, versioning, ADRs |
+| `docs/diagrams/` | Excalidraw sources and their PNGs (`hack/render_diagrams.py`) |
