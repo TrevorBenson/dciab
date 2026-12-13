@@ -36,7 +36,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LAB_DIR="${LAB_DIR:-$HOME/.dciab-ci}"; mkdir -p "$LAB_DIR"; chmod 700 "$LAB_DIR"
 CACHE=/var/cache/dciab-lab
 STATE=/root/.dciab/ci-state
-# The cache key covers bundle.lock and the payload recipe below, so a recipe change rebuilds it.
+# The cache key covers bundle.lock and payload()'s own text, so a change to either rebuilds it
+# (not a change only to the scripts it runs).
 KEY="$( { cat "$ROOT/bundle.lock"; sed -n '/^payload() {/,/^}/p' "$ROOT/hack/lab/mgmt.sh"; } | sha256sum | cut -c1-16)"
 PAYLOAD="$CACHE/payload-$KEY"
 CONFIG="$LAB_DIR/dciab.yaml"
@@ -99,6 +100,8 @@ payload() {
   echo "$(curl -fsSL --connect-timeout 20 --max-time 60 "https://dl.k8s.io/release/$k8s/bin/linux/amd64/kubeadm.sha256")  $LAB_DIR/kubeadm" | sha256sum -c --quiet -
   chmod +x "$LAB_DIR/kubeadm"
   "$LAB_DIR/kubeadm" config images list --kubernetes-version "$k8s" > "$LAB_DIR/kubeadm.txt"
+  grep -qxF "$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["kubernetes"]["sandboxImage"])' bundle.lock)" "$LAB_DIR/kubeadm.txt" \
+    || lab_die "bundle.lock kubernetes.sandboxImage isn't kubeadm $k8s's pause image: $(grep /pause: "$LAB_DIR/kubeadm.txt")"
   python3 build/inventory.py --manifests "$crds" --extra "$LAB_DIR/cilium.yaml" --extra "$LAB_DIR/kubelet-csr-approver.yaml" \
     --kubeadm-images "$LAB_DIR/kubeadm.txt" --format yaml > "$LAB_DIR/images.yaml"
   python3 build/archive.py binaries --out "$PAYLOAD"

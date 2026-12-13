@@ -36,7 +36,7 @@ def test_every_class_sets_crios_pause_image_before_kubeadm(provider):
     variable = next(v for v in cc["spec"]["variables"] if v["name"] == "sandboxImage")
     assert variable["required"] is True
     names = [p["name"] for p in cc["spec"]["patches"]]
-    assert names.index("sandboxImage") == names.index("nodeBase") + 1   # nodeBase makes the files list
+    assert names.index("sandboxImage") > names.index("nodeBase")   # nodeBase makes the files list
     patch = cc["spec"]["patches"][names.index("sandboxImage")]
     kinds = {d["selector"]["kind"]: d["jsonPatches"] for d in patch["definitions"]}
     assert set(kinds) == {"KubeadmControlPlaneTemplate", "KubeadmConfigTemplate"}
@@ -70,3 +70,27 @@ def test_the_lab_payload_lists_kubeadms_images():
     assert "kubeadm.sha256" in body and "sha256sum -c" in body
     key = next(line for line in text.splitlines() if line.startswith("KEY="))
     assert "payload() {" in key   # the cache key covers the recipe
+
+
+def test_sandbox_image_doesnt_change_the_node_image_id(tmp_path):
+    """The node image doesn't read sandboxImage: changing it mustn't publish a new image."""
+    import shutil
+    import subprocess
+    repo = tmp_path / "repo"
+    shutil.copytree(ROOT / "images/node-bootc", repo / "images/node-bootc")
+    (repo / "hack/lab").mkdir(parents=True)
+    shutil.copy(ROOT / "hack/lab/node-image-id.sh", repo / "hack/lab/")
+    shutil.copy(ROOT / "bundle.lock", repo / "bundle.lock")
+    git = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run(git[:3] + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-qm", "x"], check=True)
+
+    def node_id():
+        return subprocess.run(["bash", str(repo / "hack/lab/node-image-id.sh")], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    before = node_id()
+    lock = (repo / "bundle.lock").read_text().replace(SANDBOX, "registry.k8s.io/pause:9.9")
+    (repo / "bundle.lock").write_text(lock)
+    assert node_id() == before

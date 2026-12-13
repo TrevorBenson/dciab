@@ -13,7 +13,9 @@ inputs() {
 import json, yaml
 lock = yaml.safe_load(open("bundle.lock"))
 nodes = {k: v for k, v in (lock.get("nodeImages") or {}).items() if k != "published"}
-print(json.dumps({"kubernetes": lock.get("kubernetes"), "nodeImages": nodes}, sort_keys=True))
+# sandboxImage reaches nodes through the ClusterClasses, not the image.
+k8s = {k: v for k, v in (lock.get("kubernetes") or {}).items() if k != "sandboxImage"}
+print(json.dumps({"kubernetes": k8s, "nodeImages": nodes}, sort_keys=True))
 PY
 }
 id="$(inputs | sha256sum | cut -c1-8)"
