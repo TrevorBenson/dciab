@@ -113,7 +113,7 @@ while (( $# )); do
     *) [[ -z "$config" ]] || usage; config="$1"; shift ;;
   esac
 done
-[[ -n "$config" ]] || usage
+[[ -n "$config" ]] || config="$(PYTHONPATH="$ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" python3 -m dciab_state --site-config "dciab mgmt")" || usage
 [[ -f "$config" ]] || die "no such config: $config"
 # --until longhorn: the storage step's old name, accepted for one minor release.
 if [[ "$until" == longhorn ]]; then

@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
-# dciab on the bootstrap appliance. Once dciab media has copied and verified the archive, every
-# step runs that copy (<work>/current names it), so the steps match the archive's images and
-# pins; until then, and for media itself, the read-only copy shipped in the image runs.
+# dciab on the bootstrap appliance. Once dciab media has copied the archive, verified its
+# signature and finished, every step runs that copy (<work>/current names it), so the steps
+# match the archive's images and pins. Until then, and for media and verify-archive (which make
+# and check the copy), the read-only copy shipped in the image runs. The copy runs as root, so
+# it must be root's alone: owned by the user running it (root) and writable by nobody else,
+# the folder and the file.
 set -euo pipefail
-current="${DCIAB_WORK:-/var/lib/dciab/work}/current/dciab"
+image=/usr/share/dciab/dciab
+work="${DCIAB_TEST_WORK:-/var/lib/dciab/work}"   # DCIAB_TEST_WORK: tests only
 case "${1:-}" in
-  media|verify-archive|help|-h|--help|"") exec /usr/share/dciab/dciab "$@" ;;
+  media|verify-archive|help|-h|--help|"") exec "$image" "$@" ;;
 esac
-if [[ -x "$current" ]]; then
-  exec "$current" "$@"
-fi
-exec /usr/share/dciab/dciab "$@"
+copy="$work/current/dciab"
+[[ -x "$copy" ]] || exec "$image" "$@"
+owner="$(id -u)"   # root, under sudo
+for f in "$work/current/" "$copy"; do
+  read -r uid mode < <(stat -L -c '%u %a' "$f")
+  if [[ "$uid" != "$owner" ]] || (( 8#$mode & 8#022 )); then
+    echo "dciab: not running $copy: $f isn't root's alone (owner $uid, mode $mode); running $image" >&2
+    exec "$image" "$@"
+  fi
+done
+exec "$copy" "$@"

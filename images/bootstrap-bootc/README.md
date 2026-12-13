@@ -8,7 +8,7 @@ A Rocky Linux 10 image-mode (bootc) system that runs the whole DCiaB bootstrap. 
 - podman, skopeo, NetworkManager, firewalld, OpenSSH
 - the NFS client, for an NFS site backup target (`dciab mgmt` mounts it around the pivot)
 - kind, helm and kubectl at the `bundle.lock` versions
-- dciab, read-only under `/usr/share/dciab` (`dciab` on the PATH)
+- dciab, read-only under `/usr/share/dciab`. `dciab` on the PATH runs it until `dciab media` has copied, verified (signature included) and set up the archive; from then on it runs that copy, `<work>/current`, for every command but `media` and `verify-archive` ([`docs/MEDIA.md`](../../docs/MEDIA.md))
 
 It carries no container images, which keeps it small. The Day 0 images (CoreDNS, Caddy, DCiaB's chrony, Kea, Zot, the proxmox-auto-install-assistant) come from the archive's payload: `dciab media` copies the archive onto the work disk and loads them from there once, each checked against its `bundle.lock` digest ([`docs/MEDIA.md`](../../docs/MEDIA.md)). The appliance's root filesystem is the work disk, so root's default container storage is already where they belong.
 

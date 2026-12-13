@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+import dciab_state
+
 import yaml
 from dciab_state import default_state
 
@@ -360,7 +362,7 @@ def parser() -> argparse.ArgumentParser:
     """The command's options. hack/gen_cli_docs.py renders docs/CLI.md from them."""
     p = argparse.ArgumentParser(prog="dciab status", description="Where a site's bootstrap stands (read-only).",
                                 usage="dciab status <config> [--state DIR] [--output text|json]")
-    p.add_argument("config", help="path to the site config")
+    p.add_argument("config", nargs="?", help="path to the site config (default: the site copy, /var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     p.add_argument("--root", required=True, help=argparse.SUPPRESS)  # set by the dciab entrypoint
     p.add_argument("--state", metavar="DIR", help="the state folder (default: .dciab/state next to the config; "
                                                   "/var/lib/dciab/work/state on the bootstrap appliance)")
@@ -371,6 +373,8 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
+    if not args.config:
+        args.config = dciab_state.default_config("dciab status")
     # Every refusal below comes before anything is printed, so --output json never prints
     # half a document.
     config = Path(args.config).resolve()

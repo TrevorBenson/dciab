@@ -296,7 +296,8 @@ def test_on_the_appliance_the_printed_commands_need_no_paths(tmp_path, monkeypat
     # The appliance's dciab finds the config, the state, the ISOs and the copy itself, once
     # <work>/current names the copy.
     work, site = tmp_path / "work", tmp_path / "site"
-    (work / "dciab-1").mkdir(parents=True)
+    (work / "dciab-1" / "lib" / "dciab_state").mkdir(parents=True)
+    (work / "dciab-1" / "lib" / "dciab_state" / "__init__.py").write_text("def default_config(prog): ...\n")
     site.mkdir()
     monkeypatch.setattr(cli, "WORK_DIR_APPLIANCE", work)
     monkeypatch.setattr(cli, "SITE", site)
@@ -306,6 +307,9 @@ def test_on_the_appliance_the_printed_commands_need_no_paths(tmp_path, monkeypat
     lines = cli.next_commands(work / "dciab-1", site / "dciab.yaml", work)
     assert [line.split("#")[0].split() for line in lines] == [
         ["sudo", "dciab", step] for step in ("services", "hypervisors", "templates", "seed", "mgmt")]
+    # An archive older than this dciab: its steps don't default the config, so spell it out.
+    (work / "dciab-1" / "lib" / "dciab_state" / "__init__.py").write_text("")
+    assert "--state" in cli.next_commands(work / "dciab-1", site / "dciab.yaml", work)[0]
 
 
 def test_elsewhere_the_printed_commands_name_the_copy_state_and_isos():

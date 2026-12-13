@@ -34,6 +34,8 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+import dciab_state
+
 PROG = "dciab templates"
 
 
@@ -120,12 +122,14 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--timeout", type=float, default=3600, metavar="SECONDS",
                     help="for the upload and each Proxmox VE task (default: %(default)s)")
     ap.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
-    ap.add_argument("config", help="path to the site config")
+    ap.add_argument("config", nargs="?", help="path to the site config (default: the site copy, /var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     return ap
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
+    if not args.config:
+        args.config = dciab_state.default_config("dciab templates")
     try:
         import jsonschema  # noqa: F401
         import yaml  # noqa: F401

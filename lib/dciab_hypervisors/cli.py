@@ -66,6 +66,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import dciab_state
+
 STEPS = ("answer", "iso", "media", "wait", "post")
 
 
@@ -590,7 +592,7 @@ def parser() -> argparse.ArgumentParser:
                          "password with it, and the CAPMOX token's sealed copy to write it where tokenSecret "
                          "points when that file is missing or stale")
     ap.add_argument("--print", dest="print_only", action="store_true", help="show the plan; change nothing")
-    ap.add_argument("config", help="path to the site config")
+    ap.add_argument("config", nargs="?", help="path to the site config (default: the site copy, /var/lib/dciab/site/dciab.yaml, on the bootstrap appliance only)")
     return ap
 
 
@@ -639,6 +641,8 @@ def root_only_state(config: Path, state: Optional[Path]) -> Optional[str]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
+    if not args.config:
+        args.config = dciab_state.default_config("dciab hypervisors")
     try:
         import jsonschema  # noqa: F401
         import yaml  # noqa: F401

@@ -32,7 +32,9 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Union
 
-SITE = Path("/var/lib/dciab/site")
+# DCIAB_TEST_SITE moves the appliance's site for tests only.
+SITE = Path(os.environ.get("DCIAB_TEST_SITE") or "/var/lib/dciab/site")
+SITE_CONFIG_NAME = "dciab.yaml"
 LEGACY = Path(".dciab") / "state"
 LOCAL_SECRETS = "secrets"
 
@@ -215,3 +217,17 @@ def find_state(config: PathLike, site: PathLike = SITE) -> Path:
             pass
         return state
     return config_dir / LEGACY
+
+
+def default_config(prog: str = "dciab") -> str:
+    """The config for a step given none: the appliance's site copy, SITE/dciab.yaml. Elsewhere
+    there is no default. Exits 2 with what to do when there's none to use."""
+    config = SITE / SITE_CONFIG_NAME
+    if config.is_file():
+        return str(config)
+    if SITE.exists() and not os.access(SITE, os.R_OK | os.X_OK):
+        print(f"{prog}: the site copy of the config ({config}) is root-only: run it with sudo", file=sys.stderr)
+    else:
+        print(f"{prog}: give the config file, for example: {prog} ./dciab.yaml (only the bootstrap appliance "
+              f"has a default: {config})", file=sys.stderr)
+    raise SystemExit(2)
