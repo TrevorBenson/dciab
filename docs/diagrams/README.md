@@ -15,6 +15,6 @@ To change one, open its `.excalidraw` file at excalidraw.com (or in the VS Code 
 $ python3 hack/render_diagrams.py
 ```
 
-It needs npm, Python's playwright and PyYAML packages (Pillow too, for smaller PNGs), and Chrome or Chromium. Text is drawn with the machine's sans-serif font, so a re-render elsewhere can shift slightly. `tests/test_diagrams.py` fails while a PNG is older than its source.
+It needs npm, Python's playwright and PyYAML packages (Pillow too, for smaller PNGs), and Chrome or Chromium. Text is drawn with the machine's sans-serif font, so a re-render elsewhere can shift slightly. `tests/test_diagrams.py` fails while a PNG doesn't match its current source (it compares the source's sha256, which the PNG records).
 
 Keep a diagram readable at the docs' width: about 1,250 units wide, text 16 or larger, and few words. The page around it explains; the diagram shows how the parts relate.

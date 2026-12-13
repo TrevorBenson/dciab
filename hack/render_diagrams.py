@@ -99,7 +99,8 @@ def render(sources, scale: int = 2) -> None:
         page.set_content("<html><body></body></html>")
         page.add_script_tag(content=js)
         for src in sources:
-            scene = json.loads(src.read_text())
+            raw = src.read_bytes()   # one snapshot: the scene and its hash come from the same bytes
+            scene = json.loads(raw)
             data = page.evaluate("""async ([scene, scale]) => {
               const blob = await ExcalidrawUtils.exportToBlob({
                 elements: scene.elements, files: scene.files || {}, mimeType: "image/png",
@@ -108,8 +109,14 @@ def render(sources, scale: int = 2) -> None:
               const buf = new Uint8Array(await blob.arrayBuffer());
               let s = ""; for (const c of buf) s += String.fromCharCode(c); return btoa(s);
             }""", [scene, scale])
-            png = with_text(small(base64.b64decode(data)), KEY, source_sha(src))
-            src.with_suffix(".png").write_bytes(png)
+            png = with_text(small(base64.b64decode(data)), KEY, hashlib.sha256(raw).hexdigest())
+            out = src.with_suffix(".png")
+            tmp = out.with_name(f".{out.name}.tmp")
+            try:
+                tmp.write_bytes(png)
+                os.replace(tmp, out)   # never a half-written PNG that looks current
+            finally:
+                tmp.unlink(missing_ok=True)
             print(f"rendered {src.with_suffix('.png').relative_to(ROOT)}")
         browser.close()
 
