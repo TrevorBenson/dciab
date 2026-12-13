@@ -32,7 +32,7 @@ The bootstrap host is temporary. Its DNS addresses move to MGMT on Day 1 and its
 | --- | --- |
 | Plan a site: what to decide and gather first | [docs/PLAN.md](docs/PLAN.md) |
 | Run it, step by step, with checks | [docs/QUICKSTART.md](docs/QUICKSTART.md) |
-| Write the config | [docs/CONFIG.md](docs/CONFIG.md) and [examples/](examples/) |
+| Write the config | [docs/CONFIG.md](docs/CONFIG.md): each section, then every key; and [examples/](examples/) |
 | Fix a step that stopped | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
 | Find any other page | [docs/README.md](docs/README.md) |
 | Change DCiaB itself | [CONTRIBUTING.md](https://github.com/TrevorBenson/dciab/blob/main/CONTRIBUTING.md) in the source repository |
