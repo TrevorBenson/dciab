@@ -32,6 +32,7 @@ People who plan a site, write its config and run the steps.
 
 | Page | What it covers |
 | --- | --- |
+| [CONFIG-GUIDE.md](CONFIG-GUIDE.md) | Write the config, section by section: what each decides and what to have ready |
 | [CONFIG.md](CONFIG.md) | Every key of the site config, generated from the schema |
 | [CLI.md](CLI.md) | Every command and its options, generated from the commands |
 | [STATE.md](STATE.md) | The state folder: what each file is, which step writes it, what's secret, what to keep |
