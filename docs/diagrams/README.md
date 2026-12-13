@@ -1,0 +1,18 @@
+# Diagrams
+
+Each diagram is an [Excalidraw](https://excalidraw.com) file (`.excalidraw`, the source) with the PNG the docs show beside it.
+
+| Diagram | Shows | Shown in |
+| --- | --- | --- |
+| [site-networks](site-networks.png) | A bare Proxmox VE site's networks and the addresses the config gives them | [PLAN.md](../PLAN.md#3-what-the-site-provides) |
+| [day0-run](day0-run.png) | The three Day 0 commands, what `dciab up` runs, and where Cluster API lives | [README.md](../../README.md#the-run-at-a-glance) |
+| [design-choices](design-choices.png) | What to decide first, and the config key that holds each choice | [PLAN.md](../PLAN.md) |
+| [trust-and-secrets](trust-and-secrets.png) | The release key, the recipients, the platform CA, and where each kind of secret lives | [PLAN.md](../PLAN.md#4-recipients-and-their-keys) |
+
+To change one, open its `.excalidraw` file at excalidraw.com (or in the VS Code Excalidraw extension), edit, save it back here, then render the PNG:
+
+```console
+$ python3 hack/render_diagrams.py
+```
+
+It needs npm, Python's playwright package and Chrome or Chromium; `tests/test_diagrams.py` fails while a PNG is older than its source.

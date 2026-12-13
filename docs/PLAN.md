@@ -2,6 +2,8 @@
 
 What to decide and gather before the first step runs. The config (`dciab.yaml`) is the only input, and nothing site-specific has a default, so most of planning is collecting the values it asks for. Every key is in [CONFIG.md](CONFIG.md); what is built today is in [ROADMAP.md](ROADMAP.md).
 
+![The design choices, left to right as this page asks them, and the config key that holds each](diagrams/design-choices.png)
+
 ## 1. Choose a starting point and an example
 
 | The site has | Start from | DCiaB's first steps |
@@ -23,6 +25,8 @@ Everything from `dciab media` on runs on the bootstrap host: **Rocky Linux 10 (x
 Other operating systems can write the config and run `dciab validate`, but can't be the bootstrap host. Size the work disk for the archive's payload plus container storage and the seed registry; `dciab media` checks the free space before copying ([MEDIA.md](MEDIA.md)).
 
 ## 3. What the site provides
+
+![A bare Proxmox VE site on Day 0: the node network with the bootstrap host, hypervisors and MGMT, the routed BMC networks, and the site's own services](diagrams/site-networks.png)
 
 **Network, every site:**
 - switches configured: VLANs, trunks, MTU, gateways, and BGP peers when `loadBalancer.mode: bgp` (DCiaB never changes a switch);
@@ -51,6 +55,8 @@ Other operating systems can write the config and run `dciab validate`, but can't
 - block storage for INFRA (`spec.storage.block.provider`): Longhorn, the site's array, or an existing StorageClass.
 
 ## 4. Recipients and their keys
+
+![Trust and secrets: the release key proves the archive, the recipients open what DCiaB generates, the platform CA, and where each kind of secret lives](diagrams/trust-and-secrets.png)
 
 The keys and passwords DCiaB generates (the platform CA key, hypervisor root passwords, API tokens, the backup key) and every backup are encrypted to the age public keys in `spec.bootstrap.recipients`. At least two are required, so recovery never depends on one person.
 

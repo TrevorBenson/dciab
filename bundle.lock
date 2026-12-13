@@ -402,6 +402,10 @@ tools:
   syft: v1.57.2   # SBOMs of the archive's images and binaries (build only)
   rclone: v1.76.0 # uploads backups to an S3 site target (dciab mgmt's CAPI exports; the backup image)
 
+# Documentation tooling only: never in the archive or an image.
+docsTools:
+  excalidrawUtils: 0.1.2   # npm @excalidraw/utils: hack/render_diagrams.py renders docs/diagrams/*.png with it
+
 # sha256 of every manifest hack/fetch_crds.py downloads; it refuses a mismatch or an
 # unpinned file. After a version change: python3 hack/fetch_crds.py --print-checksums,
 # review, paste here.
