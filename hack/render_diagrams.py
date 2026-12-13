@@ -77,7 +77,7 @@ def utils_js() -> Path:
     js = CACHE / version / "node_modules" / "@excalidraw" / "utils" / "dist" / "excalidraw-utils.min.js"
     if not js.is_file():
         (CACHE / version).mkdir(parents=True, exist_ok=True)
-        subprocess.run(["npm", "install", "--silent", "--no-save", "--prefix", str(CACHE / version),
+        subprocess.run(["npm", "install", "--silent", "--no-save", "--ignore-scripts", "--prefix", str(CACHE / version),
                         f"@excalidraw/utils@{version}"], check=True)
     return js
 

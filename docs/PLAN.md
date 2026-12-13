@@ -2,7 +2,7 @@
 
 What to decide and gather before the first step runs. The config (`dciab.yaml`) is the only input, and nothing site-specific has a default, so most of planning is collecting the values it asks for. Every key is in [CONFIG.md](CONFIG.md); what is built today is in [ROADMAP.md](ROADMAP.md).
 
-![The design choices, left to right as this page asks them, and the config key that holds each](diagrams/design-choices.png)
+![The design choices: installed hypervisors or bare servers; the appliance or your own host; Day 0 services (DNS always DCiaB's, NTP the site's or DCiaB's, DHCP and IPAM on bare sites); the platform choices and their keys](diagrams/design-choices.png)
 
 ## 1. Choose a starting point and an example
 
