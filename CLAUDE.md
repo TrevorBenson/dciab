@@ -25,7 +25,7 @@ DCiaB is built by a **planner** (Claude in a cloud session: writes the code and 
 
 ## Keep it simple
 
-DCiaB sets up a whole data center; the operator's path through it should stay as short as the topic allows. Before adding a command, a flag or a config key, ask whether a default from the config, or a rerun of an existing step, would do. A pivot from a Day 0 service to the site's (or to MGMT's) is a config change and a rerun, not a new command. `hack/complexity.sh` caps a function's cognitive complexity at 25 (older functions over it, in `complexipy-snapshot.json`, may only get simpler), and `tests/test_simplicity.py` caps an operator page at 250 lines.
+DCiaB sets up a whole data center; the operator's path through it should stay as short as the topic allows. Before adding a command, a flag or a config key, ask whether a default from the config, or a rerun of an existing step, would do. A pivot from a Day 0 service to the site's (or to MGMT's) is a config change and a rerun, not a new command. `hack/complexity.sh` caps a function's cognitive complexity at 25 (older functions over it, in `complexipy-snapshot.json`, may only get simpler), and `tests/test_simplicity.py` caps an operator page (`README.md` and `docs/*.md`) at 250 lines.
 
 ## Where things are
 

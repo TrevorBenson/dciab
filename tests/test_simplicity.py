@@ -9,10 +9,10 @@ sys.path.insert(0, str(ROOT / "hack"))
 
 from complexity_snapshot import growth  # noqa: E402
 
-# A page an operator reads start to finish stays short; past this, split it. Reference pages
-# that are generated or looked things up in are exempt, and so is the roadmap.
+# An operator page (README.md and docs/*.md) stays short; past this, split it. CONFIG.md, the
+# generated reference, is exempt until its guided half is split out.
 PAGE_LINES = 250
-EXEMPT = {"docs/CONFIG.md", "docs/CLI.md", "docs/ROADMAP.md"}
+EXEMPT = {"docs/CONFIG.md"}
 
 
 def test_the_snapshot_only_shrinks():
@@ -35,3 +35,10 @@ def test_operator_pages_stay_short():
     long = {str(p.relative_to(ROOT)): n for p in pages
             if (n := len(p.read_text().splitlines())) > PAGE_LINES and str(p.relative_to(ROOT)) not in EXEMPT}
     assert long == {}, f"split these pages (over {PAGE_LINES} lines): {long}"
+
+
+def test_the_check_changes_nothing_and_never_shallows_a_clone():
+    text = (ROOT / "hack/complexity.sh").read_text()
+    assert "--no-write-fetch-head" in text and "is-shallow-repository" in text
+    assert "GIT_TERMINAL_PROMPT=0" in text and "timeout 60 git fetch" in text
+    assert 'cp "$tmp/snap.json" "$SNAP"' in text   # complexipy's rewrite is undone
