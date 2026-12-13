@@ -691,9 +691,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     p = parser()
-    args = p.parse_args(argv)
-    if not args.config:
-        args.config = dciab_state.default_config("dciab seed")
+    args = dciab_state.with_default_config(p.parse_args(argv), "dciab seed")
     if (args.purge_state or args.force) and not args.remove:
         p.error("--purge-state and --force go with --remove")
 

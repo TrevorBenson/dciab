@@ -231,3 +231,10 @@ def default_config(prog: str = "dciab") -> str:
         print(f"{prog}: give the config file, for example: {prog} ./dciab.yaml (only the bootstrap appliance "
               f"has a default: {config})", file=sys.stderr)
     raise SystemExit(2)
+
+
+def with_default_config(args, prog: str = "dciab"):
+    """args, with args.config the site copy (default_config) when the command line gave none."""
+    if not args.config:
+        args.config = default_config(prog)
+    return args

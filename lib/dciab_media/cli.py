@@ -1099,11 +1099,29 @@ def point_current(work: Path, dest: Path) -> Optional[str]:
     return None
 
 
-def unpoint_current(work: Path, dest: Path) -> None:
-    """Remove <work>/current when it names `dest`, which is about to change."""
+def unpoint_current(work: Path, plan) -> None:
+    """Remove <work>/current when it names the copy this run is about to change, so the
+    appliance's dciab never runs a copy that is changing or unverified: it comes back when the
+    whole run has passed (finish)."""
     link = work / CURRENT
-    if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(dest):
+    if plan.to_copy and os.path.islink(link) and os.path.realpath(link) == os.path.realpath(plan.dest):
         os.unlink(link)
+
+
+def finish(args, plan, config: Path, work: Path, say) -> int:
+    """After a whole run: point <work>/current at the copy (signature checked) and print the
+    next commands."""
+    if args.key:
+        note = point_current(work, plan.dest)
+        if note:
+            say(f"note: {note}")
+    else:
+        say(f"{work / CURRENT}: left alone, since this copy's signature wasn't checked (pass --key): "
+            f"run the copy's own dciab")
+    say("Next, from the copy on the work disk:")
+    for line in next_commands(plan.dest, config, work):
+        say(f"  {line}")
+    return 0
 
 
 def copy_has_defaults(dest: Path) -> bool:
@@ -1166,9 +1184,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = parser().parse_args(argv)
-    if not args.config:
-        args.config = dciab_state.default_config("dciab media")
+    args = dciab_state.with_default_config(parser().parse_args(argv), "dciab media")
 
     if not args.print_only and os.geteuid() != 0:
         print("dciab media: run as root (it writes the work disk and /etc/containers); --print needs no root",
@@ -1240,10 +1256,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     moved = move_state(config, work)
                     say(f"  {moved}" if moved else f"  unchanged ({work / 'state'})")
                 elif step == "copy":
-                    if plan.to_copy:
-                        # Never let the appliance's dciab run a copy that is changing or unverified:
-                        # <work>/current comes back when the whole run has passed.
-                        unpoint_current(work, plan.dest)
+                    unpoint_current(work, plan)
                     n = do_copy(plan)
                     say(f"  copied {n} files" if n else "  unchanged")
                 elif step == "verify":
@@ -1278,7 +1291,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 f"archive is rebuilt with it (build/archive.py images)")
                     else:
                         say("  none (the archive carries no images)")
-                if step == args.until and step != STEPS[-1]:
+                if step == args.until != STEPS[-1]:
                     say(f"stopped after {step} (--until)")
                     return 0
     except MediaError as exc:
@@ -1288,14 +1301,4 @@ def main(argv: Optional[List[str]] = None) -> int:
         detail = getattr(exc, "stderr", "") or ""
         print(f"dciab media: {exc} {detail.strip()}".rstrip(), file=sys.stderr)
         return 1
-    if args.key:
-        note = point_current(work, plan.dest)
-        if note:
-            say(f"note: {note}")
-    else:
-        say(f"{work / CURRENT}: left alone, since this copy's signature wasn't checked (pass --key): "
-            f"run the copy's own dciab")
-    say("Next, from the copy on the work disk:")
-    for line in next_commands(plan.dest, config, work):
-        say(f"  {line}")
-    return 0
+    return finish(args, plan, config, work, say)

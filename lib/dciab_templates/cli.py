@@ -127,9 +127,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = parser().parse_args(argv)
-    if not args.config:
-        args.config = dciab_state.default_config("dciab templates")
+    args = dciab_state.with_default_config(parser().parse_args(argv), "dciab templates")
     try:
         import jsonschema  # noqa: F401
         import yaml  # noqa: F401

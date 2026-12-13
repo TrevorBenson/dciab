@@ -42,9 +42,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser_ = parser()
-    args = parser_.parse_args(argv)
-    if not args.config:
-        args.config = dciab_state.default_config("dciab validate")
+    args = dciab_state.with_default_config(parser_.parse_args(argv), "dciab validate")
     if args.timeout <= 0:
         parser_.error("--timeout must be more than 0")
 

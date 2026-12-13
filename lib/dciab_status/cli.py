@@ -372,9 +372,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = parser().parse_args(argv)
-    if not args.config:
-        args.config = dciab_state.default_config("dciab status")
+    args = dciab_state.with_default_config(parser().parse_args(argv), "dciab status")
     # Every refusal below comes before anything is printed, so --output json never prints
     # half a document.
     config = Path(args.config).resolve()
