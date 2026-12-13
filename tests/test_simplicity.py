@@ -9,10 +9,11 @@ sys.path.insert(0, str(ROOT / "hack"))
 
 from complexity_snapshot import growth  # noqa: E402
 
-# An operator page (README.md and docs/*.md) stays short; past this, split it. CONFIG.md, the
-# generated reference, is exempt until its guided half is split out.
+# An operator page (README.md and docs/*.md) stays short; past this, split it. The generated
+# references are exempt: CLI.md (every command's options) and CONFIG.md (every key), which a
+# reader looks things up in rather than reads through.
 PAGE_LINES = 250
-EXEMPT = {"docs/CONFIG.md"}
+EXEMPT = {"docs/CONFIG.md", "docs/CLI.md"}
 
 
 def test_the_snapshot_only_shrinks():
@@ -42,3 +43,15 @@ def test_the_check_changes_nothing_and_never_shallows_a_clone():
     assert "--no-write-fetch-head" in text and "is-shallow-repository" in text
     assert "GIT_TERMINAL_PROMPT=0" in text and "timeout 60 git fetch" in text
     assert 'cp "$tmp/snap.json" "$SNAP"' in text   # complexipy's rewrite is undone
+
+
+def test_the_quickstart_is_three_commands_on_the_appliance():
+    """The operator's Day 0 path: validate, media, up. A new required command is a design
+    change: make it a default or part of up first."""
+    import re
+    text = (ROOT / "docs/QUICKSTART.md").read_text()
+    first = text[text.index("```console"):]
+    first = first[:first.index("```\n", 10)]
+    commands = [line.split()[3] for line in first.splitlines() if line.startswith("$ sudo dciab ")]
+    assert commands == ["validate", "media", "up"]
+    assert not re.search(r"\$CFG|\$STATE|\$WORK|\$ISOS", text), "the appliance's steps need no paths"

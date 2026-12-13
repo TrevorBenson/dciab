@@ -1143,16 +1143,13 @@ def next_commands(dest: Path, config: Path, work: Path) -> List[str]:
     if (on_appliance(config, work) and os.path.realpath(work / CURRENT) == os.path.realpath(dest)
             and copy_has_defaults(dest)):
         # The appliance's dciab finds the config, the state, the ISOs and this copy itself.
-        return ["sudo dciab services      # sites with spec.hypervisors",
-                "sudo dciab hypervisors   # sites with spec.hypervisors",
-                "sudo dciab templates     # Proxmox VE, when the node template isn't there yet",
-                "sudo dciab seed",
-                "sudo dciab mgmt"]
+        return ["sudo dciab up   # every step this site needs, in order; stops at the first problem"]
     q = shlex.quote
     dciab, state, isos = q(str(dest / "dciab")), q(str(work / "state")), q(str(work / "isos"))
     # The isos step put the copy's installers in <work>/isos. Without --isos, services and
     # hypervisors would look in <state>/isos when workDisk is disk: (the appliance).
     return [
+        f"{dciab} up {q(str(config))} --state {state}   # every step this site needs; or one at a time:",
         f"{dciab} services {q(str(config))} --state {state} --isos {isos}   # sites with spec.hypervisors",
         f"{dciab} hypervisors {q(str(config))} --state {state} --isos {isos}   # sites with spec.hypervisors",
         f"{dciab} seed {q(str(config))} --state {state}",
