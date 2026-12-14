@@ -150,7 +150,7 @@ A hosted runner is throwaway, so the expiry timer only matters while the job run
 
 `dciab templates` refuses to delete what is at `templateID` when the login couldn't create the new template there afterwards (`can_recreate`: Proxmox VE drops `/vms/<vmid>`'s ACLs with the VM, so a token made exactly to [docs/PROXMOX.md](../../docs/PROXMOX.md#the-node-templates-token) would be left with nothing there). The emulated e2e runs as `root@pam`, so only the lab checks that against the real `/access/permissions`.
 
-`vmid.templateReplace` holds a **persistent fixture**: a node template named `dciab-replace-fixture`, whose description `dciab templates` reads as another node disk's template (its `sha256:` line), as a new archive's disk finds an old template. Routine runs never delete it, so the `exact` token's `/vms/9099` grant survives from run to run. `lab-template.yml`'s last steps (`template.sh replace`), after its own template passed its test, from the payload the publish step kept (`TEMPLATE_PAYLOAD`):
+`vmid.templateReplace` holds a **persistent fixture**: a node template named `dciab-replace-fixture`, whose description `dciab templates` reads as another node disk's template (its `sha256:` line), as a new archive's disk finds an old template. Nothing ever deletes it, so the `exact` token's `/vms/9099` grant survives every run: Proxmox VE removes a VM's own ACLs when it destroys the VM. `lab-template.yml`'s last steps (`template.sh replace`), after its own template passed its test, from the payload the publish step kept (`TEMPLATE_PAYLOAD`):
 
 1. That VMID is empty or holds the fixture; anything else there stops the step, untouched. (A template made there from this payload's disk is this test's own, from a run that stopped before marking it: it becomes the fixture.)
 2. The `exact` token holds exactly the template grants for that VMID (`token_exact.py --template`: the whole tree, nothing more).
@@ -159,17 +159,15 @@ A hosted runner is throwaway, so the expiry timer only matters while the job run
 
 With **`replace-test`** (an input of `lab.yml` and `lab-template.yml`, off by default; only then does the job ask for the `replace` token):
 
-5. `dciab templates --replace` with the `replace` token must delete the fixture and publish a new template there (its description holds the disk's sha256, a new digest), which then becomes the fixture again.
+5. At a second fixture, `vmid.templateReplaceTest` (9098): stop unless it is empty or the fixture; with none yet, the `replace` token publishes one there. Then `dciab templates --replace` with the `replace` token must delete it and publish a new template there (its description holds the disk's sha256, a new digest), which then becomes the fixture again. Its grant is on `/vms`, propagated, so that delete takes nothing from it, and the `exact` token's fixture is untouched.
 
-What a run made at that VMID from this payload's disk is put right afterwards, also when the job is cancelled (the script's exit trap, and `Put right what the --replace test left`, `if: always()`): a template becomes the fixture, a VM `dciab templates` left part-way is deleted. The fixture, an empty VMID and anything else are left alone. A VM list or config that can't be read fails the step rather than reading as "nothing there".
+What a run made at either VMID from this payload's disk is put right afterwards, also when the job is cancelled (the script's exit trap, and `Put right what the --replace test left`, `if: always()`): a template becomes the fixture, a VM `dciab templates` left part-way is deleted. The fixture, an empty VMID and anything else are left alone. A VM list or config that can't be read fails the step rather than reading as "nothing there".
 
-**After a `replace-test` run, one manual step.** Step 5 deletes the VM, and Proxmox VE removes `/vms/9099`'s ACLs with it, for the user and both tokens. The `replace` token keeps working (its `/vms` grant), but the `exact` token is left with nothing there, so the next run's step 2 fails, printing this line; the `replace-test` run ends by printing it as a warning too. As root on `pve1`:
+**If the `exact` token's grant is ever gone** (someone deleted VM 9099, or a run was cancelled while it first published there), step 2 fails, printing the line to run as root on `pve1`; a cancelled run's cleanup prints it as a warning. No CI token may change permissions, so CI can't do this itself:
 
 ```console
 pveum acl modify /vms/9099 --users dciab-template@pve --tokens 'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0
 ```
-
-No CI token may change permissions, so CI can't do this itself; it is the same step docs/TEMPLATES.md asks of a site that replaces its template with such a token. Routine runs need nothing.
 
 **Where it runs.** The step is in the template job, so a failure there fails the job and `lab.yml` skips `cluster` and `mgmt`. A job of its own after `mgmt` would need the node disk again (the payload goes with the template job), so it stays here.
 
@@ -256,7 +254,7 @@ pveum role delete DCiaBApplianceAudit
 
 ## The lab's network settings
 
-The lab's fixed, non-secret addresses and IDs (the Proxmox node, storage and bridge, the node network, the VMID ranges CI may use and the one VMID the `--replace` test uses (`vmid.templateReplace`, never handed out by `template.sh` otherwise), each cluster's VIP, node range and CIDRs, the site backup target, and the offline VNet's block, `offline`: its zone, VNet, subnet, `pve1`'s URL and the runner's address there, its backup target, DNS service addresses and MGMT's and INFRA's addresses) are one YAML document in the repository variable **`LAB_NETWORK`**. `.github/actions/lab-pve` writes it to `$RUNNER_TEMP/lab-network.yaml`, exports `LAB_NETWORK` with that path for the job's later steps, and checks it with `hack/lab/check-network.py`, which lists every key the scripts read and fails the job on a missing or mistyped one before anything is created. The scripts read it through `lab_get` (`hack/lab/pve.sh`); `site_config.py` and `cluster.sh values` read the same file.
+The lab's fixed, non-secret addresses and IDs (the Proxmox node, storage and bridge, the node network, the VMID ranges CI may use and the two VMIDs the `--replace` test uses (`vmid.templateReplace` and `vmid.templateReplaceTest`, never handed out by `template.sh` otherwise), each cluster's VIP, node range and CIDRs, the site backup target, and the offline VNet's block, `offline`: its zone, VNet, subnet, `pve1`'s URL and the runner's address there, its backup target, DNS service addresses and MGMT's and INFRA's addresses) are one YAML document in the repository variable **`LAB_NETWORK`**. `.github/actions/lab-pve` writes it to `$RUNNER_TEMP/lab-network.yaml`, exports `LAB_NETWORK` with that path for the job's later steps, and checks it with `hack/lab/check-network.py`, which lists every key the scripts read and fails the job on a missing or mistyped one before anything is created. The scripts read it through `lab_get` (`hack/lab/pve.sh`); `site_config.py` and `cluster.sh values` read the same file.
 
 To run a script by hand, save the variable's value to a file and export `LAB_NETWORK=<file>`. `tests/fixtures/lab-network.yaml` is a stand-in with documentation addresses, for the hosted tests only.
 

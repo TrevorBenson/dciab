@@ -55,7 +55,7 @@ on:
         type: boolean
         default: false
       replace-test:
-        description: template - also dciab templates --replace with the replace token (#291); afterwards re-grant the exact token (hack/lab/README.md)
+        description: template - also dciab templates --replace with the replace token, at its own fixture (#291)
         type: boolean
         default: false
 

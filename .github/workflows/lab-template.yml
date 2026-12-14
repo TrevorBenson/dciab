@@ -11,8 +11,8 @@ name: lab template
 # Then (#291) dciab templates --replace with a token made exactly to docs/PROXMOX.md's template
 # grants, at LAB_NETWORK's vmid.templateReplace only, against a persistent fixture there: it must
 # stop before deleting anything (hack/lab/template.sh replace). With replace-test, the token with
-# DCiaBTemplateVM on /vms too must replace it; that drops the exact token's ACL on the VMID, so
-# the run ends with the pveum line to run before the next one.
+# DCiaBTemplateVM on /vms too must replace a second fixture, at vmid.templateReplaceTest: the
+# exact token's fixture is never deleted, so its /vms/<vmid> grant is never dropped.
 # The caller sets the concurrency group (a reusable workflow that repeats its caller's group
 # is cancelled), and the lab-write Environment holds the credentials: the publisher token is
 # the lab site's templateImport token.
@@ -24,7 +24,7 @@ on:
         type: string
         default: build
       replace-test:
-        description: "#291: also --replace with the replace token (afterwards the exact token's /vms ACL must be set again)"
+        description: "#291: also --replace with the replace token, at vmid.templateReplaceTest"
         type: boolean
         default: false
     outputs:
