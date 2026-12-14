@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+import dciab_dns
 import dciab_state
 
 import yaml
@@ -64,9 +65,10 @@ def container_state(name: str, runner: Runner, kind: str = "container") -> Optio
 
 
 def dns_answers(site: dict, resolve: Callable[..., Optional[List[str]]]) -> List[str]:
-    """The DNS service IPs that fail the services step's own readiness checks (#163): the
-    bootstrap name forward and back, and registry.<domain> (the name every node's registry
-    mirror uses), all to the bootstrap address. One entry per failing IP, 'ip: what failed'."""
+    """The resolvers (the DNS service IPs, or the site's servers with spec.dns.servedBy site)
+    that fail the services step's own readiness checks (#163): the bootstrap name forward and
+    back, and registry.<domain> (the name every node's registry mirror uses), all to the
+    bootstrap address. One entry per failing server, 'ip: what failed'."""
     spec = site["spec"]
     domain = spec["network"]["domain"].rstrip(".")
     addr = spec["bootstrap"]["address"]
@@ -75,7 +77,7 @@ def dns_answers(site: dict, resolve: Callable[..., Optional[List[str]]]) -> List
               (f"{addr} (reverse)", probe.reverse_name(addr), "PTR", [f"bootstrap.{domain}"]),
               (f"registry.{domain}", f"registry.{domain}", "A", [addr])]
     bad = []
-    for ip in spec["network"]["dnsServiceIPs"]:
+    for ip in dciab_dns.resolvers(spec):
         got = [(label, resolve(ip, name, qtype), want) for label, name, qtype, want in checks]
         if all(g is None for _, g, _ in got):
             bad.append(f"{ip}: no answer")
@@ -85,6 +87,13 @@ def dns_answers(site: dict, resolve: Callable[..., Optional[List[str]]]) -> List
         if wrong:
             bad.append(f"{ip}: " + "; ".join(wrong))
     return bad
+
+
+def site_answers(site: dict, resolve: Callable[..., Optional[List[str]]]) -> List[str]:
+    """With the site's DNS: the servers that don't answer, or lack an A record DCiaB needs (the
+    same check seed runs; PTRs are validate --live's to report, never a failure)."""
+    from dciab_services import site_dns
+    return site_dns.failures(site_dns.check(site, resolve=resolve))
 
 
 def _resolve(ip: str, name: str, qtype: str = "A") -> Optional[List[str]]:
@@ -99,13 +108,19 @@ def check_services(site: dict, runner: Runner = run,
     Either way the DNS answer is checked from the network's side, which needs no root."""
     spec = site["spec"]
     full = bool(spec.get("hypervisors"))
-    if not full and not spec.get("network", {}).get("dnsServiceIPs"):
+    site_dns = dciab_dns.site_dns(spec)
+    if not full and not site_dns and not spec.get("network", {}).get("dnsServiceIPs"):
         return None
     name = "services" if full else "dns"
     made_by = "dciab services" if full else "dciab seed"
-    bad = dns_answers(site, resolve)
-    dns_detail = ("DNS answers on every DNS service IP (bootstrap name both ways, registry name)"
+    bad = site_answers(site, resolve) if site_dns else dns_answers(site, resolve)
+    where = "site DNS server" if site_dns else "DNS service IP"
+    what = "every A record DCiaB needs" if site_dns else "bootstrap name both ways, registry name"
+    dns_detail = (f"DNS answers on every {where} ({what})"
                   if not bad else "DNS fails on " + " | ".join(bad))
+    if site_dns and not full:
+        # No Day 0 pod here (ADR 0001, amendment 4): only the site's answers to check.
+        return result(name, "ok" if not bad else "down", dns_detail)
     if not is_root() or not shutil.which("podman"):
         return result(name, "ok" if not bad else "down",
                       f"{dns_detail} (pod state needs root and podman)")

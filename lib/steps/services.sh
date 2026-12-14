@@ -154,14 +154,24 @@ step() { step_done; echo; echo "== services: $1"; current="$1"; started=$SECONDS
 finish_if() { if [[ "$until" == "$1" ]]; then step_done; echo "dciab services: stopped after '$1' (--until)"; exit 0; fi; }
 
 # Read the plan: shell assignments from the helper, which validates the config.
-MODE="" INTERFACE="" TAGGED="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="" IMAGES=""
+MODE="" DNS="" INTERFACE="" TAGGED="" PREFIX="" SERVICE_IPS="" BOOTSTRAP_ADDRESS="" NTP="" DHCP="" IMAGES=""
 IMAGE_LAYOUTS="" CHRONY_IMAGE="" CONF_DIR="" ISOS_DIR="" HOST_ISOS_DIR="" POD="" PORTS="" FINGERPRINT=""
 IPAM="" IPAM_POD="" IPAM_URL="" IPAM_DATA="" POSTGRES_UID="" IPAM_FINGERPRINT=""
 # Root first, before the plan: a run as a user on a root-only state folder would otherwise
 # get --print's advice from the helper (#434).
-(( print )) || [[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 on the site network (try: sudo dciab services ...)"
+(( print )) || [[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 (those it needs) on the site network (try: sudo dciab services ...)"
 plan="$(helper env)" || exit $?
 eval "$plan"
+if [[ "$MODE" == none ]]; then
+  # The site serves DNS and its hypervisors exist (ADR 0001, amendment 4): no Day 0 service.
+  echo "dciab services: nothing to run: the site serves DNS (spec.dns.servedBy: site) and there is no spec.hypervisors"
+  echo "dciab services: the site's DNS must hold these records (dciab seed checks registry.<domain>):"
+  helper site-zone | sed 's/^/  /'
+  if [[ -s "$CONF_DIR/created" ]]; then
+    echo "dciab services: an earlier run left services here; dciab services --down removes them"
+  fi
+  exit 0
+fi
 # The interfaces that hold an IPv4 address, one per line (any NIC: a tagged VLAN's address is on
 # the VLAN interface, not on spec.bootstrap.interface).
 addr_nics() {
@@ -316,7 +326,14 @@ if (( print )); then
     one="$dhcp_nics"; [[ "$one" == *$'\n'* ]] && one=""
     echo "  services on: ${one:-the interface that holds $BOOTSTRAP_ADDRESS (not exactly one here)} (tagged management VLAN)"
   fi
-  for ip in $SERVICE_IPS; do echo "  address:     $ip/$PREFIX (DNS$([[ "$NTP" == 1 ]] && echo ', NTP'))"; done
+  uses="DNS"
+  [[ "$DNS" == 1 ]] || uses=""
+  [[ "$NTP" == 1 ]] && uses="${uses:+$uses, }NTP"
+  for ip in $SERVICE_IPS; do echo "  address:     $ip/$PREFIX ($uses)"; done
+  if [[ "$DNS" != 1 ]]; then
+    echo "  DNS:         the site's (spec.dns.servers); it must hold these records:"
+    helper site-zone | sed 's/^/                 /'
+  fi
   dns_only || echo "  HTTP:        http://$BOOTSTRAP_ADDRESS:80 (ISOs from $ISOS_DIR, per-host ISOs from $HOST_ISOS_DIR)"
   [[ "$IPAM" == 1 ]] && echo "  IPAM:        NetBox on $IPAM_URL (pod $IPAM_POD; data in $IPAM_DATA)"
   [[ "$DHCP" == 1 ]] && echo "  DHCP:        Kea from $BOOTSTRAP_ADDRESS on ${dhcp_nic:-the interface that holds it (not exactly one here)} (leases in $CONF_DIR/kea-leases)"
@@ -336,7 +353,7 @@ if (( print )); then
 fi
 
 step preflight
-[[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 on the site network (try: sudo dciab services ...)"
+[[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 (those it needs) on the site network (try: sudo dciab services ...)"
 for tool in podman ip flock python3; do
   type -P "$tool" >/dev/null || die "$tool is not on PATH"
 done

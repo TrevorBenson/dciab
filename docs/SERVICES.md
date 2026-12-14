@@ -11,8 +11,10 @@ With `spec.ipam` (`provider: netbox`), NetBox runs in a second pod beside it, fi
 
 A site without `spec.hypervisors` (its servers exist already) gets CoreDNS alone (DNS-only), which `dciab seed` runs for it in its `dns` step.
 
+**The site's own DNS** (`spec.dns.servedBy: site`, [ADR 0001](adr/0001-day0-hypervisors-and-services.md#amendment-4-2026-12-14-the-sites-own-dns)): no CoreDNS. Nodes, hypervisors and DHCP clients use `spec.dns.servers`, which must hold DCiaB's few records: `bootstrap`, `registry`, `ipam` with Day 0 NetBox, and each hypervisor host and DHCP reservation. `dciab services --print` (and `dciab up --print`) prints them as zone-file lines for the site's DNS team; `validate --live`, the `ready` step on a bare site, and `dciab seed` check them (a missing A record fails, a missing PTR is only reported). A bare site still runs the pod for HTTP, and NTP and DHCP where it needs them; a site whose servers exist runs no Day 0 service at all.
+
 > [!IMPORTANT]
-> The DNS service IPs are the cluster nodes' only resolvers. With an empty `network.upstreamResolvers`, nodes resolve only `network.domain`: anything they fetch by another name (an image the seed registry doesn't hold, an NTP pool, a package mirror) fails, and `kubeadm init` can stall waiting for images. Set `network.isolated: true` when that is intended; otherwise `dciab validate` warns.
+> With DCiaB's DNS, the DNS service IPs are the cluster nodes' only resolvers. With an empty `network.upstreamResolvers`, nodes resolve only `network.domain`: anything they fetch by another name (an image the seed registry doesn't hold, an NTP pool, a package mirror) fails, and `kubeadm init` can stall waiting for images. Set `network.isolated: true` when that is intended; otherwise `dciab validate` warns.
 
 ```console
 $ sudo ./dciab services dciab.yaml --state <state> --isos <work>/isos --print   # the plan and every rendered file; changes nothing

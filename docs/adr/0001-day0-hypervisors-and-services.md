@@ -124,6 +124,20 @@ HTTP listens on `bootstrap.address`: only installers and BMCs use it, and it goe
 
 **Consequences.** One more image in the archive (about 15 MB compressed). The pivot to Kea on MGMT, or to the site's DHCP, is `r1beta` work. A site whose BMCs sit on their own network gets DHCP there only through a relay, until the bootstrap host has a direct out-of-band interface.
 
+## Amendment 4 (2026-12-14): the site's own DNS
+
+**Context.** Decision 6 made DCiaB's DNS the only resolver every node and hypervisor uses on Day 0, whatever the site has. A site whose DNS, NTP, DHCP, IPAM and identity already work (the WAN up on arrival) still had to take DCiaB's DNS and pivot out of it later, against the roadmap's rule that each Day 0 service is used only when the site lacks its own.
+
+**Decisions.**
+- `spec.dns.servedBy` is `dciab` (the default, and decision 6 unchanged) or `site`, the same shape as `spec.time`. With `site`, `spec.dns.servers` lists the site's resolvers, and DCiaB serves no DNS: `network.upstreamResolvers` and `network.isolated` are refused, and `network.dnsServiceIPs` is needed only while DCiaB serves NTP, as its addresses.
+- One list says where every DNS client points: the site's servers, or the DNS service addresses. Nodes, hypervisors and DHCP scopes get it; the bootstrap host itself resolves through the site's servers, or through `network.upstreamResolvers` as before.
+- DCiaB still needs a few names. They are the records its own DNS would serve, from the same list, without `dns1` and `dns2`: `bootstrap` and `registry` (the seed registry), `ipam` with Day 0 NetBox, each hypervisor host and DHCP reservation, with PTRs for node-network addresses, as its DNS would have them. The site's DNS team adds them. DCiaB doesn't write to the site's DNS on Day 0.
+- **No new command.** One check of the records, on every site server: a missing or wrong A record fails it, a missing PTR is only reported. `validate --live` runs it and prints the records as zone-file lines to hand to the DNS team; `dciab services --print` and `dciab up --print` print them in advance. The first step that needs the names runs it too, and stops until the records exist, so a rerun of `dciab up` carries on: `services`' ready step on a site with `spec.hypervisors` (before the hypervisors and templates use their names), `seed` otherwise (before the registry and kind). `seed` then removes a DNS-only pod an earlier run started, unless MGMT exists already (its nodes still resolve through it until the move below), and refuses the site's servers while they are that pod's own addresses.
+- A site with hypervisors installed by DCiaB still runs the services pod for HTTP, and NTP and DHCP where it needs them, without CoreDNS. A site whose hypervisors exist and which serves its own DNS runs no Day 0 service at all: only the seed registry and kind.
+- **Moving between the two** stays a config change and a rerun, built with the rest of the pivot in `r1beta`: set `servedBy: site`, add the records, rerun; Cluster API replaces the nodes with the new resolvers. Hypervisors DCiaB installed keep the DNS service addresses until then, so the simplest move needs no change on any host: the site's DNS takes over those two addresses (with `time.servedBy: site`; while DCiaB serves NTP there, they stay its). Keeping DCiaB's DNS while the rest of the site resolves its names needs no change in DCiaB today: the site's DNS forwards `network.domain` to the DNS service addresses.
+
+**Consequences.** `spec.dns` is optional, so existing configs keep DCiaB's DNS. With `servedBy: site` there is no Day 1 DNS handoff; platform names (`auth`, `ironic`, the site registry's move) go into the site's DNS by hand until DCiaB can update it with RFC 2136 (TSIG-signed updates, BIND, Infoblox and PowerDNS; written up for `r1beta`, not built).
+
 ## Not decided here (roadmap)
 
 - **vCenter deployment** on the first ESXi host, and creating its datacenter, cluster and networks. Until then, ESXi sites need an existing vCenter.

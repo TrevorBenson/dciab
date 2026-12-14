@@ -8,7 +8,8 @@ Runs each Day 0 step the config needs, in order, as if typed one after another:
   templates         Proxmox VE sites where DCiaB has credentials for templateNode (it installed
                     the host, or templateImport gives a token): the node template, kept when it's
                     there already. Elsewhere the site publishes it (docs/TEMPLATES.md)
-  seed              the platform CA, the seed registry and the bootstrap cluster
+  seed              the platform CA, the seed registry and the bootstrap cluster; with the
+                    site's DNS (spec.dns.servedBy site), it first checks registry.<domain> there
   mgmt              MGMT, which then manages itself
 
 `dciab validate --live`, which asks the site's services, is a command of its own, run before
@@ -37,9 +38,11 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+import dciab_dns
 import dciab_state
 
 import yaml
+from dciab_services.render import site_zone
 
 PROG = "dciab up"
 STEPS = ["validate", "services", "hypervisors", "templates", "seed", "mgmt"]
@@ -148,6 +151,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"\n=== dciab up: {step} ({n}/{len(steps)})", flush=True)
         if args.print_only and step not in PRINTS and step != "validate":
             print(f"  would run: dciab {step} {' '.join(step_args(step, args.config, args))}")
+            if step == "seed" and "services" not in steps and dciab_dns.site_dns(doc["spec"]):
+                # A bare site's services --print shows them already.
+                print("  first, the site's DNS must hold these records (seed checks registry.<domain>):")
+                print("\n".join("    " + r for r in site_zone(doc)))
             continue
         rc = run_step(root, step, step_args(step, args.config, args))
         if rc:

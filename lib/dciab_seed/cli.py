@@ -11,6 +11,9 @@ Steps, in order. Each is safe to re-run, and a finished run changes nothing:
   dns        registry.<network.domain> resolving to spec.bootstrap.address on
              network.dnsServiceIPs, which cluster nodes' registry mirrors use. Without
              spec.hypervisors: `dciab services` in DNS-only mode (CoreDNS from the payload).
+             With spec.dns.servedBy site: the site's DNS must hold DCiaB's records already;
+             seed stops before the registry and kind, printing them, and removes a
+             DNS-only pod an earlier run started.
              With them: checks that `dciab services` (run before the hypervisors) answers.
   registry   every payload image written into the registry's storage under its upstream
              name and tag, then Zot serving it read-only over TLS on
@@ -54,6 +57,7 @@ import urllib.request
 from pathlib import Path
 from typing import List, Optional
 
+import dciab_dns
 import dciab_state
 
 import yaml
@@ -185,8 +189,66 @@ def step_preflight(root: Path, config: Path, payload: Path, state: Optional[Path
     say("preflight: ok")
 
 
+def site_dns_check(site: dict, s, timeout: float) -> None:
+    """The site's DNS (spec.dns.servedBy site) must hold every A record DCiaB needs, on every
+    server, before the registry and kind start; otherwise stop, printing the records."""
+    from dciab_services import site_dns
+    results = site_dns.wait(site, timeout)
+    bad = site_dns.failures(results)
+    if bad:
+        raise SeedError("the site's DNS isn't ready: " + " | ".join(bad) + ". Ask the site's DNS team for "
+                        f"these records, then run this again:\n{site_dns.records_text(site)}")
+    name = f"registry.{s.domain.rstrip('.')}"
+    say(f"dns: {name} resolves to {s.address} on {', '.join(r.server for r in results)} (the site's DNS)")
+    for r in results:
+        if r.no_ptr:
+            say(f"dns: note: {r.server} has no PTR for {', '.join(r.no_ptr)} (nothing in Day 0 needs them)")
+
+
+def own_service_ips(state: Path) -> List[str]:
+    """The addresses the DNS-only services an earlier seed started added to this host."""
+    from dciab_services import lifecycle
+    return [e[2].split("/")[0] for e in lifecycle.read(state / "services") if len(e) == 3 and e[0] == "address"]
+
+
+def not_our_own(site: dict, state: Path) -> None:
+    """The site's servers must not be the DNS service IPs DCiaB's own pod still answers on here:
+    seed would check its own answers, pass, then remove the pod that gave them."""
+    ours = set(own_service_ips(state)) & set(dciab_dns.resolvers(site["spec"]))
+    if ours:
+        raise SeedError(f"spec.dns.servers lists {', '.join(sorted(ours))}, which DCiaB's own DNS-only pod still "
+                        "answers on, on this host. The site's DNS can take those addresses over only once that pod "
+                        f"is gone: dciab services --down --state {state}, then the site's servers, then seed again")
+
+
+def retire_dns_only(state: Path, site: dict) -> None:
+    """A DNS-only services pod an earlier seed started, before the site served DNS: removed, now
+    that the site's DNS answers (ADR 0001, amendment 4). Kept once dciab mgmt has run: MGMT's
+    nodes resolve through it until they are replaced (the move to the site's DNS, r1beta)."""
+    created = load_created(state)
+    if "services" not in created or site["spec"].get("hypervisors"):
+        # With spec.hypervisors the pod is dciab services' (full) now, and its rerun drops CoreDNS.
+        return
+    if (state / "mgmt-values.yaml").exists():
+        say("dns: keeping the DNS-only services an earlier seed started: MGMT's nodes still resolve through "
+            "the DNS service IPs, until the move to the site's DNS replaces them (r1beta)")
+        return
+    say("dns: removing the DNS-only services an earlier seed started (the site serves DNS now)")
+    left = remove_services(state)
+    if left:
+        raise SeedError("couldn't remove the earlier DNS-only services: " + "; ".join(left)
+                        + f"; fix it, or run dciab services --down --state {state}, then seed again")
+    created.pop("services")
+    save_created(state, created)
+
+
 def step_dns(root: Path, config: Path, payload: Path, state: Path, s, timeout: float = 60) -> None:
     site = yaml.safe_load(config.read_text())
+    if dciab_dns.site_dns(site["spec"]):
+        not_our_own(site, state)
+        site_dns_check(site, s, timeout)
+        retire_dns_only(state, site)
+        return
     if site["spec"].get("hypervisors"):
         from dciab_services import probe
         ips = site["spec"]["network"]["dnsServiceIPs"]

@@ -17,6 +17,7 @@ from typing import Callable, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
 import dciab_backup as bk
+import dciab_dns
 from dciab_storage import tier_block
 
 from . import netutil as nu
@@ -547,8 +548,15 @@ def check_ntp(path: Path, server: str, timeout: float) -> Results:
 
 
 def dns_names(spec: dict) -> List[str]:
-    """Names the site's recursor will forward upstream: the config's hostnames outside network.domain."""
+    """The config's hostnames the resolvers must answer for. With DCiaB's DNS, those outside
+    network.domain (DCiaB's DNS answers the rest itself). With the site's DNS, inside it too,
+    except DCiaB's own records, which check_site_records asks for."""
     domain = spec["network"]["domain"]
+    site_dns = dciab_dns.site_dns(spec)
+    own = set()
+    if site_dns:
+        from dciab_services import render
+        own = {f"{n}.{domain.rstrip('.')}" for n, _, _ in render.records({"spec": spec})}
     names = []
     plat = spec["platform"]
     if plat["type"] == "vsphere":
@@ -567,7 +575,8 @@ def dns_names(spec: dict) -> List[str]:
     names.extend(spec["time"].get("upstream", []))
     out = []
     for n in names:
-        if not n or _is_ip(n) or n == domain or n.endswith("." + domain) or n in out:
+        inside = n == domain or n.endswith("." + domain)
+        if not n or _is_ip(n) or n in out or n in own or (inside and not site_dns):
             continue
         out.append(n)
     return out
@@ -607,12 +616,37 @@ def check_dns(path: Path, server: str, names: List[str], timeout: float) -> Resu
             return r
         if rcode == "NXDOMAIN" or (rcode == "NOERROR" and qtype == probes.TYPE_A and count == 0):
             r.warn(path, f"{server} has no address for {name} ({rcode})",
-                   "the site's DNS forwards to this resolver, so nodes won't resolve this name; check the name or resolver")
+                   "nodes resolve through this server (directly, or through DCiaB's DNS), so they won't resolve this "
+                   "name; check the name or the server")
         elif rcode != "NOERROR":
             r.warn(path, f"{server} answered {rcode} for {name}", "check the resolver")
         else:
             answered.append(name)
     r.note(f"DNS {server} answered" + (f" for {', '.join(answered)}" if answered else ""))
+    return r
+
+
+def check_site_records(path: Path, server: str, spec: dict, timeout: float) -> Results:
+    """With the site's DNS (spec.dns.servedBy site): server holds every record DCiaB needs
+    (dciab_services.site_dns, the check seed runs too). A missing or wrong address is an error,
+    a missing PTR a warning; a note lists every record as zone-file lines for the DNS team."""
+    from dciab_services import render, site_dns
+    r = Results()
+    doc = {"spec": spec}
+    res = site_dns.check_server(doc, server, timeout)
+    if not res.answered:
+        r.error(path, f"{server} doesn't answer DNS", "check the server address and that UDP 53 is open from this host")
+        return r
+    if res.missing:
+        r.error(path, f"{server} doesn't hold the records DCiaB needs: {'; '.join(res.missing)}",
+                "ask the site's DNS team to add the records in the note below, then rerun")
+    if res.no_ptr:
+        r.warn(path, f"{server} has no PTR for {', '.join(res.no_ptr)}",
+               "add the PTR records in the note below; nothing in Day 0 needs them, but people and logs do")
+    if res.missing or res.no_ptr:
+        r.note(f"records the site's DNS ({server}) must hold:\n" + site_dns.records_text(doc))
+    else:
+        r.note(f"DNS {server} holds the {len(render.records(doc))} records DCiaB needs")
     return r
 
 
@@ -623,7 +657,7 @@ def claimed_addresses(spec: dict) -> Tuple[List[Tuple[Path, str]], List[str]]:
     too large to probe whole (only their first MAX_PROBES_PER_RANGE addresses are probed)."""
     out: List[Tuple[Path, str]] = [(("spec", "bootstrap", "address"), spec["bootstrap"]["address"])]
     notes: List[str] = []
-    for i, a in enumerate(spec["network"]["dnsServiceIPs"]):
+    for i, a in enumerate(spec["network"].get("dnsServiceIPs", [])):
         out.append((("spec", "network", "dnsServiceIPs", i), a))
     clusters = [(("spec", "clusters", n), spec["clusters"][n]) for n in ("mgmt", "infra")]
     clusters += [(("spec", "workloadClusters", i), c) for i, c in enumerate(spec.get("workloadClusters", []))]
@@ -778,8 +812,14 @@ def tasks(spec: dict, config_dir: FsPath, timeout: float, state=None,
     for path, server in ntp_targets(spec):
         out.append((f"NTP {server}", lambda p=path, s=server: check_ntp(p, s, timeout)))
     names = dns_names(spec)
-    for i, server in enumerate(spec["network"]["upstreamResolvers"]):
-        p = ("spec", "network", "upstreamResolvers", i)
+    if dciab_dns.site_dns(spec):
+        resolvers = [(("spec", "dns", "servers", i), s) for i, s in enumerate(spec["dns"]["servers"])]
+        for p, server in resolvers:
+            out.append((f"DNS records {server}", lambda p=p, s=server: check_site_records(p, s, spec, timeout)))
+    else:
+        resolvers = [(("spec", "network", "upstreamResolvers", i), s)
+                     for i, s in enumerate(spec["network"]["upstreamResolvers"])]
+    for p, server in resolvers:
         out.append((f"DNS {server}", lambda p=p, s=server: check_dns(p, s, names, timeout)))
     out.append(("address probes", lambda: check_addresses(spec, timeout)))
     return out
@@ -809,6 +849,6 @@ def run(doc: dict, config_path: FsPath, timeout: float, state=None,
                 continue
             findings.extend(res.findings)
             notes.extend(res.notes)
-    if not spec["network"]["upstreamResolvers"]:
+    if not dciab_dns.site_dns(spec) and not spec["network"]["upstreamResolvers"]:
         notes.append("live: no upstream resolvers to check (an isolated site)")
     return findings, notes

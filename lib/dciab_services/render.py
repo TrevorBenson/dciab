@@ -24,6 +24,10 @@ must serve:
 A site without spec.hypervisors gets DNS only (dns_only): CoreDNS alone in the pod, so that
 registry.<network.domain> resolves during bootstrap. Its servers exist already, so there is
 nothing to install over HTTP, and spec.time names the site's own NTP.
+
+With spec.dns.servedBy site (ADR 0001, amendment 4) there is no CoreDNS: the site's DNS holds
+records() (site_zone() prints them for its DNS team), and a site without spec.hypervisors has
+nothing to run at all (needed).
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ import json
 from typing import Dict, List, Optional, Tuple
 
 import yaml
+
+import dciab_dns
 
 POD = "dciab-services"
 # Names DCiaB itself puts in the forward zone. A hypervisor may not use them.
@@ -79,18 +85,28 @@ def wanted(doc: dict) -> bool:
 
 
 def dns_only(doc: dict) -> bool:
-    """Sites whose hypervisors exist already get CoreDNS alone."""
+    """Sites whose hypervisors exist already get CoreDNS alone (or nothing, with the site's DNS)."""
     return not wanted(doc)
 
 
+def serves_dns(doc: dict) -> bool:
+    """DCiaB serves DNS (CoreDNS), unless spec.dns.servedBy is site."""
+    return not dciab_dns.site_dns(doc["spec"])
+
+
+def needed(doc: dict) -> bool:
+    """There is a service to run: a bare site's (spec.hypervisors), or DCiaB's DNS."""
+    return wanted(doc) or serves_dns(doc)
+
+
 def records(doc: dict) -> List[Tuple[str, str, bool]]:
-    """(name, address, has_ptr) for the forward zone; names are relative to network.domain."""
+    """(name, address, has_ptr) for the forward zone; names are relative to network.domain. With
+    the site's DNS, the records it must hold: no dns1 and dns2, which name DCiaB's DNS."""
     spec = doc["spec"]
     net = spec["network"]
     boot = spec["bootstrap"]["address"]
-    out = [
-        ("dns1", net["dnsServiceIPs"][0], True),
-        ("dns2", net["dnsServiceIPs"][1], True),
+    out = [("dns1", net["dnsServiceIPs"][0], True), ("dns2", net["dnsServiceIPs"][1], True)] if serves_dns(doc) else []
+    out += [
         ("bootstrap", boot, True),
         # The seed registry runs on the bootstrap host; one PTR per address is enough.
         ("registry", boot, False),
@@ -167,6 +183,22 @@ def zones(doc: dict) -> Dict[str, str]:
     return out
 
 
+def in_node_network(doc: dict, addr: str) -> bool:
+    """addr is in the node network, the only one DCiaB's DNS has reverse zones for."""
+    return ipaddress.ip_address(addr) in ipaddress.ip_network(doc["spec"]["network"]["nodes"]["cidr"], strict=False)
+
+
+def site_zone(doc: dict) -> List[str]:
+    """The records the site's DNS must hold (servedBy site), as zone-file lines for its DNS team:
+    each A record, then the PTRs DCiaB's own DNS would have served (node-network addresses)."""
+    domain = doc["spec"]["network"]["domain"].rstrip(".")
+    recs = records(doc)
+    lines = [f"{name}.{domain}. {TTL} IN A {addr}" for name, addr, _ in recs]
+    lines += [f"{ipaddress.ip_address(addr).reverse_pointer}. {TTL} IN PTR {name}.{domain}."
+              for name, addr, ptr in recs if ptr and in_node_network(doc, addr)]
+    return lines
+
+
 def corefile(doc: dict) -> str:
     net = doc["spec"]["network"]
     bind = " ".join(net["dnsServiceIPs"])
@@ -218,7 +250,7 @@ def client_networks(doc: dict) -> List[str]:
 
 def ports(doc: dict) -> List[str]:
     """The firewalld ports the pod needs on the bootstrap interface's zone."""
-    out = ["53/udp", "53/tcp"]
+    out = ["53/udp", "53/tcp"] if serves_dns(doc) else []
     if not dns_only(doc):
         out.append("80/tcp")
     if chrony_confs(doc):
@@ -409,7 +441,7 @@ def kea_conf(doc: dict, nic: str) -> str:
         first, last = sc["range"].split("-")
         options = [
             {"name": "routers", "data": router},
-            {"name": "domain-name-servers", "data": ", ".join(sc.get("dnsServers") or net["dnsServiceIPs"])},
+            {"name": "domain-name-servers", "data": ", ".join(sc.get("dnsServers") or dciab_dns.resolvers(spec))},
             {"name": "domain-name", "data": (sc.get("domain") or net["domain"]).rstrip(".")},
         ]
         # Kea 3.0 sends a reservation's hostname (option 12) even to a client that didn't ask
@@ -520,14 +552,17 @@ def pod(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: str,
     def host(name: str, path: str, kind: str) -> dict:
         return {"name": name, "hostPath": {"path": path, "type": kind}}
 
-    containers = [{
-        "name": "coredns",
-        "image": images["coredns"],
-        "args": ["-conf", f"{COREDNS_DIR}/Corefile"],
-        "securityContext": dict(root),
-        "volumeMounts": [{"name": "coredns", "mountPath": COREDNS_DIR, "readOnly": True}],
-    }]
-    volumes = [host("coredns", f"{conf_dir}/coredns", "Directory")]
+    containers: list = []
+    volumes: list = []
+    if serves_dns(doc):
+        containers.append({
+            "name": "coredns",
+            "image": images["coredns"],
+            "args": ["-conf", f"{COREDNS_DIR}/Corefile"],
+            "securityContext": dict(root),
+            "volumeMounts": [{"name": "coredns", "mountPath": COREDNS_DIR, "readOnly": True}],
+        })
+        volumes.append(host("coredns", f"{conf_dir}/coredns", "Directory"))
     for i, _ in enumerate(chrony_confs(doc), start=1):
         if not chrony:
             raise ServicesError("spec.time.servedBy is dciab but no chrony image was given")
@@ -600,9 +635,11 @@ def render(doc: dict, images: Dict[str, str], chrony: Optional[str], conf_dir: s
     interface that holds spec.bootstrap.address, where Kea listens (services.sh finds it; it
     always passes one before writing). Without one (--print on a host that doesn't have the
     address), Kea's file names spec.bootstrap.interface as written."""
-    files = {"coredns/Corefile": corefile(doc)}
-    for zname, text in zones(doc).items():
-        files[f"coredns/zones/db.{zname}"] = text
+    files: Dict[str, str] = {}
+    if serves_dns(doc):
+        files["coredns/Corefile"] = corefile(doc)
+        for zname, text in zones(doc).items():
+            files[f"coredns/zones/db.{zname}"] = text
     for i, text in enumerate(chrony_confs(doc).values(), start=1):
         files[f"chrony-{i}.conf"] = text
     if not dns_only(doc):
@@ -632,7 +669,7 @@ def fingerprint(files: Dict[str, str], ipam_files: bool = False) -> str:
 
 def network(doc: dict) -> Dict[str, object]:
     """What the host must have: the service IPs on the bootstrap interface, in the node network's
-    prefix. tagged: spec.bootstrap.managementVLAN is tagged, so the bootstrap interface is the
+    prefix (none when DCiaB serves neither DNS nor NTP). tagged: spec.bootstrap.managementVLAN is tagged, so the bootstrap interface is the
     VLAN interface that holds bootstrap.address (services.sh finds it), not bootstrap.interface."""
     spec = doc["spec"]
     net = spec["network"]
@@ -641,10 +678,12 @@ def network(doc: dict) -> Dict[str, object]:
         "interface": spec["bootstrap"]["interface"],
         "tagged": spec["bootstrap"].get("managementVLAN") == "tagged",
         "prefix": prefix,
-        "serviceIPs": list(net["dnsServiceIPs"]),
+        "serviceIPs": list(net["dnsServiceIPs"]) if serves_dns(doc) or chrony_confs(doc) else [],
         "bootstrapAddress": spec["bootstrap"]["address"],
         "ntp": bool(chrony_confs(doc)),
         "dhcp": bool(dhcp(doc)),
         "ipam": bool(ipam(doc)),
         "dnsOnly": dns_only(doc),
+        "dns": serves_dns(doc),
+        "needed": needed(doc),
     }

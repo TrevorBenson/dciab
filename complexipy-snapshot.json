@@ -122,12 +122,8 @@
     "file_name": "cli.py",
     "functions": [
       {
-        "name": "check",
-        "complexity": 29
-      },
-      {
         "name": "main",
-        "complexity": 121
+        "complexity": 96
       }
     ]
   },

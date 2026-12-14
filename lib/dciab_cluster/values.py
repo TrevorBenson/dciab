@@ -9,7 +9,7 @@ Site-wide conventions, the same for every cluster:
 - Pod Security admission exempts kube-system (kube-vip, Cilium) and longhorn-system
   (Longhorn's manager and CSI plugin run privileged); everything else gets baseline
 - Secret encryption at rest: the capi-cluster chart makes the key (encryption.createSecret)
-- DNS servers: network.dnsServiceIPs; NTP servers: time_servers() (spec.time)
+- DNS servers: dciab_dns.resolvers (dns.servers, or network.dnsServiceIPs); NTP servers: time_servers() (spec.time)
 - SSH keys: identity.initialAdmins[].sshPublicKey (the break-glass user `dciab`)
 - Metal3 images: served by Ironic at https://ironic.<network.domain>/images/<file name>,
   with a <url>.sha256sum checksum file next to each image
@@ -42,6 +42,8 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import dciab_dns
 
 # The classes' authentication variable takes at most this many issuers (its maxItems, which
 # keeps the API server's CEL cost estimate for the uniqueness rules small).
@@ -254,7 +256,7 @@ def cluster_values(site: dict, name: str, trust_bundle: str, lock: Optional[dict
             "trustBundle": trust_bundle,
             "ntpServers": time_servers(spec),
             "sshAuthorizedKeys": keys,
-            "dnsServers": list(net["dnsServiceIPs"]),
+            "dnsServers": dciab_dns.resolvers(spec),
         },
         "podSecurity": {"exemptNamespaces": list(POD_SECURITY_EXEMPT)},
         "encryption": {"createSecret": True},

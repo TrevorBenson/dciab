@@ -25,6 +25,7 @@ Each section, what it holds, and its keys. The examples fill them in a similar o
 | [`spec.bootstrap`](#specbootstrap) | required | the bootstrap host (server zero, or a Rocky Linux 10 host you provide): its network, its work disk and the keys that open break-glass material |
 | [`spec.network`](#specnetwork) | required | the node network, DNS, storage networks and load balancing that every cluster shares |
 | [`spec.time`](#spectime) | required | where nodes, hypervisors and BMCs get their time (ADR 0010, decision 9) |
+| [`spec.dns`](#specdns) | optional | whose DNS nodes, hypervisors and DHCP clients use (ADR 0001, amendment 4) |
 | [`spec.failureDomains`](#specfailuredomains) | required | the hardware that fails independently, and how clusters spread across it (ADR 0010) |
 | [`spec.clusters`](#specclusters) | required | the two platform clusters, both on platform.type |
 | [`spec.storage`](#specstorage) | required | block storage (ADR 0008, decisions 4 and 4a): INFRA's provider, and overrides for MGMT and workload clusters |
@@ -147,8 +148,8 @@ See also: [ADR 0001: Day 0 services](adr/0001-day0-hypervisors-and-services.md),
 
 | Key | Type | Required | Default | Allowed | Description |
 | --- | --- | --- | --- | --- | --- |
-| `spec.network.domain` | [hostname](#types) | required |  |  | the site's DNS domain, served by the seed DNS on Day 0 and by MGMT later. Platform names live under it: registry.&lt;domain&gt; (the site registry), auth.&lt;domain&gt; (Authentik), ironic.&lt;domain&gt; (Metal3 images). Hypervisor host names get it appended |
-| `spec.network.upstreamResolvers` | array of [ipv4](#types) | required |  | no duplicates | upstream DNS servers the seed DNS forwards other names to; an empty list forwards nothing (set isolated: true to say that is intended) |
+| `spec.network.domain` | [hostname](#types) | required |  |  | the site's DNS domain, served by the seed DNS on Day 0 and by MGMT later, or by the site's DNS (dns.servedBy site). Platform names live under it: registry.&lt;domain&gt; (the site registry), auth.&lt;domain&gt; (Authentik), ironic.&lt;domain&gt; (Metal3 images). Hypervisor host names get it appended |
+| `spec.network.upstreamResolvers` | array of [ipv4](#types) | optional |  | no duplicates | required unless dns.servedBy is site: upstream DNS servers the seed DNS forwards other names to; an empty list forwards nothing (set isolated: true to say that is intended) |
 | `spec.network.isolated` | boolean | optional | `false` |  | optional, default false. true: the site has no upstream DNS on purpose, and upstreamResolvers is empty. Nodes resolve only network.domain, so everything they pull must come through the seed registry. Without it, an empty upstreamResolvers is a warning |
 | `spec.network.nodes` | object | required |  |  | the node network: MGMT and INFRA nodes, the bootstrap host, the DNS service IPs and hypervisor management addresses sit in it |
 | `spec.network.nodes.cidr` | [cidr](#types) | required |  |  | the node network. Every address and range of the VM clusters must be inside it |
@@ -162,7 +163,7 @@ See also: [ADR 0001: Day 0 services](adr/0001-day0-hypervisors-and-services.md),
 | `spec.network.storage[].mtu` | [mtu](#types) | optional |  |  | optional MTU of the storage NIC, 1280-9216, often 9000 (default: the platform's) |
 | `spec.network.storage[].bridge` | string | optional |  |  | proxmox: the bridge (default: platform.proxmox.bridge) |
 | `spec.network.storage[].portGroup` | string | optional |  |  | vsphere: the port group (required on vSphere) |
-| `spec.network.dnsServiceIPs` | array of [ipv4](#types) | required |  | exactly 2 items; no duplicates | exactly two addresses in the node network for the DNS service |
+| `spec.network.dnsServiceIPs` | array of [ipv4](#types) | optional |  | exactly 2 items; no duplicates | exactly two addresses in the node network for the DNS service, where DCiaB also serves NTP with time.servedBy dciab. Required unless both dns.servedBy and time.servedBy are site |
 | `spec.network.loadBalancer` | object | required |  |  | how LoadBalancer addresses (each cluster's lbPool) are announced: by BGP to the site's routers, or by L2 (ARP). Cilium LB IPAM, planned |
 | `spec.network.loadBalancer.mode` | string | required |  | `bgp`, `l2` | bgp: announce addresses to the peers below; l2: answer ARP for them on the node network |
 | `spec.network.loadBalancer.bgp` | object | required when `mode: bgp` |  |  | the BGP settings: required with mode bgp, not allowed with l2 |
@@ -183,6 +184,16 @@ See also: [ADR 0010, decision 9](adr/0010-failure-domains.md).
 | `spec.time.upstream` | array of string | required when `servedBy: dciab` |  | no duplicates | servedBy dciab: the NTP servers DCiaB syncs from; an explicit empty list means none (an isolated site) |
 | `spec.time.serveLocalClock` | boolean | required when `servedBy: dciab` |  |  | servedBy dciab: true only with no upstream; DCiaB's own clock is then the site's time |
 | `spec.time.servers` | array of string | required when `servedBy: site` |  | at least 1 item; no duplicates | what nodes, hypervisors and BMCs use. servedBy site: the site's NTP servers (required). servedBy dciab: optional, the DNS service addresses (network.dnsServiceIPs), where DCiaB serves NTP |
+
+## spec.dns
+
+**Optional.** Whose DNS nodes, hypervisors and DHCP clients use (ADR 0001, amendment 4). Leave it out for DCiaB's (network.dnsServiceIPs). servedBy site: the site's resolvers, which must hold the few names DCiaB needs (validate --live lists them).
+
+
+| Key | Type | Required | Default | Allowed | Description |
+| --- | --- | --- | --- | --- | --- |
+| `spec.dns.servedBy` | string | required |  | `dciab`, `site` | dciab (the default): DCiaB serves DNS on network.dnsServiceIPs, the bootstrap host on Day 0 and MGMT later. site: the site's own resolvers (servers); DCiaB serves no DNS |
+| `spec.dns.servers` | array of [ipv4](#types) | required when `servedBy: site` |  | at least 1 item; no duplicates | servedBy site (required): the site's resolvers, for nodes, hypervisors, DHCP clients and the bootstrap host |
 
 ## spec.failureDomains
 

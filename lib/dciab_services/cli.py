@@ -24,7 +24,8 @@ Actions:
           900: its first start runs every migration), then fill it from the config (ipam.seed)
   prune   only the last part of apply
 
-Sites without spec.hypervisors get DNS only (render.dns_only). With spec.dhcp the pod also runs
+Sites without spec.hypervisors get DNS only (render.dns_only), or nothing with the site's DNS
+(env's MODE none: render.needed). With spec.dhcp the pod also runs
 Kea (render.dhcp); env's DHCP says so. With Day 0 NetBox, write also generates NetBox's secrets
 (ipam.ensure_secrets), and apply writes the IPAM pod's files and unit, each change printed as
 "ipam: wrote ..." so that only the IPAM pod restarts for it; without Day 0 NetBox, apply stops and
@@ -47,9 +48,9 @@ from typing import Dict, List, Optional
 import dciab_state
 
 try:
-    from . import ipam, lifecycle, probe, render, units
+    from . import ipam, lifecycle, probe, render, site_dns, units
 except ImportError:  # PyYAML missing: main() says what to install
-    ipam = lifecycle = probe = render = units = None  # type: ignore[assignment]
+    ipam = lifecycle = probe = render = site_dns = units = None  # type: ignore[assignment]
 
 
 
@@ -138,10 +139,11 @@ def pod_images(doc: dict, images: Dict[str, str]) -> List[str]:
     """The pinned images the step needs, chrony's among them when the site needs NTP (unless
     DCIAB_CHRONY_IMAGE names a local one), Kea's with spec.dhcp, and NetBox's, PostgreSQL's and
     Valkey's with Day 0 NetBox."""
-    if render.dns_only(doc):
-        return [images["coredns"]]
+    dns = [images["coredns"]] if render.serves_dns(doc) else []
+    if not render.wanted(doc):
+        return dns
     chrony = render.chrony_confs(doc) and not os.environ.get("DCIAB_CHRONY_IMAGE")
-    return [images["coredns"], images["caddy"]] + ([images["chrony"]] if chrony else []) \
+    return dns + [images["caddy"]] + ([images["chrony"]] if chrony else []) \
         + ([images["kea"]] if render.dhcp(doc) else []) \
         + ([images["netbox"], images["postgres"], images["valkey"]] if render.ipam(doc) else [])
 
@@ -280,9 +282,32 @@ def retire_ipam(conf: Path, say: Optional[lifecycle.Say] = None) -> List[str]:
     return left
 
 
+def _dns_failures(ip: str, domain: str, boot: str) -> List[str]:
+    """What DCiaB's DNS on ip doesn't answer as it should."""
+    failed = []
+    if probe.dns(ip, f"bootstrap.{domain}", "A") != [boot]:
+        failed.append(f"DNS on {ip}: bootstrap.{domain} doesn't resolve to {boot}")
+    ptr = probe.dns(ip, probe.reverse_name(boot), "PTR")
+    if ptr != [f"bootstrap.{domain}"]:
+        failed.append(f"DNS on {ip}: {boot} doesn't resolve back to bootstrap.{domain} (got {ptr})")
+    if probe.dns(ip, f"registry.{domain}", "A") != [boot]:
+        failed.append(f"DNS on {ip}: registry.{domain} doesn't resolve to {boot}")
+    return failed
+
+
+def site_dns_failures(doc: dict, net: Dict[str, object]) -> List[str]:
+    """With the site's DNS: what it lacks, checked once, before the hypervisors and templates
+    need the names (a missing record doesn't appear by itself)."""
+    if net["dns"]:
+        return []
+    bad = site_dns.failures(site_dns.wait(doc, timeout=10))
+    return [f"the site's DNS: {b} (dciab services --print lists every record it must hold)" for b in bad]
+
+
 def check(doc: dict, timeout: float = 60.0) -> List[str]:
     """Readiness, retried with backoff until timeout (a pod that is starting or recovering
-    gets time; a ready one is checked once). Returns the checks that still fail."""
+    gets time; a ready one is checked once). Returns the checks that still fail. With the site's
+    DNS, its records instead of CoreDNS (site_dns_failures)."""
     net = render.network(doc)
     domain = doc["spec"]["network"]["domain"].rstrip(".")
     boot = str(net["bootstrapAddress"])
@@ -291,13 +316,8 @@ def check(doc: dict, timeout: float = 60.0) -> List[str]:
     while True:
         failed = []
         for ip in net["serviceIPs"]:
-            if probe.dns(ip, f"bootstrap.{domain}", "A") != [boot]:
-                failed.append(f"DNS on {ip}: bootstrap.{domain} doesn't resolve to {boot}")
-            ptr = probe.dns(ip, probe.reverse_name(boot), "PTR")
-            if ptr != [f"bootstrap.{domain}"]:
-                failed.append(f"DNS on {ip}: {boot} doesn't resolve back to bootstrap.{domain} (got {ptr})")
-            if probe.dns(ip, f"registry.{domain}", "A") != [boot]:
-                failed.append(f"DNS on {ip}: registry.{domain} doesn't resolve to {boot}")
+            if net["dns"]:
+                failed += _dns_failures(ip, domain, boot)
             stratum = probe.ntp(ip) if net["ntp"] else 1
             if stratum is None or not 1 <= stratum <= 15:
                 failed.append(f"NTP on {ip}: " + ("no answer" if stratum is None else
@@ -305,7 +325,15 @@ def check(doc: dict, timeout: float = 60.0) -> List[str]:
         if not net["dnsOnly"] and not probe.http(f"http://{boot}/healthz"):
             failed.append(f"HTTP on {boot}:80: no answer")
         if not failed or not probe.wait(deadline, delays):
-            return failed
+            return failed + site_dns_failures(doc, net)
+
+
+def ready_parts(net: Dict[str, object]) -> str:
+    """What check found ready, for its last line."""
+    parts = ["DNS (forward, reverse, registry)"] if net["dns"] else []
+    parts += [] if net["dnsOnly"] else ["HTTP"]
+    parts += ["NTP"] if net["ntp"] else []
+    return ", ".join(parts)
 
 
 def recorded_addresses(conf: Path, nic: str) -> set:
@@ -329,6 +357,50 @@ def wanted(doc: dict, nic: str, zone: str) -> set:
     return out
 
 
+def print_env(doc: dict, root: Path, paths: Paths, files: Dict[str, str], payload: Optional[str]) -> int:
+    """env: the plan as shell assignments for services.sh."""
+    images, chrony = _inputs(root, doc)
+    net = render.network(doc)
+    refs = pod_images(doc, images)
+    layouts: List[str] = []
+    if payload:
+        from dciab_seed.plan import SeedError
+        try:
+            layouts = layout_names(Path(payload), refs)
+        except SeedError as exc:
+            print(f"dciab services: {exc}", file=sys.stderr)
+            return 1
+    env = {
+        "MODE": "none" if not net["needed"] else "dns" if net["dnsOnly"] else "full",
+        "DNS": "1" if net["dns"] else "0",
+        "INTERFACE": net["interface"],
+        "TAGGED": "1" if net["tagged"] else "0",
+        "PREFIX": str(net["prefix"]),
+        "SERVICE_IPS": " ".join(net["serviceIPs"]),
+        "BOOTSTRAP_ADDRESS": net["bootstrapAddress"],
+        "NTP": "1" if net["ntp"] else "0",
+        "DHCP": "1" if net["dhcp"] else "0",
+        "IPAM": "1" if net["ipam"] else "0",
+        "IPAM_POD": render.IPAM_POD,
+        "IPAM_URL": render.ipam_url(doc) if net["ipam"] else "",
+        "IPAM_DATA": str(paths.conf / render.IPAM_DATA),
+        "POSTGRES_UID": str(render.POSTGRES_UID),
+        "IMAGES": " ".join(refs),
+        "IMAGE_LAYOUTS": " ".join(layouts),
+        "CHRONY_IMAGE": chrony or "",
+        "CONF_DIR": str(paths.conf),
+        "ISOS_DIR": str(paths.isos),
+        "HOST_ISOS_DIR": str(paths.host_isos),
+        "POD": render.POD,
+        "PORTS": " ".join(render.ports(doc)),
+        "FINGERPRINT": render.fingerprint(files),
+        "IPAM_FINGERPRINT": render.fingerprint(files, ipam_files=True) if net["ipam"] else "",
+    }
+    for k, v in env.items():
+        print(f"{k}={shlex.quote(str(v))}")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="dciab_services")
     ap.add_argument("--root", required=True)
@@ -343,7 +415,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--units", action="store_true", help="apply: write the systemd and Quadlet units")
     ap.add_argument("--graphroot", help="apply: container storage, a mount the pod's unit waits for")
     ap.add_argument("config")
-    ap.add_argument("action", choices=["env", "show", "write", "apply", "check", "ipam", "prune"])
+    ap.add_argument("action", choices=["env", "show", "site-zone", "write", "apply", "check", "ipam", "prune"])
     args = ap.parse_args(argv)
     try:
         import jsonschema  # noqa: F401
@@ -375,44 +447,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     if args.action == "env":
-        images, chrony = _inputs(root, doc)
-        net = render.network(doc)
-        refs = pod_images(doc, images)
-        layouts: List[str] = []
-        if args.payload:
-            from dciab_seed.plan import SeedError
-            try:
-                layouts = layout_names(Path(args.payload), refs)
-            except SeedError as exc:
-                print(f"dciab services: {exc}", file=sys.stderr)
-                return 1
-        env = {
-            "MODE": "dns" if net["dnsOnly"] else "full",
-            "INTERFACE": net["interface"],
-            "TAGGED": "1" if net["tagged"] else "0",
-            "PREFIX": str(net["prefix"]),
-            "SERVICE_IPS": " ".join(net["serviceIPs"]),
-            "BOOTSTRAP_ADDRESS": net["bootstrapAddress"],
-            "NTP": "1" if net["ntp"] else "0",
-            "DHCP": "1" if net["dhcp"] else "0",
-            "IPAM": "1" if net["ipam"] else "0",
-            "IPAM_POD": render.IPAM_POD,
-            "IPAM_URL": render.ipam_url(doc) if net["ipam"] else "",
-            "IPAM_DATA": str(paths.conf / render.IPAM_DATA),
-            "POSTGRES_UID": str(render.POSTGRES_UID),
-            "IMAGES": " ".join(refs),
-            "IMAGE_LAYOUTS": " ".join(layouts),
-            "CHRONY_IMAGE": chrony or "",
-            "CONF_DIR": str(paths.conf),
-            "ISOS_DIR": str(paths.isos),
-            "HOST_ISOS_DIR": str(paths.host_isos),
-            "POD": render.POD,
-            "PORTS": " ".join(render.ports(doc)),
-            "FINGERPRINT": render.fingerprint(files),
-            "IPAM_FINGERPRINT": render.fingerprint(files, ipam_files=True) if net["ipam"] else "",
-        }
-        for k, v in env.items():
-            print(f"{k}={shlex.quote(str(v))}")
+        return print_env(doc, root, paths, files, args.payload)
+    elif args.action == "site-zone":
+        print("\n".join(render.site_zone(doc)))
     elif args.action == "show":
         for rel, text in files.items():
             print(f"--- {paths.conf / rel}")
@@ -495,9 +532,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"dciab services: not ready: {f}", file=sys.stderr)
         if failed:
             return 1
-        net = render.network(doc)
-        print("ready: DNS (forward, reverse, registry)" + ("" if net["dnsOnly"] else ", HTTP")
-              + (", NTP" if net["ntp"] else ""))
+        print("ready: " + ready_parts(render.network(doc)))
     elif args.action == "ipam":
         if not render.ipam(doc):
             print("dciab services: the config has no Day 0 NetBox (spec.ipam.provider: netbox)", file=sys.stderr)
