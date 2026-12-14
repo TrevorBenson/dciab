@@ -404,6 +404,7 @@ class Checker:
         self._claim(claims["nodes"], ("spec", "bootstrap", "address"), self.spec["bootstrap"]["address"], "ip")
         for i, a in enumerate(net_spec.get("dnsServiceIPs", [])):
             self._claim(claims["nodes"], ("spec", "network", "dnsServiceIPs", i), a, "ip")
+        self._claim_site_resolvers(claims["nodes"], nodes["cidr"])
 
         for cpath, c in self._clusters():
             if c.get("class") == "metal3":
@@ -458,6 +459,19 @@ class Checker:
                 if span and not nu.within(span, nu.span_of_net(node_net)):
                     self.warn(p, f"{peer['address']}, outside the node network {node_net}",
                               "peers are usually on the node network; check that nodes can reach this peer")
+
+    def _claim_site_resolvers(self, bucket: List[Claim], cidr: str) -> None:
+        """The site's resolvers (spec.dns.servedBy site) that sit in the node network: no node,
+        VIP, pool or DCiaB address may take them."""
+        if not dciab_dns.site_dns(self.spec):
+            return
+        for i, s in enumerate(self.spec["dns"]["servers"]):
+            try:
+                inside = nu.within(nu.span_of_ip(s), nu.span_of_net(nu.net(cidr)))
+            except nu.NetError:
+                continue
+            if inside:
+                self._claim(bucket, ("spec", "dns", "servers", i), s, "ip")
 
     def _claim(self, bucket: List[Claim], path: Path, text: str, kind: str) -> None:
         span = self._parse_span(path, text, kind)
@@ -597,15 +611,12 @@ class Checker:
         """network.upstreamResolvers. The seed DNS (network.dnsServiceIPs) is every node's only
         resolver; with no upstream it answers network.domain and refuses everything else. That is
         right for an isolated site and a silent stall anywhere else, so it must be said. With the
-        site's DNS (spec.dns.servedBy site), its servers are never an address DCiaB takes."""
+        site's DNS (spec.dns.servedBy site), only unused DNS service IPs are worth a word."""
         net = self.spec["network"]
         base = ("spec", "network")
         if dciab_dns.site_dns(self.spec):
-            ours = {self.spec["bootstrap"]["address"], *net.get("dnsServiceIPs", [])}
-            for i, s in enumerate(self.spec["dns"]["servers"]):
-                if s in ours:
-                    self.error(("spec", "dns", "servers", i), f"{s} (an address DCiaB takes)",
-                               "list the site's own DNS servers: with servedBy site, DCiaB serves no DNS")
+            # Its servers are claimed with the node network's addresses (check_addresses), so one
+            # that is the bootstrap address, a DNS service IP, a VIP or in a range is an error there.
             if net.get("dnsServiceIPs") and self.spec["time"]["servedBy"] == "site":
                 self.warn(base + ("dnsServiceIPs",), "set, but nothing uses them (the site serves DNS and time)",
                           "remove network.dnsServiceIPs: they only reserve addresses for DCiaB's DNS or NTP")
@@ -846,9 +857,13 @@ class Checker:
             except nu.NetError:
                 continue   # a BMC name, not an address
         for i, sc in enumerate(raw_scopes):
-            for j, d in enumerate(sc.get("dnsServers") or []):
+            # The resolvers the scope hands out: its own, or the site's with spec.dns.servedBy site.
+            given = [(("spec", "dhcp", "scopes", i, "dnsServers", j), d) for j, d in enumerate(sc.get("dnsServers") or [])]
+            if not given and dciab_dns.site_dns(self.spec):
+                given = [(("spec", "dns", "servers", j), d) for j, d in enumerate(self.spec["dns"]["servers"])]
+            for path, d in given:
                 try:
-                    claims.append((("spec", "dhcp", "scopes", i, "dnsServers", j), d, nu.span_of_ip(d)))
+                    claims.append((path, d, nu.span_of_ip(d)))
                 except nu.NetError:
                     continue   # the schema reports it
         for sp, _, rng, _ in scopes:

@@ -167,7 +167,8 @@ def step(*args):
 
 def test_services_says_there_is_nothing_to_run_and_lists_the_records(tmp_path):
     cfg = site_files(tmp_path, site_dns())
-    for extra in ((), ("--print",)):
+    # A run needs root (asked before the plan is read); --print doesn't. CI's seed job runs it as root.
+    for extra in (((),) if os.geteuid() == 0 else ()) + (("--print",),):
         r = step("services", cfg, "--state", tmp_path / "state", *extra)
         assert r.returncode == 0, r.stderr
         assert "nothing to run: the site serves DNS" in r.stdout
@@ -284,14 +285,14 @@ def test_seed_retires_its_dns_only_pod_once_the_sites_dns_answers(monkeypatch, t
     seed_cli.save_created(tmp_path, {"services": "dns-only", "kind": "dciab-bootstrap"})
     removed = []
     monkeypatch.setattr(seed_cli, "remove_services", lambda state: removed.append(state) or [])
-    seed_cli.retire_dns_only(tmp_path)
+    seed_cli.retire_dns_only(tmp_path, site_dns())
     assert removed == [tmp_path] and seed_cli.load_created(tmp_path) == {"kind": "dciab-bootstrap"}
-    seed_cli.retire_dns_only(tmp_path)                          # nothing recorded: nothing to do
+    seed_cli.retire_dns_only(tmp_path, site_dns())              # nothing recorded: nothing to do
     assert removed == [tmp_path]
     seed_cli.save_created(tmp_path, {"services": "dns-only"})
     monkeypatch.setattr(seed_cli, "remove_services", lambda state: ["pod dciab-services"])
     with pytest.raises(SeedError, match="couldn't remove the earlier DNS-only services"):
-        seed_cli.retire_dns_only(tmp_path)
+        seed_cli.retire_dns_only(tmp_path, site_dns())
     assert seed_cli.load_created(tmp_path) == {"services": "dns-only"}   # kept for --remove
 
 
@@ -300,7 +301,7 @@ def test_seed_starts_no_dns_service_with_the_sites_dns(monkeypatch, tmp_path):
     cfg.write_text(yaml.safe_dump(site_dns()))
     called = []
     monkeypatch.setattr(seed_cli, "site_dns_check", lambda *a, **k: called.append(1))
-    monkeypatch.setattr(seed_cli, "retire_dns_only", lambda state: called.append(2))
+    monkeypatch.setattr(seed_cli, "retire_dns_only", lambda state, site: called.append(2))
     monkeypatch.setattr(seed_cli.subprocess, "run", lambda *a, **k: pytest.fail("ran dciab services"))
     seed_cli.step_dns(ROOT, cfg, tmp_path, tmp_path, Settings)
     assert called == [1, 2]                                    # checked first, then the old pod goes
@@ -367,6 +368,8 @@ def test_unused_service_ips_are_a_warning(site):
 
 def test_ipam_names_no_dns_service_with_the_sites_dns():
     from dciab_services import ipam
+    unused = site_dns(keep_service_ips=True)["spec"]          # the site serves DNS and time: nothing on them
+    assert ipam.service_addresses(unused) == []
     assert ipam.service_addresses(bare_site_dns()["spec"]) == [
         ("10.30.110.53", "Day 0 NTP service IP", ""), ("10.30.110.54", "Day 0 NTP service IP", "")]
     assert ipam.service_addresses(load_example("proxmox-bare")["spec"])[0] == (
@@ -386,5 +389,24 @@ def test_seed_keeps_the_dns_only_pod_once_mgmt_exists(monkeypatch, tmp_path):
     seed_cli.save_created(tmp_path, {"services": "dns-only"})
     (tmp_path / "mgmt-values.yaml").write_text("{}\n")
     monkeypatch.setattr(seed_cli, "remove_services", lambda state: pytest.fail("removed the pod MGMT uses"))
-    seed_cli.retire_dns_only(tmp_path)
+    seed_cli.retire_dns_only(tmp_path, site_dns())
     assert seed_cli.load_created(tmp_path) == {"services": "dns-only"}
+    # On a bare site, the pod is dciab services' full one now: never seed's to remove.
+    (tmp_path / "mgmt-values.yaml").unlink()
+    seed_cli.retire_dns_only(tmp_path, bare_site_dns())
+    assert seed_cli.load_created(tmp_path) == {"services": "dns-only"}
+
+
+def test_the_sites_resolvers_are_claimed_like_any_address(site):
+    doc = bare_site_dns()
+    lo = doc["spec"]["dhcp"]["scopes"][0]["range"].split("-")[0]
+    doc["spec"]["dns"]["servers"] = [lo]                       # inside the DHCP pool, no scope dnsServers
+    doc["spec"]["dhcp"]["scopes"][0].pop("dnsServers", None)
+    _, report = site.validate(doc)
+    assert any(f["path"].startswith("spec.dhcp.scopes[0]") and "spec.dns.servers[0]" in f["found"]
+               for f in errors(report)), errors(report)
+    doc = site_dns()
+    mgmt = doc["spec"]["clusters"]["mgmt"]["nodeIPRange"].split("-")[0]
+    doc["spec"]["dns"]["servers"] = [mgmt]                     # inside MGMT's node range
+    _, report = site.validate(doc)
+    assert any("spec.dns.servers[0]" in f["found"] or f["path"] == "spec.dns.servers[0]" for f in errors(report)), errors(report)

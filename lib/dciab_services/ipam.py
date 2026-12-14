@@ -222,6 +222,8 @@ def service_addresses(spec: dict) -> List[Tuple[str, str, str]]:
     only NTP, and DCiaB names nothing."""
     domain = spec["network"]["domain"].rstrip(".")
     if dciab_dns.site_dns(spec):
+        if spec["time"]["servedBy"] != "dciab":
+            return []   # nothing serves on them (validate warns)
         return [(ip, "Day 0 NTP service IP", "") for ip in spec["network"].get("dnsServiceIPs", [])]
     return [(ip, "Day 0 DNS service IP", f"dns{i}.{domain}")
             for i, ip in enumerate(spec["network"]["dnsServiceIPs"], start=1)]

@@ -221,12 +221,13 @@ def not_our_own(site: dict, state: Path) -> None:
                         f"is gone: dciab services --down --state {state}, then the site's servers, then seed again")
 
 
-def retire_dns_only(state: Path) -> None:
+def retire_dns_only(state: Path, site: dict) -> None:
     """A DNS-only services pod an earlier seed started, before the site served DNS: removed, now
     that the site's DNS answers (ADR 0001, amendment 4). Kept once dciab mgmt has run: MGMT's
     nodes resolve through it until they are replaced (the move to the site's DNS, r1beta)."""
     created = load_created(state)
-    if "services" not in created:
+    if "services" not in created or site["spec"].get("hypervisors"):
+        # With spec.hypervisors the pod is dciab services' (full) now, and its rerun drops CoreDNS.
         return
     if (state / "mgmt-values.yaml").exists():
         say("dns: keeping the DNS-only services an earlier seed started: MGMT's nodes still resolve through "
@@ -246,7 +247,7 @@ def step_dns(root: Path, config: Path, payload: Path, state: Path, s, timeout: f
     if dciab_dns.site_dns(site["spec"]):
         not_our_own(site, state)
         site_dns_check(site, s, timeout)
-        retire_dns_only(state)
+        retire_dns_only(state, site)
         return
     if site["spec"].get("hypervisors"):
         from dciab_services import probe
