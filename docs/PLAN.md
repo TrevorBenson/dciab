@@ -30,8 +30,8 @@ Other operating systems can write the config and run `dciab validate`, but can't
 
 **Network, every site:**
 - switches configured: VLANs, trunks, MTU, gateways, and BGP peers when `loadBalancer.mode: bgp` (DCiaB never changes a switch);
-- the node network (`network.nodes`) with free addresses for the bootstrap host (`spec.bootstrap.address`), the two DNS service IPs (`network.dnsServiceIPs`), each cluster's API VIP and node IP range, and the load balancer pools. `dciab validate` checks that none overlap; `validate --live` checks that the addresses other than the load balancer pools don't already answer;
-- upstream DNS resolvers (`network.upstreamResolvers`), or `network.isolated: true` for a site with no DNS of its own;
+- the node network (`network.nodes`) with free addresses for the bootstrap host (`spec.bootstrap.address`), the two DNS service IPs (`network.dnsServiceIPs`, unless the site serves both DNS and time), each cluster's API VIP and node IP range, and the load balancer pools. `dciab validate` checks that none overlap; `validate --live` checks that the addresses other than the load balancer pools don't already answer;
+- DNS: DCiaB's (the default), with upstream resolvers (`network.upstreamResolvers`) or `network.isolated: true` for a site with no DNS of its own; or the site's own (`spec.dns.servedBy: site` and its `servers`), whose DNS team adds the few records DCiaB needs (`dciab up --print` lists them);
 - whether the bootstrap host's NIC (`spec.bootstrap.managementVLAN`) and the hypervisors' (`spec.hypervisors.managementVLAN`) reach the node network on an access port (`untagged`) or a trunk (`tagged`);
 - time: the site's NTP servers (`spec.time.servedBy: site`), or `servedBy: dciab` to have the bootstrap host serve it on the DNS service IPs. On an isolated site that serves its own clock, every certificate DCiaB issues carries the bootstrap host's time, so set that clock first.
 

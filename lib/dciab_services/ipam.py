@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import dciab_dns
+
 from . import render
 
 TAG = "dciab"
@@ -215,6 +217,16 @@ def _ip_host(text: str) -> Optional[str]:
         return None
 
 
+def service_addresses(spec: dict) -> List[Tuple[str, str, str]]:
+    """(address, description, DNS name) for each DNS service IP. With the site's DNS they serve
+    only NTP, and DCiaB names nothing."""
+    domain = spec["network"]["domain"].rstrip(".")
+    if dciab_dns.site_dns(spec):
+        return [(ip, "Day 0 NTP service IP", "") for ip in spec["network"].get("dnsServiceIPs", [])]
+    return [(ip, "Day 0 DNS service IP", f"dns{i}.{domain}")
+            for i, ip in enumerate(spec["network"]["dnsServiceIPs"], start=1)]
+
+
 def desired(doc: dict) -> Dict[str, list]:
     """{kind: [object]}: what NetBox should hold for this config. Each object has a natural key,
     a label and its fields; references (site, VLAN) are by key, resolved to IDs when applied."""
@@ -298,8 +310,8 @@ def desired(doc: dict) -> Dict[str, list]:
     boot = spec["bootstrap"]["address"]
     address(net["nodes"]["gateway"], "node network gateway")
     address(boot, "bootstrap host (Day 0 HTTP, DHCP, IPAM, seed registry)", f"bootstrap.{domain}")
-    for i, ip in enumerate(net["dnsServiceIPs"], start=1):
-        address(ip, "Day 0 DNS service IP", f"dns{i}.{domain}")
+    for ip, what, name in service_addresses(spec):
+        address(ip, what, name)
     for name, c in clusters:
         if c.get("apiVIP"):
             address(c["apiVIP"], f"{name} Kubernetes API VIP", role="vip")

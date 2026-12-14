@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+import dciab_dns
+
 # A fresh ext4 install gives local (directory) and local-lvm (LVM-thin), what CAPMOX expects.
 FILESYSTEM = "ext4"
 
@@ -185,7 +187,7 @@ def render(doc: dict, host: dict, root_password_hash: str) -> str:
         "[network]",
         'source = "from-answer"',
         f"cidr = {_q(host['address'] + '/' + str(prefix))}",
-        f"dns = {_q(net['dnsServiceIPs'][0])}",
+        f"dns = {_q(dciab_dns.resolvers(spec)[0])}",   # the installer takes one
         f"gateway = {_q(net['nodes']['gateway'])}",
         # The management NIC, by MAC: interface names aren't known before the installer boots.
         f"filter.ID_NET_NAME_MAC = {_q('*' + mac)}",

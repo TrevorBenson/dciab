@@ -11,7 +11,7 @@ copy (sync_site). Then this module makes the appliance reachable:
   Logins this module created for users no longer listed lose their keys and are locked.
 - the node-network connection on spec.bootstrap.interface (a NIC name or its MAC),
   tagged with network.nodes.vlan when spec.bootstrap.managementVLAN is "tagged", with
-  spec.bootstrap.address, the node network's gateway, and network.upstreamResolvers
+  spec.bootstrap.address, the node network's gateway, and dns.servers or network.upstreamResolvers
 
 Admin logins are set up whenever identity is usable, so the operator can reach the
 console-less appliance to fix the rest. The network is configured only when `dciab
@@ -36,6 +36,8 @@ import sys
 import time
 from contextlib import redirect_stdout
 from typing import Dict, List, Optional
+
+import dciab_dns
 
 MAC_RE = re.compile(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$")
 CONNECTION = "dciab-node"
@@ -94,7 +96,7 @@ def plan_network(doc: dict) -> Dict[str, object]:
         "vlan": int(get("network", "nodes", "vlan")) if vlan_mode == "tagged" else None,
         "address": f"{address}/{cidr.prefixlen}",
         "gateway": str(get("network", "nodes", "gateway")),
-        "dns": [str(d) for d in spec["network"].get("upstreamResolvers", [])],
+        "dns": dciab_dns.bootstrap_resolvers(spec),
         "dnsSearch": str(get("network", "domain")),
     }
 

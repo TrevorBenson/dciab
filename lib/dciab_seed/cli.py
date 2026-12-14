@@ -11,6 +11,8 @@ Steps, in order. Each is safe to re-run, and a finished run changes nothing:
   dns        registry.<network.domain> resolving to spec.bootstrap.address on
              network.dnsServiceIPs, which cluster nodes' registry mirrors use. Without
              spec.hypervisors: `dciab services` in DNS-only mode (CoreDNS from the payload).
+             With spec.dns.servedBy site: the site's DNS must resolve it already; seed
+             stops before the registry and kind, printing the records the site must hold.
              With them: checks that `dciab services` (run before the hypervisors) answers.
   registry   every payload image written into the registry's storage under its upstream
              name and tag, then Zot serving it read-only over TLS on
@@ -54,6 +56,7 @@ import urllib.request
 from pathlib import Path
 from typing import List, Optional
 
+import dciab_dns
 import dciab_state
 
 import yaml
@@ -185,8 +188,30 @@ def step_preflight(root: Path, config: Path, payload: Path, state: Optional[Path
     say("preflight: ok")
 
 
+def site_dns_check(site: dict, s, timeout: float) -> None:
+    """The site's DNS (spec.dns.servedBy site) must resolve registry.<domain> to the seed registry
+    on every server before the registry and kind start; otherwise stop, printing the records it must hold."""
+    from dciab_services import probe, render
+    name = f"registry.{s.domain.rstrip('.')}"
+    servers = dciab_dns.resolvers(site["spec"])
+    deadline = time.monotonic() + timeout
+    delays = probe.backoff()
+    while True:
+        bad = [ip for ip in servers if probe.dns(ip, name, "A") != [s.address]]
+        if not bad or not probe.wait(deadline, delays):
+            break
+    if bad:
+        lines = "\n".join("  " + r for r in render.site_zone(site))
+        raise SeedError(f"the site's DNS ({', '.join(bad)}) doesn't resolve {name} to {s.address}. Ask the "
+                        f"site's DNS team for these records, then run this again:\n{lines}")
+    say(f"dns: {name} resolves to {s.address} on {', '.join(servers)} (the site's DNS)")
+
+
 def step_dns(root: Path, config: Path, payload: Path, state: Path, s, timeout: float = 60) -> None:
     site = yaml.safe_load(config.read_text())
+    if dciab_dns.site_dns(site["spec"]):
+        site_dns_check(site, s, timeout)
+        return
     if site["spec"].get("hypervisors"):
         from dciab_services import probe
         ips = site["spec"]["network"]["dnsServiceIPs"]

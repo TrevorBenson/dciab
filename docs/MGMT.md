@@ -35,7 +35,7 @@ Nodes get `DCIAB_NODE_WAIT_MINUTES` to register (default 20; 45 on vSphere, wher
 Neither the build of MGMT nor the move needs an INFRA service, and none runs before MGMT exists. That follows from the tier rule ([ADR 0008](adr/0008-provider-pattern.md), decision 2): MGMT's creation and recovery may depend only on the site and the bootstrap host. After the move, MGMT's nodes still use what Day 0 set up:
 
 - **Images:** `registry.<domain>`, the seed registry on the bootstrap host (`dciab seed`).
-- **DNS:** `network.dnsServiceIPs`, the Day 0 DNS on the bootstrap host ([SERVICES.md](SERVICES.md)).
+- **DNS:** `network.dnsServiceIPs`, the Day 0 DNS on the bootstrap host ([SERVICES.md](SERVICES.md)), or the site's own (`spec.dns.servedBy: site`).
 - **Time:** `spec.time`, from the bootstrap host's NTP or the site's own servers.
 - **Backups:** the site target, never INFRA's object store ([BACKUP.md](BACKUP.md)).
 - **Logins:** the site's IdP or the certificate kubeconfig, never Authentik ([IDENTITY.md](IDENTITY.md)).

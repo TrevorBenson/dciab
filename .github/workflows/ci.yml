@@ -611,6 +611,54 @@ jobs:
               echo "::error::$p is still open after --remove"; exit 1
             fi
           done
+      - name: With the site's DNS, seed starts no DNS and stops until the site holds registry.<domain>
+        env:
+          DCIAB_PVE_TOKEN: ci-not-a-secret
+          DCIAB_PVE_CSI_TOKEN: ci-not-a-secret
+        run: |
+          set -euo pipefail
+          # ADR 0001, amendment 4: a stand-in for the site's DNS (dnsmasq) on its own address.
+          sudo apt-get install -y -q dnsmasq-base
+          sudo ip addr add 10.30.110.60/32 dev dciab0
+          site="$RUNNER_TEMP/site"
+          python3 - "$site" <<'PY'
+          import sys, yaml
+          site = sys.argv[1]
+          cfg = yaml.safe_load(open(f"{site}/dciab.yaml"))
+          for k in ("upstreamResolvers", "isolated", "dnsServiceIPs"):
+              cfg["spec"]["network"].pop(k, None)
+          cfg["spec"]["dns"] = {"servedBy": "site", "servers": ["10.30.110.60"]}
+          yaml.safe_dump(cfg, open(f"{site}/site-dns.yaml", "w"), sort_keys=False)
+          PY
+          site_dns() {   # the site's DNS, holding the given --host-record entries only
+            sudo pkill -f 'dnsmasq.*10.30.110.60' || true
+            sudo dnsmasq --listen-address=10.30.110.60 --bind-interfaces --no-resolv --no-hosts \
+              --pid-file="$RUNNER_TEMP/dnsmasq.pid" "$@"
+            for i in $(seq 1 20); do dig +short +time=1 @10.30.110.60 ci.invalid >/dev/null 2>&1 && return 0; sleep 0.5; done
+          }
+          seed() {
+            sudo env "PATH=$PATH" "DCIAB_PVE_TOKEN=$DCIAB_PVE_TOKEN" "DCIAB_PVE_CSI_TOKEN=$DCIAB_PVE_CSI_TOKEN" ./dciab seed \
+              "$site/site-dns.yaml" --payload "$RUNNER_TEMP/payload" --state "$RUNNER_TEMP/site-dns-state" --until dns
+          }
+          site_dns --host-record=bootstrap.dc3.example.com,10.30.110.5
+          if seed > "$RUNNER_TEMP/site-dns-1.txt" 2>&1; then
+            cat "$RUNNER_TEMP/site-dns-1.txt"; echo "::error::seed passed without registry.<domain> in the site's DNS"; exit 1
+          fi
+          cat "$RUNNER_TEMP/site-dns-1.txt"
+          grep -q "doesn't resolve registry.dc3.example.com to 10.30.110.5" "$RUNNER_TEMP/site-dns-1.txt"
+          grep -q "registry.dc3.example.com. 300 IN A 10.30.110.5" "$RUNNER_TEMP/site-dns-1.txt"
+          site_dns --host-record=bootstrap.dc3.example.com,10.30.110.5 --host-record=registry.dc3.example.com,10.30.110.5
+          seed | tee "$RUNNER_TEMP/site-dns-2.txt"
+          grep -q "dns: registry.dc3.example.com resolves to 10.30.110.5 on 10.30.110.60 (the site's DNS)" "$RUNNER_TEMP/site-dns-2.txt"
+          # Nothing of DCiaB's own DNS: no pod, no DNS service address.
+          if sudo podman pod exists dciab-services; then echo "::error::seed started a services pod"; exit 1; fi
+          if ip -o -4 addr show dev dciab0 | grep -q '10.30.110.53/'; then echo "::error::seed added a DNS service IP"; exit 1; fi
+          # dciab services itself has nothing to run, and says what the site's DNS must hold.
+          out="$(sudo env "PATH=$PATH" "DCIAB_PVE_TOKEN=$DCIAB_PVE_TOKEN" "DCIAB_PVE_CSI_TOKEN=$DCIAB_PVE_CSI_TOKEN" ./dciab services \
+            "$site/site-dns.yaml" --state "$RUNNER_TEMP/site-dns-state")"
+          echo "$out"
+          grep -q "nothing to run: the site serves DNS" <<<"$out"
+          sudo kill "$(sudo cat "$RUNNER_TEMP/dnsmasq.pid")"
 
   pve-assistant:
     # The image dciab hypervisors builds per-host Proxmox VE ISOs with, then a real host ISO

@@ -70,6 +70,7 @@
         },
         "network": {"$ref": "#/$defs/network", "description": "the node network, DNS, storage networks and load balancing that every cluster shares"},
         "time": {"$ref": "#/$defs/time", "description": "where nodes, hypervisors and BMCs get their time (ADR 0010, decision 9)"},
+        "dns": {"$ref": "#/$defs/dns", "description": "optional: whose DNS nodes, hypervisors and DHCP clients use (ADR 0001, amendment 4). Leave it out for DCiaB's (network.dnsServiceIPs). servedBy site: the site's resolvers, which must hold the few names DCiaB needs (validate --live lists them)"},
         "failureDomains": {"$ref": "#/$defs/failureDomains", "description": "the hardware that fails independently, and how clusters spread across it (ADR 0010)"},
         "clusters": {
           "description": "the two platform clusters, both on platform.type. Workload clusters are in workloadClusters",
@@ -94,7 +95,20 @@
           "items": {"$ref": "#/$defs/workloadCluster"},
           "description": "optional; clusters created during the platform step. Later clusters are added through Git"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["dns"], "properties": {"dns": {"required": ["servedBy"], "properties": {"servedBy": {"const": "site"}}}}},
+          "then": {"properties": {"network": {"not": {"anyOf": [{"required": ["upstreamResolvers"]}, {"required": ["isolated"]}]},
+                                              "description": "dns.servedBy site: no upstreamResolvers or isolated (the site's resolvers forward, not DCiaB's)"}}},
+          "else": {"properties": {"network": {"required": ["upstreamResolvers", "dnsServiceIPs"],
+                                              "description": "DCiaB's DNS (the default): upstreamResolvers and dnsServiceIPs are required"}}}
+        },
+        {
+          "if": {"properties": {"time": {"required": ["servedBy"], "properties": {"servedBy": {"const": "dciab"}}}}},
+          "then": {"properties": {"network": {"required": ["dnsServiceIPs"], "description": "time.servedBy dciab: DCiaB serves NTP on network.dnsServiceIPs"}}}
+        }
+      ]
     }
   },
   "$defs": {
@@ -240,14 +254,14 @@
     "network": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["domain", "upstreamResolvers", "nodes", "dnsServiceIPs", "loadBalancer"],
+      "required": ["domain", "nodes", "loadBalancer"],
       "properties": {
         "domain": {"$ref": "#/$defs/hostname", "description": "the site's DNS domain, served by the seed DNS on Day 0 and by MGMT later. Platform names live under it: registry.<domain> (the site registry), auth.<domain> (Authentik), ironic.<domain> (Metal3 images). Hypervisor host names get it appended"},
         "upstreamResolvers": {
           "type": "array",
           "uniqueItems": true,
           "items": {"$ref": "#/$defs/ipv4"},
-          "description": "upstream DNS servers the seed DNS forwards other names to; an empty list forwards nothing (set isolated: true to say that is intended)"
+          "description": "required unless dns.servedBy is site: upstream DNS servers the seed DNS forwards other names to; an empty list forwards nothing (set isolated: true to say that is intended)"
         },
         "isolated": {
           "default": false,
@@ -277,7 +291,7 @@
           "maxItems": 2,
           "uniqueItems": true,
           "items": {"$ref": "#/$defs/ipv4"},
-          "description": "exactly two addresses in the node network for the DNS service"
+          "description": "exactly two addresses in the node network for the DNS service, where DCiaB also serves NTP with time.servedBy dciab. Required unless both dns.servedBy and time.servedBy are site"
         },
         "loadBalancer": {
           "description": "how LoadBalancer addresses (each cluster's lbPool) are announced: by BGP to the site's routers, or by L2 (ARP). Cilium LB IPAM, planned",
@@ -969,6 +983,29 @@
         "minSizeGigabytes": {"type": "integer", "minimum": 1, "description": "the smallest size to accept, in GB. Not for a Proxmox VE install (dciab hypervisors)"},
         "rotational": {"type": "boolean", "description": "true for a spinning disk, false for an SSD or NVMe. Not for a Proxmox VE install (dciab hypervisors)"}
       }
+    },
+    "dns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["servedBy"],
+      "properties": {
+        "servedBy": {
+          "enum": ["dciab", "site"],
+          "description": "dciab (the default): DCiaB serves DNS on network.dnsServiceIPs, the bootstrap host on Day 0 and MGMT later. site: the site's own resolvers (servers); DCiaB serves no DNS"
+        },
+        "servers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/ipv4"},
+          "description": "servedBy site (required): the site's resolvers, for nodes, hypervisors, DHCP clients and the bootstrap host"
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"servedBy": {"const": "site"}}}, "then": {"required": ["servers"]},
+         "else": {"not": {"required": ["servers"]}}}
+      ],
+      "description": "whose DNS the site uses on Day 0 (ADR 0001, amendment 4)"
     },
     "time": {
       "type": "object",

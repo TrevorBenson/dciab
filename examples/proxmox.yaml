@@ -43,6 +43,13 @@ spec:
       - {name: pve02, proxmox: {node: pve02}}
       - {name: pve03, proxmox: {node: pve03}}
 
+  # [opt] The site's own DNS instead of DCiaB's (ADR 0001, amendment 4): uncomment, and remove
+  # upstreamResolvers, isolated and dnsServiceIPs below (time is the site's too). The site's DNS
+  # must then hold the records `dciab up --print` lists.
+  # dns:
+  #   servedBy: site
+  #   servers: [10.30.0.53, 10.30.1.53]
+
   network:
     domain: dc3.example.com
     upstreamResolvers: []                # the seed DNS forwards nothing: nodes resolve only network.domain

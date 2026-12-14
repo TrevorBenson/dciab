@@ -18,6 +18,7 @@ from pathlib import Path as FsPath
 from typing import Dict, List, Optional, Tuple
 
 import dciab_backup as bk
+import dciab_dns
 import dciab_identity as idp
 import dciab_storage as st
 from dciab_cluster.values import place_pools, usable_domains
@@ -401,7 +402,7 @@ class Checker:
         net_spec = self.spec["network"]
         self._claim(claims["nodes"], ("spec", "network", "nodes", "gateway"), nodes["gateway"], "ip")
         self._claim(claims["nodes"], ("spec", "bootstrap", "address"), self.spec["bootstrap"]["address"], "ip")
-        for i, a in enumerate(net_spec["dnsServiceIPs"]):
+        for i, a in enumerate(net_spec.get("dnsServiceIPs", [])):
             self._claim(claims["nodes"], ("spec", "network", "dnsServiceIPs", i), a, "ip")
 
         for cpath, c in self._clusters():
@@ -595,9 +596,17 @@ class Checker:
     def check_resolvers(self) -> None:
         """network.upstreamResolvers. The seed DNS (network.dnsServiceIPs) is every node's only
         resolver; with no upstream it answers network.domain and refuses everything else. That is
-        right for an isolated site and a silent stall anywhere else, so it must be said."""
+        right for an isolated site and a silent stall anywhere else, so it must be said. With the
+        site's DNS (spec.dns.servedBy site), its servers are never an address DCiaB takes."""
         net = self.spec["network"]
         base = ("spec", "network")
+        if dciab_dns.site_dns(self.spec):
+            ours = {self.spec["bootstrap"]["address"], *net.get("dnsServiceIPs", [])}
+            for i, s in enumerate(self.spec["dns"]["servers"]):
+                if s in ours:
+                    self.error(("spec", "dns", "servers", i), f"{s} (an address DCiaB takes)",
+                               "list the site's own DNS servers: with servedBy site, DCiaB serves no DNS")
+            return
         isolated = net.get("isolated", False)
         if not net["upstreamResolvers"] and not isolated:
             self.warn(base + ("upstreamResolvers",), "[] and network.isolated isn't true",
@@ -614,7 +623,7 @@ class Checker:
         so nodes use exactly those; with servedBy site nothing may point at them."""
         t = self.spec["time"]
         base = ("spec", "time")
-        service_ips = list(self.spec["network"]["dnsServiceIPs"])
+        service_ips = list(self.spec["network"].get("dnsServiceIPs", []))
         if t["servedBy"] == "dciab":
             if "hypervisors" not in self.spec:
                 self.error(base + ("servedBy",), "dciab without spec.hypervisors",
