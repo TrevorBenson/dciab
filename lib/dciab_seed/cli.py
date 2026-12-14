@@ -205,11 +205,32 @@ def site_dns_check(site: dict, s, timeout: float) -> None:
             say(f"dns: note: {r.server} has no PTR for {', '.join(r.no_ptr)} (nothing in Day 0 needs them)")
 
 
+def own_service_ips(state: Path) -> List[str]:
+    """The addresses the DNS-only services an earlier seed started added to this host."""
+    from dciab_services import lifecycle
+    return [e[2].split("/")[0] for e in lifecycle.read(state / "services") if len(e) == 3 and e[0] == "address"]
+
+
+def not_our_own(site: dict, state: Path) -> None:
+    """The site's servers must not be the DNS service IPs DCiaB's own pod still answers on here:
+    seed would check its own answers, pass, then remove the pod that gave them."""
+    ours = set(own_service_ips(state)) & set(dciab_dns.resolvers(site["spec"]))
+    if ours:
+        raise SeedError(f"spec.dns.servers lists {', '.join(sorted(ours))}, which DCiaB's own DNS-only pod still "
+                        "answers on, on this host. The site's DNS can take those addresses over only once that pod "
+                        f"is gone: dciab services --down --state {state}, then the site's servers, then seed again")
+
+
 def retire_dns_only(state: Path) -> None:
     """A DNS-only services pod an earlier seed started, before the site served DNS: removed, now
-    that the site's DNS answers (ADR 0001, amendment 4)."""
+    that the site's DNS answers (ADR 0001, amendment 4). Kept once dciab mgmt has run: MGMT's
+    nodes resolve through it until they are replaced (the move to the site's DNS, r1beta)."""
     created = load_created(state)
     if "services" not in created:
+        return
+    if (state / "mgmt-values.yaml").exists():
+        say("dns: keeping the DNS-only services an earlier seed started: MGMT's nodes still resolve through "
+            "the DNS service IPs, until the move to the site's DNS replaces them (r1beta)")
         return
     say("dns: removing the DNS-only services an earlier seed started (the site serves DNS now)")
     left = remove_services(state)
@@ -223,6 +244,7 @@ def retire_dns_only(state: Path) -> None:
 def step_dns(root: Path, config: Path, payload: Path, state: Path, s, timeout: float = 60) -> None:
     site = yaml.safe_load(config.read_text())
     if dciab_dns.site_dns(site["spec"]):
+        not_our_own(site, state)
         site_dns_check(site, s, timeout)
         retire_dns_only(state)
         return

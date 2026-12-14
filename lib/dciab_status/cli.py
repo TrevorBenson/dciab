@@ -115,7 +115,8 @@ def check_services(site: dict, runner: Runner = run,
     made_by = "dciab services" if full else "dciab seed"
     bad = site_answers(site, resolve) if site_dns else dns_answers(site, resolve)
     where = "site DNS server" if site_dns else "DNS service IP"
-    dns_detail = (f"DNS answers on every {where} (bootstrap name both ways, registry name)"
+    what = "every A record DCiaB needs" if site_dns else "bootstrap name both ways, registry name"
+    dns_detail = (f"DNS answers on every {where} ({what})"
                   if not bad else "DNS fails on " + " | ".join(bad))
     if site_dns and not full:
         # No Day 0 pod here (ADR 0001, amendment 4): only the site's answers to check.

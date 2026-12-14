@@ -371,3 +371,20 @@ def test_ipam_names_no_dns_service_with_the_sites_dns():
         ("10.30.110.53", "Day 0 NTP service IP", ""), ("10.30.110.54", "Day 0 NTP service IP", "")]
     assert ipam.service_addresses(load_example("proxmox-bare")["spec"])[0] == (
         "10.30.110.53", "Day 0 DNS service IP", "dns1.dc3.example.com")
+
+
+def test_seed_refuses_the_site_servers_while_they_are_its_own_pods_addresses(tmp_path):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "services" / "created").write_text("address dciab0 10.30.0.53/24\nport public 53/udp runtime\n")
+    with pytest.raises(SeedError, match="10.30.0.53, which DCiaB's own DNS-only pod still answers on"):
+        seed_cli.not_our_own(site_dns(), tmp_path)
+    (tmp_path / "services" / "created").write_text("address dciab0 10.30.110.53/24\n")
+    seed_cli.not_our_own(site_dns(), tmp_path)                       # other addresses: fine
+
+
+def test_seed_keeps_the_dns_only_pod_once_mgmt_exists(monkeypatch, tmp_path):
+    seed_cli.save_created(tmp_path, {"services": "dns-only"})
+    (tmp_path / "mgmt-values.yaml").write_text("{}\n")
+    monkeypatch.setattr(seed_cli, "remove_services", lambda state: pytest.fail("removed the pod MGMT uses"))
+    seed_cli.retire_dns_only(tmp_path)
+    assert seed_cli.load_created(tmp_path) == {"services": "dns-only"}

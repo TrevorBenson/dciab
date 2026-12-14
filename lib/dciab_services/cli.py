@@ -300,14 +300,14 @@ def site_dns_failures(doc: dict, net: Dict[str, object]) -> List[str]:
     need the names (a missing record doesn't appear by itself)."""
     if net["dns"]:
         return []
-    bad = site_dns.failures(site_dns.check(doc))
+    bad = site_dns.failures(site_dns.wait(doc, timeout=10))
     return [f"the site's DNS: {b} (dciab services --print lists every record it must hold)" for b in bad]
 
 
 def check(doc: dict, timeout: float = 60.0) -> List[str]:
     """Readiness, retried with backoff until timeout (a pod that is starting or recovering
     gets time; a ready one is checked once). Returns the checks that still fail. With the site's
-    DNS there is no DNS to check here: seed and validate --live check the site's records."""
+    DNS, its records instead of CoreDNS (site_dns_failures)."""
     net = render.network(doc)
     domain = doc["spec"]["network"]["domain"].rstrip(".")
     boot = str(net["bootstrapAddress"])
