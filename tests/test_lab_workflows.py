@@ -454,11 +454,12 @@ FAKE_PVE = r'''
 set -euo pipefail
 PVE_NODE=pve; Q=/nodes/pve/qemu
 lab_log() { echo "== $*"; }
-lab_get() { case "$1" in vmid.template.first) echo 9000;; vmid.template.last) echo 9099;; vmid.templateReplace) echo 9005;; esac; }
+lab_get() { case "$1" in vmid.template.first) echo 9000;; vmid.template.last) echo 9099;; vmid.templateReplace) echo 9005;; vmid.templateReplaceTest) echo 9006;; esac; }
 pve() {
   case "$1 $2" in
     "GET /cluster/resources?type=vm") echo '[{"vmid":9001,"node":"pve","name":"dciab-node-aaaaaaaaaaaa","template":1},
       {"vmid":9005,"node":"pve","name":"dciab-node-dddddddddddd","template":1},
+      {"vmid":9006,"node":"pve","name":"dciab-node-eeeeeeeeeeee","template":1},
       {"vmid":9003,"node":"pve","template":1},{"vmid":9002,"node":"pve","name":"dciab-node-bbbbbbbbbbbb","template":0},
       {"vmid":9004,"node":"other","template":1},{"vmid":100,"node":"pve","template":1},
       {"vmid":9000,"node":"pve","name":"dciab-node-bbbbbbbbbbbb","template":0}]';;
@@ -467,6 +468,7 @@ pve() {
     "GET /nodes/pve/qemu/9003/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: cccc\n","template":1}';;
     "GET /nodes/pve/qemu/9002/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: bbbb\n","template":0}';;
     "GET /nodes/pve/qemu/9005/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: dddd\n","template":1}';;
+    "GET /nodes/pve/qemu/9006/config") echo '{"description":"DCiaB node template (dciab templates). Do not edit.\nsha256: eeee\n","template":1}';;
     "GET /nodes/pve/qemu/9004/config"|"GET /nodes/pve/qemu/100/config") echo '{"description":"sha256: cccc"}';;
     "DELETE "*) echo "DELETED $2" >&2; echo UPID;;
     *) return 1;;
@@ -480,11 +482,11 @@ def test_lab_template_reuses_the_template_of_the_same_disk():
     # PR #280 review: every run took a new VMID, and a second template with the same name could follow.
     script = FAKE_PVE + _functions("find_disk_template") + '''
 echo "a=$(find_disk_template aaaa)"; echo "b=$(find_disk_template bbbb)"; echo "c=$(find_disk_template cccc)"
-echo "d=$(find_disk_template dddd)"'''
+echo "d=$(find_disk_template dddd)"; echo "e=$(find_disk_template eeee)"'''
     out = _bash(script).split()
     # Matched by the description's sha256 (a lagging /cluster/resources has no name for a new one),
-    # in CI's range on the node only, and never vmid.templateReplace (9005 here: the --replace test's).
-    assert out == ["a=9001", "1", "b=9002", "0", "c=9003", "1", "d="]
+    # in CI's range on the node only, and never the --replace test's fixtures (9005 and 9006 here).
+    assert out == ["a=9001", "1", "b=9002", "0", "c=9003", "1", "d=", "e="]
 
 
 def test_lab_template_cleans_up_what_it_made_on_any_failure():
@@ -3080,7 +3082,8 @@ pve_free_vmid 9000 9003 9002; pve_free_vmid 9000 9002
     assert r.returncode == 1 and "no free VMID between 9000 and 9001 (kept: 9001)" in r.stderr
     text = (ROOT / "hack" / "lab" / "template.sh").read_text()
     calls = re.findall(r"pve_free_vmid [^\n]*vmid\.template\.first[^\n]*", text)
-    assert len(calls) == 2 and all('"$(lab_get vmid.templateReplace)"' in c for c in calls), calls
+    assert len(calls) == 2 and all('"$(lab_get vmid.templateReplace)" "$(lab_get vmid.templateReplaceTest)"' in c
+                                   for c in calls), calls
 
 
 def test_check_network_keeps_the_replace_vmid_out_of_the_test_range():
@@ -3091,6 +3094,11 @@ def test_check_network_keeps_the_replace_vmid_out_of_the_test_range():
     assert any(p.startswith("vmid.templateReplace: 9150") for p in cn.problems(doc))
     del doc["vmid"]["templateReplace"]
     assert "vmid.templateReplace: missing" in cn.problems(doc)
+    doc = yaml.safe_load(Path(LAB_NETWORK).read_text())
+    doc["vmid"]["templateReplaceTest"] = 9099
+    assert any(p.startswith("vmid.templateReplaceTest: must differ") for p in cn.problems(doc))
+    doc["vmid"]["templateReplaceTest"] = 9150
+    assert any(p.startswith("vmid.templateReplaceTest: 9150") for p in cn.problems(doc))
 
 
 def test_token_exact_template_mode_checks_the_template_grants(tmp_path):
@@ -3164,8 +3172,11 @@ def _replace_test(tmp_path, cmd="replace_test", **env):
     (work / "hack" / "lab").mkdir(parents=True)
     (work / "hack" / "lab" / "token_exact.py").symlink_to(ROOT / "hack" / "lab" / "token_exact.py")
     (work / "lib").symlink_to(ROOT / "lib")
-    state = tmp_path / "state"
+    states = tmp_path / "states"
+    states.mkdir()
+    state = states / "9099"
     state.write_text(env.pop("START", "absent"))
+    (states / "9098").write_text(env.pop("START2", "fixture"))
     (tmp_path / "digest").write_text("1")
     payload = tmp_path / "payload"
     (payload / "nodes").mkdir(parents=True)
@@ -3177,21 +3188,22 @@ def _replace_test(tmp_path, cmd="replace_test", **env):
         del tree["/vms/9099"]
     (tmp_path / "tree.json").write_text(json.dumps(tree))
     (work / "dciab").write_text(r"""#!/bin/bash
-cfg="$2"; st="$(cat "$STATE")"; replace=""; [[ " $* " == *" --replace "* ]] && replace=1
+cfg="$2"; replace=""; [[ " $* " == *" --replace "* ]] && replace=1
+id="$(sed -n 's/.*templateID: //p' "$cfg")"; sf="$STATES/$id"; st="$(cat "$sf")"
 tok="$(sed -n 's/.*tokenID: //p' "$cfg" | tail -1)"
-echo "DCIAB $tok${replace:+ --replace}" >> "$LOG"
+echo "DCIAB $tok $id${replace:+ --replace}" >> "$LOG"
 if [[ -z "$replace" ]]; then
-  case "$st" in absent) echo "${PUBLISH_AS:-made}" > "$STATE"; echo "template 9099 on pve: published";;
-                *) echo "dciab templates: VM 9099 is a template of another DCiaB node disk. Nothing was changed." >&2; exit 1;; esac
+  case "$st" in absent) echo "${PUBLISH_AS:-made}" > "$sf"; echo "template $id on pve: published";;
+                *) echo "dciab templates: VM $id is a template of another DCiaB node disk. Nothing was changed." >&2; exit 1;; esac
   exit 0
 fi
 if [[ "$tok" == *exact && -z "${EXACT_REPLACES:-}" ]]; then
-  echo "dciab templates: VM 9099 (x) on pve is a template of another DCiaB node disk, and would be deleted, but this login couldn't create the new template there afterwards: it holds ... Nothing was changed." >&2; exit 1
+  echo "dciab templates: VM $id (x) on pve is a template of another DCiaB node disk, and would be deleted, but this login couldn't create the new template there afterwards: it holds ... Nothing was changed." >&2; exit 1
 fi
-[[ -z "${REPLACE_FAILS:-}" ]] || { echo half > "$STATE"; echo "dciab templates: converting failed" >&2; exit 1; }
-echo "  --replace: deleting VM 9099 (x) on pve (a template of another DCiaB node disk)"
-echo made > "$STATE"; echo $(( $(cat "$DIGEST") + 1 )) > "$DIGEST"
-echo "template 9099 on pve: published"
+[[ -z "${REPLACE_FAILS:-}" ]] || { echo half > "$sf"; echo "dciab templates: converting failed" >&2; exit 1; }
+echo "  --replace: deleting VM $id (x) on pve (a template of another DCiaB node disk)"
+echo made > "$sf"; echo $(( $(cat "$DIGEST") + 1 )) > "$DIGEST"
+echo "template $id on pve: published"
 """)
     (work / "dciab").chmod(0o755)
     fakes = r"""set -euo pipefail
@@ -3203,12 +3215,15 @@ task() { :; }
 pve_init() { :; }
 lab_site_config() { printf 'spec:\n  platform:\n    proxmox:\n      storage: pool0\n      bridge: vmbr0\n      templateID: %s\n      templateImport:\n        credentials:\n          tokenID: %s\n' "$2" "$PVE_TOKEN_ID"; }
 pve() {
-  local st d; st="$(cat "$STATE")"; d="$(cat "$DIGEST")"
+  local st d id; d="$(cat "$DIGEST")"
+  id="$(sed -n 's|^/nodes/pve/qemu/\([0-9]*\).*|\1|p' <<<"$2")"
+  [[ -z "$id" ]] || st="$(cat "$STATES/$id")"
   case "$1 $2" in
     "GET /access/permissions") cat "$TREE";;
     "GET /nodes/pve/qemu") [[ -z "${LIST_FAILS:-}" ]] || return 22
-      if [[ "$st" == absent ]]; then echo '[{"vmid":100}]'; else echo '[{"vmid":100},{"vmid":9099}]'; fi;;
-    "GET $Q/9099/config")
+      printf '[{"vmid":100}'; for f in "$STATES"/*; do [[ "$(cat "$f")" == absent ]] || printf ',{"vmid":%s}' "${f##*/}"; done; echo ']';;
+    "GET $Q/$id/config")
+      [[ "${CONFIG_FAILS:-}" != "$id" ]] || return 22
       case "$st" in
         absent) return 22;;
         fixture) printf '{"template":1,"name":"dciab-replace-fixture","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: 000\\nfrom: %s"}\n' "$d" "$NOTE";;
@@ -3216,19 +3231,19 @@ pve() {
         half) printf '{"template":0,"name":"dciab-node-abab","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: %s\\n"}\n' "$d" "$SHA";;
         other) echo '{"template":0,"name":"someones-vm","description":"mine"}';;
       esac;;
-    "PUT $Q/9099/config") echo fixture > "$STATE"; echo $(( d + 1 )) > "$DIGEST"; echo "MARKED 9099" >> "$LOG";;
-    "DELETE $Q/9099?purge=1&destroy-unreferenced-disks=1") echo absent > "$STATE"; echo "DELETED 9099" >> "$LOG"; echo UPID;;
+    "PUT $Q/$id/config") echo fixture > "$STATES/$id"; echo $(( d + 1 )) > "$DIGEST"; echo "MARKED $id" >> "$LOG";;
+    "DELETE $Q/$id?purge=1&destroy-unreferenced-disks=1") [[ "${DELETE_FAILS:-}" != "$id" ]] || return 22; echo absent > "$STATES/$id"; echo "DELETED $id" >> "$LOG"; echo UPID;;
     *) echo "unexpected pve $*" >&2; return 1;;
   esac
 }
-""" + f'HERE="{work}/hack/lab"\n' + _functions("payload_sha", "replace_test", "regrant_line", "replace_vm_state",
-                                              "make_fixture", "run_templates", "template_holds") \
+""" + f'HERE="{work}/hack/lab"\n' + _functions("payload_sha", "replace_test", "replace_with_replace_token", "regrant_line",
+                                              "replace_vm_state", "make_fixture", "run_templates", "template_holds") \
         + _functions_in("template.sh", "replace_finish") \
         + "exact_token_tree() (\n" + (ROOT / "hack/lab/template.sh").read_text().split("\nexact_token_tree() (\n", 1)[1].split("\n)\n", 1)[0] + "\n)\n" \
         + f'FIXTURE_NAME=dciab-replace-fixture\nFIXTURE_NOTE="{FIXTURE_NOTE}"\nREPLACE_WORK=""\n{cmd}\n'
     log = tmp_path / "log"
     log.touch()
-    base = {"STATE": str(state), "DIGEST": str(tmp_path / "digest"), "TREE": str(tmp_path / "tree.json"), "SHA": sha,
+    base = {"STATES": str(states), "LAB_NETWORK": LAB_NETWORK, "DIGEST": str(tmp_path / "digest"), "TREE": str(tmp_path / "tree.json"), "SHA": sha,
             "NOTE": FIXTURE_NOTE, "LOG": str(log), "TEMPLATE_PAYLOAD": str(payload), "PVE_TOKEN_ID": "pub@pve!ci",
             "TEMPLATE_EXACT_TOKEN_ID": "dciab-template@pve!exact", "TEMPLATE_EXACT_TOKEN_SECRET": "e"}
     if env.get("REPLACE_TEST"):
@@ -3241,25 +3256,36 @@ def test_replace_test_routine_runs_keep_the_fixture_and_its_acl(tmp_path):
     # First run: nothing there, so the exact token publishes it, and it becomes the fixture.
     r, log, state = _replace_test(tmp_path / "first")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert log == ["DCIAB dciab-template@pve!exact", "MARKED 9099", "DCIAB dciab-template@pve!exact --replace"], log
+    assert log == ["DCIAB dciab-template@pve!exact 9099", "MARKED 9099",
+                   "DCIAB dciab-template@pve!exact 9099 --replace"], log
     assert state == "fixture" and "the exact token stopped before deleting" in r.stdout
     assert "replace-test is off" in r.stdout
     # Later runs: the fixture is there; nothing is published, marked or deleted.
     r, log, state = _replace_test(tmp_path / "later", START="fixture")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert log == ["DCIAB dciab-template@pve!exact --replace"] and state == "fixture", log
+    assert log == ["DCIAB dciab-template@pve!exact 9099 --replace"] and state == "fixture", log
     assert not any("DELETED" in line for line in log)
 
 
-def test_replace_test_with_replace_test_replaces_and_says_to_regrant(tmp_path):
+def test_replace_test_replaces_its_own_fixture_and_never_the_exact_tokens(tmp_path):
+    # The replace token works at vmid.templateReplaceTest (9098): 9099, whose ACL the exact token
+    # needs, is never deleted or changed, so there is nothing to re-grant afterwards.
     r, log, state = _replace_test(tmp_path, START="fixture", REPLACE_TEST="1")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert log == ["DCIAB dciab-template@pve!exact --replace", "DCIAB dciab-template@pve!replace --replace",
-                   "MARKED 9099"], log
-    assert state == "fixture" and "VM 9099 is a new template holding sha256" in r.stdout
-    assert ("::warning::the replace-test deleted VM 9099, and Proxmox VE dropped its ACLs: before the next lab run, "
-            "as root on pve: pveum acl modify /vms/9099 --users dciab-template@pve --tokens "
-            "'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0") in r.stdout
+    assert log == ["DCIAB dciab-template@pve!exact 9099 --replace", "DCIAB dciab-template@pve!replace 9098 --replace",
+                   "MARKED 9098"], log
+    assert state == "fixture" and (tmp_path / "states" / "9098").read_text().strip() == "fixture"
+    assert "VM 9098 is a new template holding sha256" in r.stdout
+    assert "pveum" not in r.stdout + r.stderr and "::warning::" not in r.stdout
+    # No fixture at 9098 yet: the replace token publishes one there first, then replaces it.
+    r, log, _ = _replace_test(tmp_path / "first", START="fixture", START2="absent", REPLACE_TEST="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log == ["DCIAB dciab-template@pve!exact 9099 --replace", "DCIAB dciab-template@pve!replace 9098",
+                   "MARKED 9098", "DCIAB dciab-template@pve!replace 9098 --replace", "MARKED 9098"], log
+    # Something else at 9098 stops it, untouched.
+    r, log, _ = _replace_test(tmp_path / "other", START="fixture", START2="other", REPLACE_TEST="1")
+    assert r.returncode == 1 and "VM 9098 is someones-vm (template 0), not the --replace test's fixture" in r.stderr
+    assert not any(line.startswith(("DELETED", "MARKED")) for line in log), log
     # Without its credentials it doesn't start.
     r, _, _ = _replace_test(tmp_path / "nocreds", START="fixture", REPLACE_TEST="1", TEMPLATE_REPLACE_TOKEN_ID="")
     assert r.returncode != 0
@@ -3269,7 +3295,6 @@ def test_replace_test_with_replace_test_replaces_and_says_to_regrant(tmp_path):
     ({"START": "fixture", "NO_VM_ACL": "1"}, "pveum acl modify /vms/9099 --users dciab-template@pve --tokens "
      "'dciab-template@pve!exact,dciab-template@pve!replace' --roles DCiaBTemplateVM --propagate 0", "fixture"),
     ({"START": "fixture", "EXACT_REPLACES": "1"}, "--replace with the exact token succeeded", "made"),
-    ({"START": "fixture", "REPLACE_TEST": "1", "REPLACE_FAILS": "1"}, "--replace with the replace token failed", "absent"),
     ({"START": "other"}, "VM 9099 is someones-vm (template 0), not the --replace test's fixture", "other"),
     ({"START": "half"}, "VM 9099 is half, not the --replace test's fixture", "half"),
     ({"START": "fixture", "LIST_FAILS": "1"}, "can't tell what VM 9099 is", "fixture"),
@@ -3277,13 +3302,53 @@ def test_replace_test_with_replace_test_replaces_and_says_to_regrant(tmp_path):
 def test_replace_test_fails_saying_why_and_touches_only_its_own(tmp_path, env, why, end):
     r, log, state = _replace_test(tmp_path, **env)
     assert r.returncode == 1 and why in r.stderr, r.stdout + r.stderr
-    # EXACT_REPLACES: the fake made a new template from this payload; the exit trap left it as is?
     if end == "made":
         assert state == "fixture" and "MARKED 9099" in log           # made from this payload: back to the fixture
-    elif end == "absent":
-        assert state == "absent" and "DELETED 9099" in log           # half-made by the test: deleted
     else:
         assert state == end and "DELETED 9099" not in log and "MARKED 9099" not in log, log
+
+
+def test_a_failed_replace_leaves_the_exact_tokens_fixture_alone(tmp_path):
+    r, log, state = _replace_test(tmp_path, START="fixture", REPLACE_TEST="1", REPLACE_FAILS="1")
+    assert r.returncode == 1 and "--replace with the replace token failed" in r.stderr
+    assert state == "fixture" and "DELETED 9098" in log and "DELETED 9099" not in log, log   # half-made at 9098: deleted
+    assert "pveum" not in r.stdout                                    # the replace token's grant is on /vms
+
+
+def test_routine_runs_never_touch_the_replace_tokens_fixture(tmp_path):
+    for start2 in ("other", "half", "made", "absent"):
+        r, log, _ = _replace_test(tmp_path / start2, START="fixture", START2=start2)
+        assert r.returncode == 0, (start2, r.stdout + r.stderr)
+        assert not any("9098" in line and line.startswith("DCIAB") for line in log), log
+        if start2 == "other":
+            assert log == ["DCIAB dciab-template@pve!exact 9099 --replace"]
+            assert "::warning::VM 9098 is someones-vm (template 0), not the --replace test's: left alone" in r.stdout
+
+
+def test_step5_puts_right_what_its_first_publish_left(tmp_path):
+    # The replace token's first publish at an empty 9098 stops part-way: the trap deletes it, with
+    # nothing to re-grant (that token's grant is on /vms).
+    r, log, state = _replace_test(tmp_path, START="fixture", START2="absent", REPLACE_TEST="1", PUBLISH_AS="half")
+    assert r.returncode == 1 and "isn't a template holding this disk" in r.stderr, r.stdout + r.stderr
+    assert "DELETED 9098" in log and "DELETED 9099" not in log and "pveum" not in r.stdout, log
+    assert state == "fixture"
+    # A template already made there from this payload (a stopped run) becomes the fixture first.
+    r, log, _ = _replace_test(tmp_path / "made", START="fixture", START2="made", REPLACE_TEST="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log == ["DCIAB dciab-template@pve!exact 9099 --replace", "MARKED 9098",
+                   "DCIAB dciab-template@pve!replace 9098 --replace", "MARKED 9098"], log
+
+
+def test_replace_cleanup_handles_both_fixtures_and_goes_on_past_a_failure(tmp_path):
+    r, log, state = _replace_test(tmp_path / "both", cmd="replace_finish", START="half", START2="half")
+    assert r.returncode == 0 and log == ["DELETED 9099", "DELETED 9098"], log
+    assert r.stdout.count("pveum acl modify") == 1 and "/vms/9099" in r.stdout
+    # 9099 can't be read: 9098 is still put right, and the cleanup fails.
+    r, log, _ = _replace_test(tmp_path / "fail", cmd="replace_finish", START="half", START2="made", CONFIG_FAILS="9099")
+    assert r.returncode == 1 and "can't tell what VM 9099 is" in r.stderr and log == ["MARKED 9098"], (log, r.stderr)
+    # Deleting 9099 fails: 9098 is still deleted, and the cleanup fails.
+    r, log, _ = _replace_test(tmp_path / "delfail", cmd="replace_finish", START="half", START2="half", DELETE_FAILS="9099")
+    assert r.returncode == 1 and log == ["DELETED 9098"], (log, r.stderr)
 
 
 def test_replace_cleanup_puts_right_only_what_the_test_made(tmp_path):
@@ -3294,6 +3359,13 @@ def test_replace_cleanup_puts_right_only_what_the_test_made(tmp_path):
         assert (line in log) if line else log == [], (start, log)
         if start == "other":
             assert "::warning::VM 9099 is someones-vm (template 0), not the --replace test's: left alone" in r.stdout
+        if start == "half":
+            assert "pveum acl modify /vms/9099" in r.stdout         # the exact token's grant went with it
+    # The same at the replace token's fixture, with nothing to re-grant.
+    r, log, state2 = _replace_test(tmp_path / "half2", cmd="replace_finish", START="fixture", START2="half")
+    assert r.returncode == 0 and log == ["DELETED 9098"] and "pveum" not in r.stdout, (log, r.stdout)
+    r, log, _ = _replace_test(tmp_path / "made2", cmd="replace_finish", START="fixture", START2="made")
+    assert r.returncode == 0 and log == ["MARKED 9098"], log
     # A VM list that can't be read fails the cleanup, never reads as "nothing there".
     r, log, _ = _replace_test(tmp_path / "fails", cmd="replace_finish", START="half", LIST_FAILS="1")
     assert r.returncode == 1 and "can't tell what VM 9099 is" in r.stderr and log == []
