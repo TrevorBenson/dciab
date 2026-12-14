@@ -3223,6 +3223,7 @@ pve() {
     "GET /nodes/pve/qemu") [[ -z "${LIST_FAILS:-}" ]] || return 22
       printf '[{"vmid":100}'; for f in "$STATES"/*; do [[ "$(cat "$f")" == absent ]] || printf ',{"vmid":%s}' "${f##*/}"; done; echo ']';;
     "GET $Q/$id/config")
+      [[ "${CONFIG_FAILS:-}" != "$id" ]] || return 22
       case "$st" in
         absent) return 22;;
         fixture) printf '{"template":1,"name":"dciab-replace-fixture","digest":"d%s","description":"DCiaB node template (dciab templates). Do not edit.\\nsha256: 000\\nfrom: %s"}\n' "$d" "$NOTE";;
@@ -3312,6 +3313,39 @@ def test_a_failed_replace_leaves_the_exact_tokens_fixture_alone(tmp_path):
     assert r.returncode == 1 and "--replace with the replace token failed" in r.stderr
     assert state == "fixture" and "DELETED 9098" in log and "DELETED 9099" not in log, log   # half-made at 9098: deleted
     assert "pveum" not in r.stdout                                    # the replace token's grant is on /vms
+
+
+def test_routine_runs_never_touch_the_replace_tokens_fixture(tmp_path):
+    for start2 in ("other", "half", "made", "absent"):
+        r, log, _ = _replace_test(tmp_path / start2, START="fixture", START2=start2)
+        assert r.returncode == 0, (start2, r.stdout + r.stderr)
+        assert not any("9098" in line and line.startswith("DCIAB") for line in log), log
+        if start2 == "other":
+            assert log == ["DCIAB dciab-template@pve!exact 9099 --replace"]
+            assert "::warning::VM 9098 is someones-vm (template 0), not the --replace test's: left alone" in r.stdout
+
+
+def test_step5_puts_right_what_its_first_publish_left(tmp_path):
+    # The replace token's first publish at an empty 9098 stops part-way: the trap deletes it, with
+    # nothing to re-grant (that token's grant is on /vms).
+    r, log, state = _replace_test(tmp_path, START="fixture", START2="absent", REPLACE_TEST="1", PUBLISH_AS="half")
+    assert r.returncode == 1 and "isn't a template holding this disk" in r.stderr, r.stdout + r.stderr
+    assert "DELETED 9098" in log and "DELETED 9099" not in log and "pveum" not in r.stdout, log
+    assert state == "fixture"
+    # A template already made there from this payload (a stopped run) becomes the fixture first.
+    r, log, _ = _replace_test(tmp_path / "made", START="fixture", START2="made", REPLACE_TEST="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log == ["DCIAB dciab-template@pve!exact 9099 --replace", "MARKED 9098",
+                   "DCIAB dciab-template@pve!replace 9098 --replace", "MARKED 9098"], log
+
+
+def test_replace_cleanup_handles_both_fixtures_and_goes_on_past_a_failure(tmp_path):
+    r, log, state = _replace_test(tmp_path / "both", cmd="replace_finish", START="half", START2="half")
+    assert r.returncode == 0 and log == ["DELETED 9099", "DELETED 9098"], log
+    assert r.stdout.count("pveum acl modify") == 1 and "/vms/9099" in r.stdout
+    # 9099 can't be read: 9098 is still put right, and the cleanup fails.
+    r, log, _ = _replace_test(tmp_path / "fail", cmd="replace_finish", START="half", START2="made", CONFIG_FAILS="9099")
+    assert r.returncode == 1 and "can't tell what VM 9099 is" in r.stderr and log == ["MARKED 9098"], (log, r.stderr)
 
 
 def test_replace_cleanup_puts_right_only_what_the_test_made(tmp_path):

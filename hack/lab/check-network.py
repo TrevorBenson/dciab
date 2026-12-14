@@ -119,6 +119,7 @@ def problems(doc) -> list:
         out.append(f"vmid: template {t0}-{t1} and test {s0}-{s1} must be in order, apart, and within 900-9899")
     if _get(doc, "clusters.lab01") != _get(doc, "clusters.mgmt"):
         out.append("clusters: lab01 and mgmt must be the same addresses (they never run at the same time)")
+    # The two fixtures may sit inside CI's template range: template.sh never hands them out.
     for key in ("vmid.templateReplace", "vmid.templateReplaceTest"):
         r = _get(doc, key)
         if not 900 <= r < 9900 or s0 <= r <= s1:

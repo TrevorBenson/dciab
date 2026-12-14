@@ -13,7 +13,7 @@
 #   hack/lab/template.sh replace                    #291: dciab templates --replace with the template tokens at
 #                                                   vmid.templateReplace's fixture, from TEMPLATE_PAYLOAD (kept by
 #                                                   dciab when set): the exact token must stop; with REPLACE_TEST=1
-#                                                   the replace token must replace vmid.templateReplaceTest's
+#                                                   the replace token must replace vmid.templateReplaceTest's fixture
 #   hack/lab/template.sh replace-cleanup            put right what a cancelled replace run made at those VMIDs
 #
 # Environment: PVE_* (hack/lab/pve.sh: the publisher token, which `dciab` gets as the site's
@@ -305,6 +305,7 @@ replace_with_replace_token() {
     out="$(run_templates "$cfg" "$TEMPLATE_REPLACE_TOKEN_SECRET")" || { echo "$out" >&2; lab_die "dciab templates with the replace token failed"; }
     echo "$out"
     grep -qx "template $vmid on $PVE_NODE: published" <<<"$out" || lab_die "dciab templates didn't publish template $vmid"
+    template_holds "$vmid" "$sha" || lab_die "VM $vmid isn't a template holding this disk (sha256 $sha)"
     make_fixture "$vmid"
   fi
   out="$(run_templates "$cfg" "$TEMPLATE_REPLACE_TOKEN_SECRET" --replace)" || { echo "$out" >&2; lab_die "--replace with the replace token failed"; }
@@ -381,23 +382,24 @@ exact_token_tree() (
   lab_retry_once pve GET /access/permissions
 )
 
-# What a run of this test made at vmid.templateReplace and vmid.templateReplaceTest, put right (the EXIT trap, and the job's
+# What a run of this test made at either fixture's VMID, put right (the EXIT trap, and the job's
 # "if: always()" step for a cancelled run): a template made from this payload's disk becomes the
 # fixture; such a VM that isn't a template (dciab templates stopped part-way) is deleted. The
 # fixture and an empty VMID are left as they are, and so is anything else, with a warning. Only
-# VMs made from this payload's disk are touched: only this test puts one at that VMID. A VM list
-# or config that can't be read fails, never reads as "nothing there".
+# VMs made from this payload's disk are touched: only this test puts one at those VMIDs. A VM
+# list or config that can't be read fails, never reads as "nothing there"; the other VMID is
+# still put right first.
 REPLACE_WORK=""
 replace_finish() {
-  local rc=$? vmid sha state
+  local rc=$? vmid sha state failed=0
   [[ -z "$REPLACE_WORK" ]] || sudo rm -rf "$REPLACE_WORK"
   REPLACE_WORK=""
   sha="$(payload_sha "${TEMPLATE_PAYLOAD:?}")" || { echo "lab: no payload: can't tell what this test made" >&2; exit 1; }
   for vmid in "$(lab_get vmid.templateReplace)" "$(lab_get vmid.templateReplaceTest)"; do
-    state="$(replace_vm_state "$vmid" "$sha")" || { echo "lab: can't tell what VM $vmid is" >&2; exit 1; }
+    state="$(replace_vm_state "$vmid" "$sha")" || { echo "lab: can't tell what VM $vmid is" >&2; failed=1; continue; }
     case "$state" in
       absent|fixture) echo "VM $vmid: $state" ;;
-      made) make_fixture "$vmid" ;;
+      made) ( make_fixture "$vmid" ) || failed=1 ;;
       half) lab_log "deleting VM $vmid (made part-way by this test)"
             task "$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" 600
             # Only the exact token's grant is on the VM itself; the replace token's is on /vms.
@@ -406,6 +408,7 @@ replace_finish() {
       *) echo "::warning::VM $vmid is $state, not the --replace test's: left alone" ;;
     esac
   done
+  (( failed == 0 )) || exit 1
   return "$rc"
 }
 

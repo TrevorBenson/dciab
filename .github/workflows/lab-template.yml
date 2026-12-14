@@ -39,7 +39,7 @@ jobs:
   template:
     runs-on: [self-hosted, dciab-lab]
     environment: lab-write
-    timeout-minutes: 105   # the --replace test (#291) may upload the node disk twice more
+    timeout-minutes: 120   # the --replace test (#291) may upload the node disk up to three times more (a fresh lab)
     outputs:
       name: ${{ steps.publish.outputs.name }}
     env:
@@ -115,7 +115,7 @@ jobs:
           TEMPLATE_REPLACE_TOKEN_SECRET: ${{ inputs.replace-test && secrets.TEMPLATE_REPLACE_TOKEN_SECRET || '' }}
         run: hack/lab/template.sh replace
       # Also when the job is cancelled during it (its own EXIT trap may not run then): only what
-      # the test made from this payload at vmid.templateReplace; the fixture is kept.
+      # the test made from this payload at vmid.templateReplace or vmid.templateReplaceTest; the fixtures are kept.
       - name: Put right what the --replace test left
         if: always() && steps.replace.outcome != 'skipped'
         env:
