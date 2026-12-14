@@ -148,7 +148,7 @@ See also: [ADR 0001: Day 0 services](adr/0001-day0-hypervisors-and-services.md),
 
 | Key | Type | Required | Default | Allowed | Description |
 | --- | --- | --- | --- | --- | --- |
-| `spec.network.domain` | [hostname](#types) | required |  |  | the site's DNS domain, served by the seed DNS on Day 0 and by MGMT later. Platform names live under it: registry.&lt;domain&gt; (the site registry), auth.&lt;domain&gt; (Authentik), ironic.&lt;domain&gt; (Metal3 images). Hypervisor host names get it appended |
+| `spec.network.domain` | [hostname](#types) | required |  |  | the site's DNS domain, served by the seed DNS on Day 0 and by MGMT later, or by the site's DNS (dns.servedBy site). Platform names live under it: registry.&lt;domain&gt; (the site registry), auth.&lt;domain&gt; (Authentik), ironic.&lt;domain&gt; (Metal3 images). Hypervisor host names get it appended |
 | `spec.network.upstreamResolvers` | array of [ipv4](#types) | optional |  | no duplicates | required unless dns.servedBy is site: upstream DNS servers the seed DNS forwards other names to; an empty list forwards nothing (set isolated: true to say that is intended) |
 | `spec.network.isolated` | boolean | optional | `false` |  | optional, default false. true: the site has no upstream DNS on purpose, and upstreamResolvers is empty. Nodes resolve only network.domain, so everything they pull must come through the seed registry. Without it, an empty upstreamResolvers is a warning |
 | `spec.network.nodes` | object | required |  |  | the node network: MGMT and INFRA nodes, the bootstrap host, the DNS service IPs and hypervisor management addresses sit in it |

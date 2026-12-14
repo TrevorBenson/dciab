@@ -611,7 +611,7 @@ jobs:
               echo "::error::$p is still open after --remove"; exit 1
             fi
           done
-      - name: With the site's DNS, seed starts no DNS and stops until the site holds registry.<domain>
+      - name: Switched to the site's DNS, seed waits for its records, then retires its own DNS-only pod
         env:
           DCIAB_PVE_TOKEN: ci-not-a-secret
           DCIAB_PVE_CSI_TOKEN: ci-not-a-secret
@@ -621,6 +621,7 @@ jobs:
           sudo apt-get install -y -q dnsmasq-base
           sudo ip addr add 10.30.110.60/32 dev dciab0
           site="$RUNNER_TEMP/site"
+          state="$RUNNER_TEMP/site-dns-state"
           python3 - "$site" <<'PY'
           import sys, yaml
           site = sys.argv[1]
@@ -630,35 +631,57 @@ jobs:
           cfg["spec"]["dns"] = {"servedBy": "site", "servers": ["10.30.110.60"]}
           yaml.safe_dump(cfg, open(f"{site}/site-dns.yaml", "w"), sort_keys=False)
           PY
-          site_dns() {   # the site's DNS, holding the given --host-record entries only
-            sudo pkill -f 'dnsmasq.*10.30.110.60' || true
-            sudo dnsmasq --listen-address=10.30.110.60 --bind-interfaces --no-resolv --no-hosts \
-              --pid-file="$RUNNER_TEMP/dnsmasq.pid" "$@"
-            for i in $(seq 1 20); do dig +short +time=1 @10.30.110.60 ci.invalid >/dev/null 2>&1 && return 0; sleep 0.5; done
+          pid="$RUNNER_TEMP/dnsmasq.pid"
+          site_dns_stop() {
+            [[ -s "$pid" ]] || return 0
+            sudo kill "$(sudo cat "$pid")" 2>/dev/null || true
+            for i in $(seq 1 20); do sudo kill -0 "$(sudo cat "$pid")" 2>/dev/null || break; sleep 0.5; done
+            sudo rm -f "$pid"
+          }
+          site_dns() {   # the site's DNS, holding only the given --host-record entries
+            site_dns_stop
+            sudo dnsmasq --listen-address=10.30.110.60 --bind-interfaces --no-resolv --no-hosts --pid-file="$pid" "$@"
+            for i in $(seq 1 20); do
+              [[ -n "$(dig +short +time=1 +tries=1 @10.30.110.60 bootstrap.dc3.example.com)" ]] && return 0
+              sleep 0.5
+            done
+            echo "::error::the stand-in site DNS never answered"; exit 1
           }
           seed() {
             sudo env "PATH=$PATH" "DCIAB_PVE_TOKEN=$DCIAB_PVE_TOKEN" "DCIAB_PVE_CSI_TOKEN=$DCIAB_PVE_CSI_TOKEN" ./dciab seed \
-              "$site/site-dns.yaml" --payload "$RUNNER_TEMP/payload" --state "$RUNNER_TEMP/site-dns-state" --until dns
+              "$1" --payload "$RUNNER_TEMP/payload" --state "$state" --until dns
           }
+          # First DCiaB's own DNS, as a site that had none: seed starts the DNS-only pod.
+          seed "$site/dciab.yaml"
+          sudo podman pod exists dciab-services
+          sudo grep -q '"services"' "$state/seed-created.json"
+          zone="$(sudo firewall-cmd --get-zone-of-interface=dciab0)"
+          # Then the site's DNS, without registry.<domain> yet: seed stops, listing the records.
           site_dns --host-record=bootstrap.dc3.example.com,10.30.110.5
-          if seed > "$RUNNER_TEMP/site-dns-1.txt" 2>&1; then
+          if seed "$site/site-dns.yaml" > "$RUNNER_TEMP/site-dns-1.txt" 2>&1; then
             cat "$RUNNER_TEMP/site-dns-1.txt"; echo "::error::seed passed without registry.<domain> in the site's DNS"; exit 1
           fi
           cat "$RUNNER_TEMP/site-dns-1.txt"
-          grep -q "doesn't resolve registry.dc3.example.com to 10.30.110.5" "$RUNNER_TEMP/site-dns-1.txt"
+          grep -q "10.30.110.60 doesn't hold registry.dc3.example.com (no address, not 10.30.110.5)" "$RUNNER_TEMP/site-dns-1.txt"
           grep -q "registry.dc3.example.com. 300 IN A 10.30.110.5" "$RUNNER_TEMP/site-dns-1.txt"
+          sudo podman pod exists dciab-services   # still DCiaB's DNS until the site's is ready
+          # With the record: seed passes and removes its own DNS-only pod, ports and addresses.
           site_dns --host-record=bootstrap.dc3.example.com,10.30.110.5 --host-record=registry.dc3.example.com,10.30.110.5
-          seed | tee "$RUNNER_TEMP/site-dns-2.txt"
+          seed "$site/site-dns.yaml" | tee "$RUNNER_TEMP/site-dns-2.txt"
           grep -q "dns: registry.dc3.example.com resolves to 10.30.110.5 on 10.30.110.60 (the site's DNS)" "$RUNNER_TEMP/site-dns-2.txt"
-          # Nothing of DCiaB's own DNS: no pod, no DNS service address.
-          if sudo podman pod exists dciab-services; then echo "::error::seed started a services pod"; exit 1; fi
-          if ip -o -4 addr show dev dciab0 | grep -q '10.30.110.53/'; then echo "::error::seed added a DNS service IP"; exit 1; fi
-          # dciab services itself has nothing to run, and says what the site's DNS must hold.
+          grep -q "removing the DNS-only services an earlier seed started" "$RUNNER_TEMP/site-dns-2.txt"
+          if sudo podman pod exists dciab-services; then echo "::error::the DNS-only pod is still there"; exit 1; fi
+          if sudo grep -q '"services"' "$state/seed-created.json"; then echo "::error::seed still records its services"; exit 1; fi
+          if ip -o -4 addr show dev dciab0 | grep -q '10.30.110.53/'; then echo "::error::a DNS service IP is still there"; exit 1; fi
+          if sudo firewall-cmd --zone="$zone" --query-port=53/udp >/dev/null; then echo "::error::53/udp is still open"; exit 1; fi
+          # A rerun changes nothing, and dciab services has nothing to run.
+          seed "$site/site-dns.yaml" | tee "$RUNNER_TEMP/site-dns-3.txt"
+          if grep -q "removing the DNS-only" "$RUNNER_TEMP/site-dns-3.txt"; then echo "::error::the rerun removed something"; exit 1; fi
           out="$(sudo env "PATH=$PATH" "DCIAB_PVE_TOKEN=$DCIAB_PVE_TOKEN" "DCIAB_PVE_CSI_TOKEN=$DCIAB_PVE_CSI_TOKEN" ./dciab services \
-            "$site/site-dns.yaml" --state "$RUNNER_TEMP/site-dns-state")"
+            "$site/site-dns.yaml" --state "$state")"
           echo "$out"
           grep -q "nothing to run: the site serves DNS" <<<"$out"
-          sudo kill "$(sudo cat "$RUNNER_TEMP/dnsmasq.pid")"
+          site_dns_stop
 
   pve-assistant:
     # The image dciab hypervisors builds per-host Proxmox VE ISOs with, then a real host ISO

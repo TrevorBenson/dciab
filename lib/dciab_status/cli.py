@@ -89,6 +89,13 @@ def dns_answers(site: dict, resolve: Callable[..., Optional[List[str]]]) -> List
     return bad
 
 
+def site_answers(site: dict, resolve: Callable[..., Optional[List[str]]]) -> List[str]:
+    """With the site's DNS: the servers that don't answer, or lack an A record DCiaB needs (the
+    same check seed runs; PTRs are validate --live's to report, never a failure)."""
+    from dciab_services import site_dns
+    return site_dns.failures(site_dns.check(site, resolve=resolve))
+
+
 def _resolve(ip: str, name: str, qtype: str = "A") -> Optional[List[str]]:
     from dciab_services import probe
     return probe.dns(ip, name, qtype)
@@ -106,7 +113,7 @@ def check_services(site: dict, runner: Runner = run,
         return None
     name = "services" if full else "dns"
     made_by = "dciab services" if full else "dciab seed"
-    bad = dns_answers(site, resolve)
+    bad = site_answers(site, resolve) if site_dns else dns_answers(site, resolve)
     where = "site DNS server" if site_dns else "DNS service IP"
     dns_detail = (f"DNS answers on every {where} (bootstrap name both ways, registry name)"
                   if not bad else "DNS fails on " + " | ".join(bad))

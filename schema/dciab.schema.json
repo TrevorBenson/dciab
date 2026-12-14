@@ -256,7 +256,7 @@
       "additionalProperties": false,
       "required": ["domain", "nodes", "loadBalancer"],
       "properties": {
-        "domain": {"$ref": "#/$defs/hostname", "description": "the site's DNS domain, served by the seed DNS on Day 0 and by MGMT later. Platform names live under it: registry.<domain> (the site registry), auth.<domain> (Authentik), ironic.<domain> (Metal3 images). Hypervisor host names get it appended"},
+        "domain": {"$ref": "#/$defs/hostname", "description": "the site's DNS domain, served by the seed DNS on Day 0 and by MGMT later, or by the site's DNS (dns.servedBy site). Platform names live under it: registry.<domain> (the site registry), auth.<domain> (Authentik), ironic.<domain> (Metal3 images). Hypervisor host names get it appended"},
         "upstreamResolvers": {
           "type": "array",
           "uniqueItems": true,

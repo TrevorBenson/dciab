@@ -183,14 +183,19 @@ def zones(doc: dict) -> Dict[str, str]:
     return out
 
 
+def in_node_network(doc: dict, addr: str) -> bool:
+    """addr is in the node network, the only one DCiaB's DNS has reverse zones for."""
+    return ipaddress.ip_address(addr) in ipaddress.ip_network(doc["spec"]["network"]["nodes"]["cidr"], strict=False)
+
+
 def site_zone(doc: dict) -> List[str]:
     """The records the site's DNS must hold (servedBy site), as zone-file lines for its DNS team:
-    each A record, then the PTRs DCiaB's own DNS would have served."""
+    each A record, then the PTRs DCiaB's own DNS would have served (node-network addresses)."""
     domain = doc["spec"]["network"]["domain"].rstrip(".")
     recs = records(doc)
     lines = [f"{name}.{domain}. {TTL} IN A {addr}" for name, addr, _ in recs]
     lines += [f"{ipaddress.ip_address(addr).reverse_pointer}. {TTL} IN PTR {name}.{domain}."
-              for name, addr, ptr in recs if ptr]
+              for name, addr, ptr in recs if ptr and in_node_network(doc, addr)]
     return lines
 
 

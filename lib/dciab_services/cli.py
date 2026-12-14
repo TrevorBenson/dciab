@@ -48,9 +48,9 @@ from typing import Dict, List, Optional
 import dciab_state
 
 try:
-    from . import ipam, lifecycle, probe, render, units
+    from . import ipam, lifecycle, probe, render, site_dns, units
 except ImportError:  # PyYAML missing: main() says what to install
-    ipam = lifecycle = probe = render = units = None  # type: ignore[assignment]
+    ipam = lifecycle = probe = render = site_dns = units = None  # type: ignore[assignment]
 
 
 
@@ -295,6 +295,15 @@ def _dns_failures(ip: str, domain: str, boot: str) -> List[str]:
     return failed
 
 
+def site_dns_failures(doc: dict, net: Dict[str, object]) -> List[str]:
+    """With the site's DNS: what it lacks, checked once, before the hypervisors and templates
+    need the names (a missing record doesn't appear by itself)."""
+    if net["dns"]:
+        return []
+    bad = site_dns.failures(site_dns.check(doc))
+    return [f"the site's DNS: {b} (dciab services --print lists every record it must hold)" for b in bad]
+
+
 def check(doc: dict, timeout: float = 60.0) -> List[str]:
     """Readiness, retried with backoff until timeout (a pod that is starting or recovering
     gets time; a ready one is checked once). Returns the checks that still fail. With the site's
@@ -316,7 +325,7 @@ def check(doc: dict, timeout: float = 60.0) -> List[str]:
         if not net["dnsOnly"] and not probe.http(f"http://{boot}/healthz"):
             failed.append(f"HTTP on {boot}:80: no answer")
         if not failed or not probe.wait(deadline, delays):
-            return failed
+            return failed + site_dns_failures(doc, net)
 
 
 def ready_parts(net: Dict[str, object]) -> str:

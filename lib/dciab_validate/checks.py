@@ -606,6 +606,9 @@ class Checker:
                 if s in ours:
                     self.error(("spec", "dns", "servers", i), f"{s} (an address DCiaB takes)",
                                "list the site's own DNS servers: with servedBy site, DCiaB serves no DNS")
+            if net.get("dnsServiceIPs") and self.spec["time"]["servedBy"] == "site":
+                self.warn(base + ("dnsServiceIPs",), "set, but nothing uses them (the site serves DNS and time)",
+                          "remove network.dnsServiceIPs: they only reserve addresses for DCiaB's DNS or NTP")
             return
         isolated = net.get("isolated", False)
         if not net["upstreamResolvers"] and not isolated:

@@ -253,10 +253,46 @@ def test_seed_stops_with_the_records_until_the_site_holds_registry(monkeypatch):
     monkeypatch.setattr(probe, "dns", fake_dns({(SITE[0], "x", "A"): [], (SITE[1], "x", "A"): []}))
     with pytest.raises(SeedError) as exc:
         seed_cli.site_dns_check(doc, Settings, timeout=0)
-    assert "doesn't resolve registry.dc3.example.com to 10.30.110.5" in str(exc.value)
+    assert f"{SITE[0]} doesn't hold bootstrap.dc3.example.com (no address, not 10.30.110.5)" in str(exc.value)
     assert "registry.dc3.example.com. 300 IN A 10.30.110.5" in str(exc.value)
     monkeypatch.setattr(probe, "dns", fake_dns(full_table(doc)))
     seed_cli.site_dns_check(doc, Settings, timeout=0)
+
+
+def test_seed_says_a_silent_server_doesnt_answer_and_retries_only_that(monkeypatch):
+    from dciab_services import probe
+    doc = site_dns()
+    calls = []
+
+    def dns(server, name, qtype, timeout=2.0, port=53):
+        calls.append(server)
+        return None
+    monkeypatch.setattr(probe, "dns", dns)
+    monkeypatch.setattr(probe, "wait", lambda deadline, delays: len(calls) < 6)
+    with pytest.raises(SeedError) as exc:
+        seed_cli.site_dns_check(doc, Settings, timeout=5)
+    assert f"{SITE[0]} doesn't answer DNS" in str(exc.value) and len(calls) > 2
+    # A missing record is final at once: no retry.
+    calls.clear()
+    monkeypatch.setattr(probe, "dns", lambda s, n, q, timeout=2.0, port=53: calls.append(s) or [])
+    with pytest.raises(SeedError):
+        seed_cli.site_dns_check(doc, Settings, timeout=5)
+    assert len(calls) == len(SITE) * len(render.records(doc))     # each A record once per server
+
+
+def test_seed_retires_its_dns_only_pod_once_the_sites_dns_answers(monkeypatch, tmp_path):
+    seed_cli.save_created(tmp_path, {"services": "dns-only", "kind": "dciab-bootstrap"})
+    removed = []
+    monkeypatch.setattr(seed_cli, "remove_services", lambda state: removed.append(state) or [])
+    seed_cli.retire_dns_only(tmp_path)
+    assert removed == [tmp_path] and seed_cli.load_created(tmp_path) == {"kind": "dciab-bootstrap"}
+    seed_cli.retire_dns_only(tmp_path)                          # nothing recorded: nothing to do
+    assert removed == [tmp_path]
+    seed_cli.save_created(tmp_path, {"services": "dns-only"})
+    monkeypatch.setattr(seed_cli, "remove_services", lambda state: ["pod dciab-services"])
+    with pytest.raises(SeedError, match="couldn't remove the earlier DNS-only services"):
+        seed_cli.retire_dns_only(tmp_path)
+    assert seed_cli.load_created(tmp_path) == {"services": "dns-only"}   # kept for --remove
 
 
 def test_seed_starts_no_dns_service_with_the_sites_dns(monkeypatch, tmp_path):
@@ -264,9 +300,10 @@ def test_seed_starts_no_dns_service_with_the_sites_dns(monkeypatch, tmp_path):
     cfg.write_text(yaml.safe_dump(site_dns()))
     called = []
     monkeypatch.setattr(seed_cli, "site_dns_check", lambda *a, **k: called.append(1))
+    monkeypatch.setattr(seed_cli, "retire_dns_only", lambda state: called.append(2))
     monkeypatch.setattr(seed_cli.subprocess, "run", lambda *a, **k: pytest.fail("ran dciab services"))
     seed_cli.step_dns(ROOT, cfg, tmp_path, tmp_path, Settings)
-    assert called == [1]
+    assert called == [1, 2]                                    # checked first, then the old pod goes
 
 
 def test_status_checks_the_sites_servers():
@@ -277,4 +314,60 @@ def test_status_checks_the_sites_servers():
         seen.append(ip)
         return full_table(doc).get((ip, name, qtype), [])
     got = status_cli.check_services(doc, resolve=resolve)
-    assert set(seen) == set(SITE) and "ok" in str(got), got
+    assert set(seen) == set(SITE) and got["status"] == "ok", got
+    # A missing PTR is no failure; a missing A record is.
+    table = {k: v for k, v in full_table(doc).items() if k[2] != "PTR"}
+    assert status_cli.check_services(doc, resolve=lambda ip, n, q="A": table.get((ip, n, q), []))["status"] == "ok"
+    table.pop((SITE[1], "registry.dc3.example.com", "A"))
+    got = status_cli.check_services(doc, resolve=lambda ip, n, q="A": table.get((ip, n, q), []))
+    assert got["status"] == "down" and f"{SITE[1]} doesn't hold registry.dc3.example.com" in got["detail"], got
+
+
+def test_services_ready_fails_on_the_sites_missing_records_on_a_bare_site(monkeypatch):
+    from dciab_services import cli as services_cli, probe
+    doc = bare_site_dns()
+    table = full_table(doc)
+    table.pop((SITE[0], "pve01.dc3.example.com", "A"))
+    monkeypatch.setattr(probe, "dns", fake_dns(table))
+    monkeypatch.setattr(probe, "ntp", lambda ip, *a, **k: 3)
+    monkeypatch.setattr(probe, "http", lambda url, *a, **k: True)
+    failed = services_cli.check(doc, timeout=0)
+    assert failed == [f"the site's DNS: {SITE[0]} doesn't hold pve01.dc3.example.com (no address, not 10.30.110.6) "
+                      "(dciab services --print lists every record it must hold)"], failed
+    monkeypatch.setattr(probe, "dns", fake_dns(full_table(doc)))
+    assert services_cli.check(doc, timeout=0) == []
+    assert services_cli.ready_parts(render.network(doc)) == "HTTP, NTP"
+
+
+def test_ptrs_are_asked_only_for_node_network_addresses():
+    doc = bare_site_dns()
+    doc["spec"]["dhcp"]["reservations"].append({"name": "bmc9", "mac": "aa:bb:cc:dd:ee:09", "address": "10.30.120.99"})
+    zone = render.site_zone(doc)
+    assert "bmc9.dc3.example.com. 300 IN A 10.30.120.99" in zone
+    ptrs = [z for z in zone if " PTR " in z]
+    assert ptrs and all(".110.30.10.in-addr.arpa." in z for z in ptrs), ptrs
+
+
+def test_live_asks_the_sites_dns_for_names_inside_the_domain():
+    spec = site_dns()["spec"]
+    spec["platform"]["proxmox"]["url"] = "https://pve01.dc3.example.com:8006"
+    assert "pve01.dc3.example.com" in live.dns_names(spec)
+    assert not any(n.startswith(("registry.", "bootstrap.")) for n in live.dns_names(spec))
+    dciab = load_example("proxmox")["spec"]
+    dciab["platform"]["proxmox"]["url"] = "https://pve01.dc3.example.com:8006"
+    assert "pve01.dc3.example.com" not in live.dns_names(dciab)   # DCiaB's DNS answers it itself
+
+
+def test_unused_service_ips_are_a_warning(site):
+    from conftest import warnings
+    doc = site_dns(keep_service_ips=True)
+    _, report = site.validate(doc)
+    assert [w["path"] for w in warnings(report) if "dnsServiceIPs" in w["path"]] == ["spec.network.dnsServiceIPs"]
+
+
+def test_ipam_names_no_dns_service_with_the_sites_dns():
+    from dciab_services import ipam
+    assert ipam.service_addresses(bare_site_dns()["spec"]) == [
+        ("10.30.110.53", "Day 0 NTP service IP", ""), ("10.30.110.54", "Day 0 NTP service IP", "")]
+    assert ipam.service_addresses(load_example("proxmox-bare")["spec"])[0] == (
+        "10.30.110.53", "Day 0 DNS service IP", "dns1.dc3.example.com")

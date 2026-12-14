@@ -159,7 +159,7 @@ IMAGE_LAYOUTS="" CHRONY_IMAGE="" CONF_DIR="" ISOS_DIR="" HOST_ISOS_DIR="" POD=""
 IPAM="" IPAM_POD="" IPAM_URL="" IPAM_DATA="" POSTGRES_UID="" IPAM_FINGERPRINT=""
 # Root first, before the plan: a run as a user on a root-only state folder would otherwise
 # get --print's advice from the helper (#434).
-(( print )) || [[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 on the site network (try: sudo dciab services ...)"
+(( print )) || [[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 (those it needs) on the site network (try: sudo dciab services ...)"
 plan="$(helper env)" || exit $?
 eval "$plan"
 if [[ "$MODE" == none ]]; then
@@ -353,7 +353,7 @@ if (( print )); then
 fi
 
 step preflight
-[[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 on the site network (try: sudo dciab services ...)"
+[[ $EUID -eq 0 ]] || die "must run as root: the pod binds ports 53, 67, 80 and 123 (those it needs) on the site network (try: sudo dciab services ...)"
 for tool in podman ip flock python3; do
   type -P "$tool" >/dev/null || die "$tool is not on PATH"
 done

@@ -548,8 +548,15 @@ def check_ntp(path: Path, server: str, timeout: float) -> Results:
 
 
 def dns_names(spec: dict) -> List[str]:
-    """Names the site's recursor will forward upstream: the config's hostnames outside network.domain."""
+    """The config's hostnames the resolvers must answer for. With DCiaB's DNS, those outside
+    network.domain (DCiaB's DNS answers the rest itself). With the site's DNS, inside it too,
+    except DCiaB's own records, which check_site_records asks for."""
     domain = spec["network"]["domain"]
+    site_dns = dciab_dns.site_dns(spec)
+    own = set()
+    if site_dns:
+        from dciab_services import render
+        own = {f"{n}.{domain.rstrip('.')}" for n, _, _ in render.records({"spec": spec})}
     names = []
     plat = spec["platform"]
     if plat["type"] == "vsphere":
@@ -568,7 +575,8 @@ def dns_names(spec: dict) -> List[str]:
     names.extend(spec["time"].get("upstream", []))
     out = []
     for n in names:
-        if not n or _is_ip(n) or n == domain or n.endswith("." + domain) or n in out:
+        inside = n == domain or n.endswith("." + domain)
+        if not n or _is_ip(n) or n in out or n in own or (inside and not site_dns):
             continue
         out.append(n)
     return out
@@ -608,7 +616,8 @@ def check_dns(path: Path, server: str, names: List[str], timeout: float) -> Resu
             return r
         if rcode == "NXDOMAIN" or (rcode == "NOERROR" and qtype == probes.TYPE_A and count == 0):
             r.warn(path, f"{server} has no address for {name} ({rcode})",
-                   "the site's DNS forwards to this resolver, so nodes won't resolve this name; check the name or resolver")
+                   "nodes resolve through this server (directly, or through DCiaB's DNS), so they won't resolve this "
+                   "name; check the name or the server")
         elif rcode != "NOERROR":
             r.warn(path, f"{server} answered {rcode} for {name}", "check the resolver")
         else:
@@ -619,31 +628,23 @@ def check_dns(path: Path, server: str, names: List[str], timeout: float) -> Resu
 
 def check_site_records(path: Path, server: str, spec: dict, timeout: float) -> Results:
     """With the site's DNS (spec.dns.servedBy site): server holds every record DCiaB needs
-    (dciab_services.render.records). A missing or wrong address is an error, a missing PTR a
-    warning; the fix lists the records as zone-file lines for the site's DNS team."""
-    from dciab_services import probe, render
+    (dciab_services.site_dns, the check seed runs too). A missing or wrong address is an error,
+    a missing PTR a warning; a note lists every record as zone-file lines for the DNS team."""
+    from dciab_services import render, site_dns
     r = Results()
     doc = {"spec": spec}
-    domain = spec["network"]["domain"].rstrip(".")
-    missing, no_ptr = [], []
-    for name, addr, ptr in render.records(doc):
-        fqdn = f"{name}.{domain}"
-        got = probe.dns(server, fqdn, "A", timeout)
-        if got is None:
-            r.error(path, f"{server} doesn't answer DNS", "check the server address and that UDP 53 is open from this host")
-            return r
-        if got != [addr]:
-            missing.append(f"{fqdn} ({', '.join(got) or 'no address'}, not {addr})")
-        elif ptr and probe.dns(server, probe.reverse_name(addr), "PTR", timeout) != [fqdn]:
-            no_ptr.append(f"{addr} -> {fqdn}")
-    if missing:
-        r.error(path, f"{server} doesn't hold the records DCiaB needs: {'; '.join(missing)}",
+    res = site_dns.check_server(doc, server, timeout)
+    if not res.answered:
+        r.error(path, f"{server} doesn't answer DNS", "check the server address and that UDP 53 is open from this host")
+        return r
+    if res.missing:
+        r.error(path, f"{server} doesn't hold the records DCiaB needs: {'; '.join(res.missing)}",
                 "ask the site's DNS team to add the records in the note below, then rerun")
-    if no_ptr:
-        r.warn(path, f"{server} has no PTR for {', '.join(no_ptr)}",
+    if res.no_ptr:
+        r.warn(path, f"{server} has no PTR for {', '.join(res.no_ptr)}",
                "add the PTR records in the note below; nothing in Day 0 needs them, but people and logs do")
-    if missing or no_ptr:
-        r.note(f"records the site's DNS ({server}) must hold:\n" + "\n".join("  " + z for z in render.site_zone(doc)))
+    if res.missing or res.no_ptr:
+        r.note(f"records the site's DNS ({server}) must hold:\n" + site_dns.records_text(doc))
     else:
         r.note(f"DNS {server} holds the {len(render.records(doc))} records DCiaB needs")
     return r

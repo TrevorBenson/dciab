@@ -11,8 +11,9 @@ Steps, in order. Each is safe to re-run, and a finished run changes nothing:
   dns        registry.<network.domain> resolving to spec.bootstrap.address on
              network.dnsServiceIPs, which cluster nodes' registry mirrors use. Without
              spec.hypervisors: `dciab services` in DNS-only mode (CoreDNS from the payload).
-             With spec.dns.servedBy site: the site's DNS must resolve it already; seed
-             stops before the registry and kind, printing the records the site must hold.
+             With spec.dns.servedBy site: the site's DNS must hold DCiaB's records already;
+             seed stops before the registry and kind, printing them, and removes a
+             DNS-only pod an earlier run started.
              With them: checks that `dciab services` (run before the hypervisors) answers.
   registry   every payload image written into the registry's storage under its upstream
              name and tag, then Zot serving it read-only over TLS on
@@ -189,28 +190,41 @@ def step_preflight(root: Path, config: Path, payload: Path, state: Optional[Path
 
 
 def site_dns_check(site: dict, s, timeout: float) -> None:
-    """The site's DNS (spec.dns.servedBy site) must resolve registry.<domain> to the seed registry
-    on every server before the registry and kind start; otherwise stop, printing the records it must hold."""
-    from dciab_services import probe, render
-    name = f"registry.{s.domain.rstrip('.')}"
-    servers = dciab_dns.resolvers(site["spec"])
-    deadline = time.monotonic() + timeout
-    delays = probe.backoff()
-    while True:
-        bad = [ip for ip in servers if probe.dns(ip, name, "A") != [s.address]]
-        if not bad or not probe.wait(deadline, delays):
-            break
+    """The site's DNS (spec.dns.servedBy site) must hold every A record DCiaB needs, on every
+    server, before the registry and kind start; otherwise stop, printing the records."""
+    from dciab_services import site_dns
+    results = site_dns.wait(site, timeout)
+    bad = site_dns.failures(results)
     if bad:
-        lines = "\n".join("  " + r for r in render.site_zone(site))
-        raise SeedError(f"the site's DNS ({', '.join(bad)}) doesn't resolve {name} to {s.address}. Ask the "
-                        f"site's DNS team for these records, then run this again:\n{lines}")
-    say(f"dns: {name} resolves to {s.address} on {', '.join(servers)} (the site's DNS)")
+        raise SeedError("the site's DNS isn't ready: " + " | ".join(bad) + ". Ask the site's DNS team for "
+                        f"these records, then run this again:\n{site_dns.records_text(site)}")
+    name = f"registry.{s.domain.rstrip('.')}"
+    say(f"dns: {name} resolves to {s.address} on {', '.join(r.server for r in results)} (the site's DNS)")
+    for r in results:
+        if r.no_ptr:
+            say(f"dns: note: {r.server} has no PTR for {', '.join(r.no_ptr)} (nothing in Day 0 needs them)")
+
+
+def retire_dns_only(state: Path) -> None:
+    """A DNS-only services pod an earlier seed started, before the site served DNS: removed, now
+    that the site's DNS answers (ADR 0001, amendment 4)."""
+    created = load_created(state)
+    if "services" not in created:
+        return
+    say("dns: removing the DNS-only services an earlier seed started (the site serves DNS now)")
+    left = remove_services(state)
+    if left:
+        raise SeedError("couldn't remove the earlier DNS-only services: " + "; ".join(left)
+                        + f"; fix it, or run dciab services --down --state {state}, then seed again")
+    created.pop("services")
+    save_created(state, created)
 
 
 def step_dns(root: Path, config: Path, payload: Path, state: Path, s, timeout: float = 60) -> None:
     site = yaml.safe_load(config.read_text())
     if dciab_dns.site_dns(site["spec"]):
         site_dns_check(site, s, timeout)
+        retire_dns_only(state)
         return
     if site["spec"].get("hypervisors"):
         from dciab_services import probe

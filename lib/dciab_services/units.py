@@ -107,7 +107,7 @@ def addresses_unit(nic: str, prefix: int, service_ips: List[str], extra=(),
     if not lines:   # every DNS service IP is someone else's address: nothing for this unit to add
         lines = ["ExecStart=/usr/bin/true"]
     return HEAD + f"""[Unit]
-Description=DCiaB Day 0 services: the DNS service IPs on {nic}
+Description=DCiaB Day 0 services: the service IPs (DNS, NTP) on {nic}
 Wants=network-online.target
 After=network-online.target {HOST_SETUP}
 Before={SERVICE}
