@@ -391,7 +391,7 @@ exact_token_tree() (
 # still put right first.
 REPLACE_WORK=""
 replace_finish() {
-  local rc=$? vmid sha state failed=0
+  local rc=$? vmid sha state upid failed=0
   [[ -z "$REPLACE_WORK" ]] || sudo rm -rf "$REPLACE_WORK"
   REPLACE_WORK=""
   sha="$(payload_sha "${TEMPLATE_PAYLOAD:?}")" || { echo "lab: no payload: can't tell what this test made" >&2; exit 1; }
@@ -401,7 +401,9 @@ replace_finish() {
       absent|fixture) echo "VM $vmid: $state" ;;
       made) ( make_fixture "$vmid" ) || failed=1 ;;
       half) lab_log "deleting VM $vmid (made part-way by this test)"
-            task "$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" 600
+            if ! upid="$(pve DELETE "$Q/$vmid?purge=1&destroy-unreferenced-disks=1")" || ! ( task "$upid" 600 ); then
+              echo "lab: couldn't delete VM $vmid" >&2; failed=1; continue
+            fi
             # Only the exact token's grant is on the VM itself; the replace token's is on /vms.
             [[ "$vmid" != "$(lab_get vmid.templateReplace)" ]] \
               || echo "::warning::deleting VM $vmid dropped its ACLs: before the next lab run, as root on $PVE_NODE: $(regrant_line "$vmid")" ;;

@@ -3232,7 +3232,7 @@ pve() {
         other) echo '{"template":0,"name":"someones-vm","description":"mine"}';;
       esac;;
     "PUT $Q/$id/config") echo fixture > "$STATES/$id"; echo $(( d + 1 )) > "$DIGEST"; echo "MARKED $id" >> "$LOG";;
-    "DELETE $Q/$id?purge=1&destroy-unreferenced-disks=1") echo absent > "$STATES/$id"; echo "DELETED $id" >> "$LOG"; echo UPID;;
+    "DELETE $Q/$id?purge=1&destroy-unreferenced-disks=1") [[ "${DELETE_FAILS:-}" != "$id" ]] || return 22; echo absent > "$STATES/$id"; echo "DELETED $id" >> "$LOG"; echo UPID;;
     *) echo "unexpected pve $*" >&2; return 1;;
   esac
 }
@@ -3346,6 +3346,9 @@ def test_replace_cleanup_handles_both_fixtures_and_goes_on_past_a_failure(tmp_pa
     # 9099 can't be read: 9098 is still put right, and the cleanup fails.
     r, log, _ = _replace_test(tmp_path / "fail", cmd="replace_finish", START="half", START2="made", CONFIG_FAILS="9099")
     assert r.returncode == 1 and "can't tell what VM 9099 is" in r.stderr and log == ["MARKED 9098"], (log, r.stderr)
+    # Deleting 9099 fails: 9098 is still deleted, and the cleanup fails.
+    r, log, _ = _replace_test(tmp_path / "delfail", cmd="replace_finish", START="half", START2="half", DELETE_FAILS="9099")
+    assert r.returncode == 1 and log == ["DELETED 9098"], (log, r.stderr)
 
 
 def test_replace_cleanup_puts_right_only_what_the_test_made(tmp_path):
