@@ -11,7 +11,7 @@ People who plan a site, write its config and run the steps.
 | Page | What it covers |
 | --- | --- |
 | [README](../README.md) | What DCiaB is, who it's for, and the run at a glance |
-| [PLAN.md](PLAN.md) | What to decide and gather before the first step: the starting point, the bootstrap host, what the site provides, recipients' keys, secrets, ISOs |
+| [PLAN.md](PLAN.md) | What to decide and gather before the first step, in order: whether hypervisors exist, the core services (the site's or DCiaB's), the hypervisor to install, the bootstrap host, the network, the platform choices, recipients' keys, secrets, ISOs |
 | [QUICKSTART.md](QUICKSTART.md) | A first run in order, with a check after each step |
 | [GLOSSARY.md](GLOSSARY.md) | The terms these pages use |
 
@@ -21,10 +21,10 @@ People who plan a site, write its config and run the steps.
 | --- | --- |
 | [VALIDATE.md](VALIDATE.md) | `dciab validate`: every offline and live check |
 | [MEDIA.md](MEDIA.md) | `dciab media`: the archive onto the bootstrap host's work disk |
-| [SERVICES.md](SERVICES.md) | `dciab services`: Day 0 DNS, NTP and HTTP on the bootstrap host, and taking them away |
+| [SERVICES.md](SERVICES.md) | `dciab services`: the Day 0 services DCiaB runs on the bootstrap host (DNS, NTP, HTTP, DHCP, IPAM), the records the site's DNS holds instead, and taking them away |
 | [HYPERVISORS.md](HYPERVISORS.md) | `dciab hypervisors`: Proxmox VE onto bare servers over Redfish |
 | [TEMPLATES.md](TEMPLATES.md) | `dciab templates`: the Proxmox VE node template from the archive's node disk |
-| [SEED.md](SEED.md) | `dciab seed`: seed DNS, the seed registry, the platform CA and the bootstrap cluster |
+| [SEED.md](SEED.md) | `dciab seed`: the platform CA, seed DNS or the site's registry record, the seed registry and the bootstrap cluster |
 | [MGMT.md](MGMT.md) | `dciab mgmt`: building MGMT and moving Cluster API into it |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | What to do when a step stops, by symptom |
 
@@ -58,12 +58,13 @@ People who change DCiaB: its code, charts, classes and docs. Read the decision r
 | [CLI.md](CLI.md) | Generated from the commands' parsers and the shell steps' headers by `hack/gen_cli_docs.py`; CI fails when they differ |
 | [Charts: capi-cluster](../charts/capi-cluster/README.md), [capi-clusterclasses](../charts/capi-clusterclasses/README.md) | One cluster's topology, and the ClusterClasses |
 | [Add-ons](../addons/) | Cilium, Longhorn, the CSI drivers, the vSphere cloud provider and kubelet-csr-approver, each with a README |
+| [Diagrams](diagrams/README.md) | The docs' Excalidraw diagrams, and how to edit and render them |
 
 ### Decision records
 
 | ADR | Decision | Status |
 | --- | --- | --- |
-| [0001](adr/0001-day0-hypervisors-and-services.md) | Day 0 for bare servers: hypervisors over Redfish, and pivot services on the bootstrap host | Accepted |
+| [0001](adr/0001-day0-hypervisors-and-services.md) | Day 0 for bare servers: hypervisors over Redfish, and pivot services on the bootstrap host; the site's own DNS (amendment 4) | Accepted, amended |
 | [0002](adr/0002-bootstrap-appliance-on-ventoy.md) | The bootstrap host runs Rocky Linux 10: an appliance installed from the DCiaB USB, or a host you provide | Accepted |
 | [0003](adr/0003-archive-images-with-oras.md) | Copy archive images with oras, not skopeo | Accepted |
 | [0004](adr/0004-identity-and-sso.md) | Identity and SSO: Authentik for people, SPIFFE/SPIRE for workloads | Proposed |

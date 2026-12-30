@@ -14,7 +14,7 @@ MAX_BYTES = 300_000
 
 
 def test_there_are_diagrams():
-    assert {s.stem for s in SOURCES} >= {"site-networks", "day0-run", "design-choices", "trust-and-secrets"}
+    assert {s.stem for s in SOURCES} >= {"site-networks", "day0-run", "plan-a-site", "trust-and-secrets"}
 
 
 @pytest.mark.parametrize("src", SOURCES, ids=lambda p: p.stem)

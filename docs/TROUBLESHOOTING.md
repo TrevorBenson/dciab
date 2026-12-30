@@ -7,7 +7,7 @@ What to do when a step stops, by symptom. Every step is safe to rerun once the c
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | A step refuses the config | `dciab validate` finds errors | Run `sudo ./dciab validate <config>`; each error names the field, what it found and the fix ([VALIDATE.md](VALIDATE.md)) |
-| A secret given as `{env: VAR}` is missing under `sudo` | `sudo` drops environment variables | `sudo --preserve-env=VAR …`, or use a `{file: …}` reference ([PLAN.md](PLAN.md#5-secrets)) |
+| A secret given as `{env: VAR}` is missing under `sudo` | `sudo` drops environment variables | `sudo --preserve-env=VAR …`, or use a `{file: …}` reference ([PLAN.md](PLAN.md#9-secrets)) |
 | On a bare site, a step refuses the config over the CAPMOX token or `tlsFingerprint` before the hypervisors exist | `platform.proxmox.url` doesn't name a host in `spec.hypervisors.hosts` (its address, name or FQDN) that is also in `platform.proxmox.nodes`, so DCiaB won't create them; or that host's install record can't be read; or its Proxmox VE already ran when `dciab hypervisors` reached it | Make the URL name a host DCiaB installs and lists in `nodes`; then both are pending until `dciab hypervisors`. Run as root with the steps' `--state`. A Proxmox VE that ran before DCiaB needs both given by hand ([VALIDATE.md](VALIDATE.md#before-the-hypervisors-are-installed)) |
 | After `dciab hypervisors`, the CAPMOX token file is missing | `post` couldn't write it (a write error, an `{env: …}` reference, removable media, a disk it couldn't classify, a folder group or others can write to, or one owned by a user other than root, the user running it or the config file's owner: its output says which), or it was deleted | [Write it again from the sealed copy](#the-capmox-token-file-is-missing) |
 | A config edit on the appliance was lost | `/var/lib/dciab/site` is replaced from the stick at each boot | Edit the stick's copy ([QUICKSTART.md](QUICKSTART.md#2-boot-server-zero-and-log-in)) |
@@ -97,6 +97,7 @@ Use the path under `secrets/` that `tokenSecret` names in place of `pve/token`. 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| It stops: "the site's DNS isn't ready", with zone-file lines | With `spec.dns.servedBy: site`, a site server lacks an A record DCiaB needs, or doesn't answer | Hand the lines it prints to the site's DNS team, then rerun; `dciab validate --live` checks every server the same way ([SERVICES.md](SERVICES.md)) |
 | It won't create a new root CA | The state shows a CA was issued before, but the CA is incomplete | Restore the state from a backup, or pass `--force-new-ca` knowing that nothing trusting the old CA will trust the new one ([SEED.md](SEED.md#the-platform-ca)) |
 | It can't reissue the registry certificate | The CA key is sealed | Pass `--age-identity` with one recipient's identity |
 | The bootstrap cluster is down after a reboot | kind doesn't restart its node containers under podman | Rerun `dciab seed`, which tries to start it. If that fails, what to do depends on whether `dciab mgmt` has started: don't delete it once MGMT's objects are in it ([SEED.md](SEED.md#after-a-reboot)) |

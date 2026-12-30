@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dciab services: DNS, NTP, HTTP, DHCP and IPAM on the bootstrap host, for sites that start from
 # bare servers (docs/adr/0001-day0-hypervisors-and-services.md, docs/adr/0012-day0-ipam-netbox.md);
-# DNS only for the others.
+# DNS only for the others; nothing for those whose own DNS serves them (spec.dns.servedBy: site).
 #
 #   dciab services <config> [--state DIR] [--isos DIR] [--payload DIR] [--until STEP] [--print]
 #   dciab services <config> --down [--state DIR] [--forget LINE]

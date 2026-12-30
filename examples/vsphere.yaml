@@ -38,6 +38,13 @@ spec:
     servedBy: site                       # site | dciab
     servers: [10.0.0.123, 10.0.1.123]
 
+  # The site's own DNS (ADR 0001, amendment 4): its DNS team adds the few records DCiaB needs,
+  # which `dciab up --print` lists. For DCiaB's DNS instead, remove this block and give
+  # network.upstreamResolvers and network.dnsServiceIPs (examples/proxmox.yaml shows them).
+  dns:
+    servedBy: site                       # site | dciab
+    servers: [10.0.0.53, 10.0.1.53]
+
   failureDomains:                        # three DRS host groups in Compute-A; the site creates the groups and
     domains:                             # the k8s-region/k8s-zone tags first
       - {name: az1, vsphere: {computeCluster: Compute-A, hostGroup: az1-hosts, vmGroup: az1-vms}}
@@ -45,13 +52,11 @@ spec:
       - {name: az3, vsphere: {computeCluster: Compute-A, hostGroup: az3-hosts, vmGroup: az3-vms}}
 
   network:
-    domain: dc1.example.com              # zone the site delegates to DCiaB
-    upstreamResolvers: [10.0.0.53, 10.0.1.53]   # the seed DNS forwards other names here; [] needs isolated: true
+    domain: dc1.example.com              # the site's zone, holding DCiaB's records
     nodes:
       cidr: 10.20.110.0/24
       gateway: 10.20.110.1
       vlan: 110
-    dnsServiceIPs: [10.20.110.53, 10.20.110.54]  # held by the bootstrap host during seed
     loadBalancer:
       mode: bgp                          # bgp | l2
       bgp:

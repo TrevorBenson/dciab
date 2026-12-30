@@ -131,8 +131,17 @@ def test_vip_inside_node_range(site):
     assert found
 
 
-def test_node_range_overlapping_dns_ips(site):
+def vsphere_with_dciabs_dns():
+    """The vSphere example with DCiaB's DNS instead of the site's (ADR 0001, amendment 4)."""
     doc = load_example("vsphere")
+    doc["spec"].pop("dns")
+    doc["spec"]["network"].update(upstreamResolvers=["10.0.0.53", "10.0.1.53"],
+                                  dnsServiceIPs=["10.20.110.53", "10.20.110.54"])
+    return doc
+
+
+def test_node_range_overlapping_dns_ips(site):
+    doc = vsphere_with_dciabs_dns()
     doc["spec"]["clusters"]["infra"]["nodeIPRange"] = "10.20.110.30-10.20.110.59"
     _, report = site.validate(doc)
     hits = errors(report, "spec.clusters.infra.nodeIPRange")
@@ -968,7 +977,7 @@ def test_isolated_site_with_no_resolvers_is_quiet(site):
 
 
 def test_isolated_with_resolvers_is_a_warning(site):
-    doc = load_example("vsphere")
+    doc = vsphere_with_dciabs_dns()
     doc["spec"]["network"]["isolated"] = True
     code, report = site.validate(doc)
     assert code == 0

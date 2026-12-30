@@ -44,8 +44,9 @@ STEPS = [
             "Copies the archive to `spec.bootstrap.workDisk` and puts container storage there. "
             "It prints the later commands, with `--state` and `--isos` on the work disk. Runs as root."),
     Command("services", "script:lib/steps/services.sh", ("SERVICES.md", "SERVICES.md"),
-            "Day 0 DNS, NTP and HTTP on the bootstrap host, for sites that start from bare servers; "
-            "DNS only for the others. `--down` undoes what it added. Runs as root."),
+            "Day 0 services on the bootstrap host: for sites that start from bare servers, HTTP and the "
+            "NTP, DNS, DHCP and IPAM the site lacks; DNS only for the others, or nothing when the site "
+            "serves its own. `--down` undoes what it added. Runs as root."),
     Command("hypervisors", "module:dciab_hypervisors.cli", ("HYPERVISORS.md", "HYPERVISORS.md"),
             "Day 0: installs Proxmox VE on `spec.hypervisors.hosts` over Redfish. Runs as root."),
     Command("templates", "module:dciab_templates.cli", ("TEMPLATES.md", "TEMPLATES.md"),
