@@ -25,8 +25,8 @@ nodes:
   sshAuthorizedKeys:
   - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyDoNotUseExampleKeyDoNotUse00 tparker
   dnsServers:
-  - 10.20.110.53
-  - 10.20.110.54
+  - 10.0.0.53
+  - 10.0.1.53
   mtu: 9000
 podSecurity:
   exemptNamespaces:

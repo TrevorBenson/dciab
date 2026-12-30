@@ -1,5 +1,5 @@
 # DCiaB site config: Proxmox VE.
-# Same shape as vsphere.yaml; only spec.platform differs.
+# Same shape as vsphere.yaml; spec.platform differs, and this one shows DCiaB's own DNS on an isolated site.
 apiVersion: dciab.io/v1alpha1
 kind: Site
 metadata:

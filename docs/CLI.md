@@ -77,7 +77,7 @@ dciab media <config> (--key PUB | --checksums-only) [--source DIR] [--cosign BIN
 
 ### `dciab services`
 
-Day 0 DNS, NTP and HTTP on the bootstrap host, for sites that start from bare servers; DNS only for the others. `--down` undoes what it added. Runs as root. See [SERVICES.md](SERVICES.md).
+Day 0 services on the bootstrap host: for sites that start from bare servers, HTTP and the NTP, DNS, DHCP and IPAM the site lacks; DNS only for the others, or nothing when the site serves its own. `--down` undoes what it added. Runs as root. See [SERVICES.md](SERVICES.md).
 
 ```text
 dciab services <config> [--state DIR] [--isos DIR] [--payload DIR] [--until STEP] [--print]

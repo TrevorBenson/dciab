@@ -46,11 +46,16 @@ def files_for(doc):
 
 # --- the schema and validate --------------------------------------------------------------------
 
-def test_the_examples_keep_dciabs_dns():
-    for name in ("proxmox", "proxmox-bare", "vsphere"):
+def test_the_examples_dns():
+    # The Proxmox VE examples keep DCiaB's DNS (the lab builds its config from proxmox.yaml, and
+    # its offline network has no site DNS); the vSphere one shows the site's.
+    for name in ("proxmox", "proxmox-bare"):
         spec = load_example(name)["spec"]
         assert not dciab_dns.site_dns(spec)
         assert dciab_dns.resolvers(spec) == spec["network"]["dnsServiceIPs"]
+    spec = load_example("vsphere")["spec"]
+    assert dciab_dns.site_dns(spec) and dciab_dns.resolvers(spec) == ["10.0.0.53", "10.0.1.53"]
+    assert "dnsServiceIPs" not in spec["network"] and "upstreamResolvers" not in spec["network"]
 
 
 def test_a_site_dns_config_is_valid(site):

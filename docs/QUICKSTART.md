@@ -70,7 +70,7 @@ It runs, in order, each step the config needs, printing `=== dciab up: <step> (n
 | Step | What it does | Its page |
 | --- | --- | --- |
 | `validate` | The config, offline, so an edit that broke it stops here (the live checks were step 3) | [VALIDATE.md](VALIDATE.md) |
-| `services` | Day 0 DNS (and NTP, DHCP, IPAM when the config asks) on the DNS service IPs, HTTP for the installers | [SERVICES.md](SERVICES.md) |
+| `services` | HTTP for the installers, and the Day 0 NTP, DNS, DHCP and IPAM the config gives DCiaB; with the site's DNS, a check of its records | [SERVICES.md](SERVICES.md) |
 | `hypervisors` | Proxmox VE on each host through its BMC, then set up for CAPMOX; writes the CAPMOX token on the bootstrap host | [HYPERVISORS.md](HYPERVISORS.md) |
 | `templates` | The node template, from the archive's node disk; kept if it's there already. Runs when DCiaB installed `templateNode` or `templateImport` gives it a token; otherwise publish the template yourself | [TEMPLATES.md](TEMPLATES.md) |
 | `seed` | The platform CA, the read-only seed registry, the kind bootstrap cluster with Cluster API | [SEED.md](SEED.md) |
@@ -89,11 +89,11 @@ $ sudo kubectl --kubeconfig /var/lib/dciab/work/state/mgmt.kubeconfig get nodes
 $ rm ~/alice.agekey
 ```
 
-Anyone who can read the age identity can open everything sealed to that recipient: keep identities off the bootstrap host once `up` is done, and copy one over again for a later step that needs it ([PLAN.md](PLAN.md#4-recipients-and-their-keys)).
+Anyone who can read the age identity can open everything sealed to that recipient: keep identities off the bootstrap host once `up` is done, and copy one over again for a later step that needs it ([PLAN.md](PLAN.md#8-recipients-and-their-keys)).
 
 ## Afterwards
 
-- **Keep the bootstrap host running.** MGMT's nodes still pull images from the seed registry and resolve through the Day 0 DNS until Day 1 moves those services ([MGMT.md](MGMT.md#what-mgmt-needs-from-infra-nothing)).
+- **Keep the bootstrap host running.** MGMT's nodes still pull images from the seed registry, and resolve through the Day 0 DNS when DCiaB serves it, until Day 1 moves those services ([MGMT.md](MGMT.md#what-mgmt-needs-from-infra-nothing)).
 - **Keep the state folder safe** ([STATE.md](STATE.md)).
 - `infra`, `platform` and `finalize` are Day 1 (`r1beta`) and not built yet.
 - When something stops: [TROUBLESHOOTING.md](TROUBLESHOOTING.md). Every step is safe to rerun once the cause is fixed.

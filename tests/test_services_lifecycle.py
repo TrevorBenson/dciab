@@ -557,7 +557,11 @@ def test_wanted_ports_follow_the_config():
 
 
 def test_forwarding_only_for_the_site_networks():
-    doc = load_example("vsphere")
+    # A site whose resolvers DCiaB's DNS forwards to: the vSphere example with DCiaB's DNS.
+    doc = copy.deepcopy(load_example("vsphere"))
+    doc["spec"].pop("dns")
+    doc["spec"]["network"].update(upstreamResolvers=["10.0.0.53", "10.0.1.53"],
+                                  dnsServiceIPs=["10.20.110.53", "10.20.110.54"])
     core = render.corefile(doc)
     nets = render.client_networks(doc)
     assert nets[0] == doc["spec"]["network"]["nodes"]["cidr"] and nets[-1] == "127.0.0.0/8"
