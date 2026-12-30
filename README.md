@@ -24,7 +24,7 @@ flowchart LR
   infra -- "GitOps" --> wl["Workload clusters"]
 ```
 
-The bootstrap host is temporary. It serves only the Day 0 services the site lacks (NTP, DNS, DHCP, IPAM); their addresses move to MGMT on Day 1 and its registry's images to INFRA at `finalize`, so nothing installed on Day 0 needs reconfiguring. The terms are in the [glossary](docs/GLOSSARY.md); what runs where is in [COMPONENTS.md](docs/COMPONENTS.md).
+The bootstrap host is temporary. It serves only the Day 0 services the site lacks (NTP, DNS, DHCP, IPAM); DCiaB's move to MGMT and INFRA on Day 1, and its registry's images to INFRA at `finalize`, so nothing installed on Day 0 needs reconfiguring. The terms are in the [glossary](docs/GLOSSARY.md); what runs where is in [COMPONENTS.md](docs/COMPONENTS.md).
 
 ## Start here
 

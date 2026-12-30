@@ -2,7 +2,7 @@
 
 What to decide and gather before the first step runs. The config (`dciab.yaml`) is the only input, and nothing site-specific has a default, so most of planning is answering a few questions in order and collecting the values they lead to. Every key is in [CONFIG.md](CONFIG.md); what is built today is in [ROADMAP.md](ROADMAP.md).
 
-![Planning a site: do hypervisors exist? Yes: Proxmox VE or vSphere, with the site's core services (DNS still a choice). No: the core services first (NTP, DNS, DHCP, IPAM, each the site's or DCiaB's), then the hypervisor to install. Then the bootstrap host, the network and addresses, the platform choices, and validate](diagrams/plan-a-site.png)
+![Planning a site: do hypervisors exist? Yes: Proxmox VE or vSphere with its token or account and template, and the site's core services (DNS still a choice). No: the core services first (NTP, DNS, DHCP, IPAM, each the site's or DCiaB's), then the hypervisor to install. Then the bootstrap host, the network and addresses, the platform choices, recipients, secrets and ISOs, and validate --live, media and up](diagrams/plan-a-site.png)
 
 ## 1. Do hypervisors exist?
 
@@ -12,17 +12,17 @@ The first question decides almost everything after it. A site whose hypervisors 
 | --- | --- | --- | --- |
 | Proxmox VE already installed | [examples/proxmox.yaml](../examples/proxmox.yaml) | [§2](#2-existing-hypervisors) | `validate`, `media`, `templates` (unless the node template is there), `seed`, `mgmt` |
 | vSphere (vCenter) already installed | [examples/vsphere.yaml](../examples/vsphere.yaml) | [§2](#2-existing-hypervisors) | `validate`, `media`, `seed`, `mgmt` |
-| vSphere for the platform, plus bare-metal workload clusters | [examples/metal3-cluster.yaml](../examples/metal3-cluster.yaml) | [§2](#2-existing-hypervisors) | as for vSphere; Metal3 is planned |
+| vSphere for the platform, plus bare-metal workload clusters | [examples/metal3-cluster.yaml](../examples/metal3-cluster.yaml) | [§2](#2-existing-hypervisors) | as for vSphere; Metal3's status is in [ROADMAP.md](ROADMAP.md) |
 | Bare servers | [examples/proxmox-bare.yaml](../examples/proxmox-bare.yaml) | [§3](#3-bare-servers-the-core-services), then [§4](#4-bare-servers-the-hypervisor-to-install) | `validate`, `media`, `services`, `hypervisors`, `templates`, `seed`, `mgmt` |
 
 Each example's header says what it shows and its limits. Read the one you start from in full: every value in it is an example to replace. With either branch, `dciab up` runs the steps in the last column for you ([QUICKSTART.md](QUICKSTART.md)).
 
 ## 2. Existing hypervisors
 
-The site's core services are assumed to work, and DCiaB installs nothing that needs DHCP or a Day 0 IPAM, so `spec.dhcp` and `spec.ipam` stay out.
+The site's core services are assumed to work. `spec.dhcp` and `spec.ipam` stay out: `dciab validate` refuses them without `spec.hypervisors`, since nothing here is installed.
 
-- **NTP:** the site's (`spec.time.servedBy: site` and its `servers`). DCiaB serves time only on sites where it installs the hypervisors.
-- **DNS, the one choice left:** the site's (`spec.dns.servedBy: site` and its `servers`), whose DNS team adds the few records DCiaB needs (`dciab up --print` lists them); or DCiaB's, a DNS-only service on the bootstrap host, on two free addresses (`network.dnsServiceIPs`) with the site's resolvers upstream (`network.upstreamResolvers`).
+- **NTP:** the site's (`spec.time.servedBy: site` and its `servers`). For now DCiaB serves time only on sites where it installs the hypervisors.
+- **DNS, the one choice left:** the site's (`spec.dns.servedBy: site` and its `servers`), whose DNS team adds the few records DCiaB needs (`dciab up --print` lists them); or DCiaB's, a DNS-only service on the bootstrap host, on two free addresses (`network.dnsServiceIPs`) with the site's resolvers upstream (`network.upstreamResolvers`, or `[]` with `network.isolated: true` when there are none: nodes then resolve only `network.domain`).
 - **Proxmox VE:** an API token with exactly the privileges in [PROXMOX.md](PROXMOX.md), and the node template (`templateID` on `templateNode`): `dciab templates` publishes it from the archive with a second token of its own (`platform.proxmox.templateImport`, [TEMPLATES.md](TEMPLATES.md)), or the site publishes it by hand.
 - **vSphere:** a vCenter account, and the datacenter, cluster, datastore, network, folder, resource pool and template the config names.
 
@@ -30,14 +30,14 @@ Then [the bootstrap host](#5-the-bootstrap-host).
 
 ## 3. Bare servers: the core services
 
-Each core service is the site's when it has one DCiaB's nodes can use, and DCiaB's on the bootstrap host otherwise. Decide them before the hypervisors: their installs point every host at the NTP and DNS chosen here. Until MGMT is built, changing one is a config change and a rerun; after that it is the Day 1 move to production services ([ROADMAP.md](ROADMAP.md)).
+Each core service is the site's when it has one DCiaB's nodes can use, and DCiaB's on the bootstrap host otherwise. Decide them before the hypervisors: each host's install takes its DNS server from this choice. Until `dciab hypervisors` runs, changing one is a config change and a rerun; after that, a DNS change waits for the Day 1 move to production services ([ROADMAP.md](ROADMAP.md)).
 
 | Service | Ask | The site's | DCiaB's |
 | --- | --- | --- | --- |
 | NTP | Can the node network reach the site's NTP servers? | `spec.time.servedBy: site`, `servers` | `servedBy: dciab` on the DNS service IPs, syncing from `time.upstream`, or from the bootstrap host's own clock (`serveLocalClock`) on an isolated site |
-| DNS | Will the site's DNS team add DCiaB's records? | `spec.dns.servedBy: site`, `servers`; `dciab up --print` lists the records | Left out (the default): CoreDNS on `network.dnsServiceIPs`, forwarding to `network.upstreamResolvers`, or `network.isolated: true` with none |
+| DNS | Will the site's DNS team add DCiaB's records? | `spec.dns.servedBy: site`, `servers`; `dciab up --print` lists the records | `spec.dns` left out (the default): CoreDNS on `network.dnsServiceIPs`, forwarding to `network.upstreamResolvers`, or `network.isolated: true` with none |
 | DHCP | Does anything on these networks need leases? The hypervisor installs don't: they boot over Redfish virtual media | Leave `spec.dhcp` out | `spec.dhcp`: Kea on the bootstrap host, for the scopes and reservations it lists |
-| IPAM | Does the site keep its own IPAM? | Leave `spec.ipam` out, and record the config's addresses there | `spec.ipam` with `provider: netbox`: NetBox on the bootstrap host, filled from the config ([ADR 0012](adr/0012-day0-ipam-netbox.md)). Left out, clusters take addresses from Cluster API's in-cluster pools |
+| IPAM | Does the site keep its own IPAM? | Leave `spec.ipam` out, and record the config's addresses there | `spec.ipam: {provider: netbox, netbox: {mode: dciab}}`: NetBox on the bootstrap host, filled from the config as a record ([ADR 0012](adr/0012-day0-ipam-netbox.md)). Clusters take their addresses from the config's ranges either way |
 
 `network.dnsServiceIPs`, two free addresses on the node network, are needed while DCiaB serves DNS or NTP. On an isolated site that serves its own clock, every certificate DCiaB issues carries the bootstrap host's time, so set that clock first. [SERVICES.md](SERVICES.md) says how DCiaB runs each one.
 
@@ -50,7 +50,7 @@ Each core service is the site's when it has one DCiaB's nodes can use, and DCiaB
 - whether the hosts reach the node network on an access port or a trunk (`spec.hypervisors.managementVLAN`: `untagged` or `tagged`);
 - the CAPMOX token and the API certificate's fingerprint, which don't exist until the hosts are installed. The config needs neither: `platform.proxmox.url` names a host `spec.hypervisors` installs, `tokenSecret` names the file `dciab hypervisors` writes the token to, and `tlsFingerprint` is left out ([VALIDATE.md](VALIDATE.md#before-the-hypervisors-are-installed)). `dciab templates` then publishes the node template on `templateNode` from the archive ([TEMPLATES.md](TEMPLATES.md)).
 
-**ESXi** comes later: it needs the installer ISO of the build in `bundle.lock` (DCiaB can't ship it), and for now an existing vCenter.
+**ESXi** (its status is in [ROADMAP.md](ROADMAP.md)): it needs the installer ISO of the build in `bundle.lock` (DCiaB can't ship it), and for now an existing vCenter.
 
 ## 5. The bootstrap host
 
@@ -71,7 +71,7 @@ Whether its NIC reaches the node network on an access port or a trunk is `spec.b
 ## 7. Platform choices
 
 - **Failure domains (`spec.failureDomains`):** the hosts, racks or rooms that fail independently, and which hypervisor nodes (or vSphere compute clusters or DRS host groups) each one is. With fewer than three, the site isn't highly available, and the config must say why (`notHighlyAvailable.reason`); `dciab validate` then warns on every run ([ADR 0010](adr/0010-failure-domains.md)).
-- **Load balancing:** `network.loadBalancer.mode`, `bgp` with the switches' peers, or `l2`.
+- **Load balancing:** `network.loadBalancer.mode`: `bgp` (the clusters' `localASN`, and the site routers as `peers`) or `l2`.
 - **PKI:** let DCiaB generate a root CA, or give it the site's intermediate CA (`spec.pki`).
 - **Identity:** DCiaB's own Authentik, or the site's OIDC issuer with one client per consumer ([IDENTITY.md](IDENTITY.md)).
 - **Backup:** a target outside DCiaB's clusters, an S3 bucket or an NFS export, plus an off-site copy or a stated reason for none ([BACKUP.md](BACKUP.md)).

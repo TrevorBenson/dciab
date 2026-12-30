@@ -40,7 +40,7 @@ spec:
 
   # The site's own DNS (ADR 0001, amendment 4): its DNS team adds the few records DCiaB needs,
   # which `dciab up --print` lists. For DCiaB's DNS instead, remove this block and give
-  # network.upstreamResolvers and network.dnsServiceIPs (examples/proxmox.yaml shows them).
+  # network.upstreamResolvers (the site's resolvers) and network.dnsServiceIPs (two free node addresses).
   dns:
     servedBy: site                       # site | dciab
     servers: [10.0.0.53, 10.0.1.53]

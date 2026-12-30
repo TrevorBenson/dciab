@@ -14,7 +14,7 @@ $ ./dciab validate dciab.yaml --state DIR        # the state folder the steps us
 Needs Python 3.12+ (Rocky Linux 10's `python3`) with `jsonschema` and `PyYAML` (on Rocky Linux: `dnf install python3-jsonschema python3-pyyaml`).
 
 ```console
-$ cp examples/vsphere.yaml dciab.yaml   # edit every value for your site
+$ cp examples/proxmox.yaml dciab.yaml   # edit every value for your site
 $ ./dciab validate dciab.yaml
 dciab validate: dciab.yaml
 

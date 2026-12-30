@@ -57,6 +57,7 @@ Use the path under `secrets/` that `tokenSecret` names in place of `pve/token`. 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `ready` fails: "the site's DNS: … doesn't hold …" | With `spec.dns.servedBy: site`, a site server lacks an A record DCiaB needs, or doesn't answer | Hand the site's DNS team the records `dciab services --print` lists, then rerun ([SERVICES.md](SERVICES.md)) |
 | `ready` fails on DNS or NTP | Another server already binds those ports on every address (a local resolver, libvirt's dnsmasq, a chronyd that serves NTP), or firewalld blocks them | Stop or rebind the other server; check the firewalld zone of the bootstrap interface (`spec.bootstrap.interface`, or the VLAN interface with a tagged management VLAN; [SERVICES.md](SERVICES.md)) |
 | `ready` fails on DHCP: Kea holds no socket on `spec.bootstrap.address`:67 | Another process on the host holds UDP 67 (the preflight warns and `ready` names it), so Kea can't open its socket; or Kea refused `kea-dhcp4.conf`. Kea retries the socket every 5 seconds and serves once the cause is gone | Stop the other DHCP server on the host (`sudo ss -ulnp 'sport = :67'` shows it), read `sudo podman logs dciab-services-kea`, and run `dciab services` again ([SERVICES.md](SERVICES.md#dhcp)) |
 | `ready` fails on DHCP: the interface has no link | Kea opens no socket on an interface that isn't running, so the NIC that holds `spec.bootstrap.address` has no carrier | Check its cable and switch port (`ip link` shows `NO-CARRIER`), then run `dciab services` again |
