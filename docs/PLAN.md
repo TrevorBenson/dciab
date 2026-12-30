@@ -15,7 +15,7 @@ The first question decides almost everything after it. A site whose hypervisors 
 | vSphere for the platform, plus bare-metal workload clusters | [examples/metal3-cluster.yaml](../examples/metal3-cluster.yaml) | [§2](#2-existing-hypervisors) | as for vSphere; Metal3's status is in [ROADMAP.md](ROADMAP.md) |
 | Bare servers | [examples/proxmox-bare.yaml](../examples/proxmox-bare.yaml) | [§3](#3-bare-servers-the-core-services), then [§4](#4-bare-servers-the-hypervisor-to-install) | `validate`, `media`, `services`, `hypervisors`, `templates`, `seed`, `mgmt` |
 
-Each example's header says what it shows and its limits. Read the one you start from in full: every value in it is an example to replace. With either branch, `dciab up` runs the steps in the last column for you ([QUICKSTART.md](QUICKSTART.md)).
+Each example's header says what it shows and its limits. Read the one you start from in full: every value in it is an example to replace. With either branch you run `validate --live` and `media` yourself, then `dciab up` runs the rest of the last column, in order ([QUICKSTART.md](QUICKSTART.md)).
 
 ## 2. Existing hypervisors
 
