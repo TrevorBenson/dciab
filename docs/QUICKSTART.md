@@ -89,7 +89,7 @@ $ sudo kubectl --kubeconfig /var/lib/dciab/work/state/mgmt.kubeconfig get nodes
 $ rm ~/alice.agekey
 ```
 
-Anyone who can read the age identity can open everything sealed to that recipient: keep identities off the bootstrap host once `up` is done, and copy one over again for a later step that needs it ([PLAN.md](PLAN.md#8-recipients-and-their-keys)).
+Anyone who can read the age identity can open everything sealed to that recipient: keep identities off the bootstrap host once `up` is done, and copy one over again for a later step that needs it ([PLAN.md](PLAN.md#7-recipients-and-their-keys)).
 
 ## Afterwards
 

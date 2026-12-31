@@ -41,13 +41,13 @@ The bootstrap host is temporary. It serves only the Day 0 services the site lack
 
 ![The Day 0 run: validate, media and up; the steps up runs; Cluster API moving from the bootstrap host's kind cluster into MGMT](docs/diagrams/day0-run.png)
 
-On the bootstrap appliance, Day 0 is three commands once the config is written: `dciab validate --live`, `dciab media --key cosign.pub`, then `dciab up` (with `--age-identity` when DCiaB generates the hosts' root passwords), which runs each step below that the site needs, in order, and stops at the first problem; fix it and run `up` again ([QUICKSTART.md](docs/QUICKSTART.md)). Each step also runs alone, and has a page with its options and what it does. The bootstrap host is Rocky Linux 10: the DCiaB appliance on "server zero", or a host you provide ([PLAN.md](docs/PLAN.md#5-the-bootstrap-host)).
+On the bootstrap appliance, Day 0 is three commands once the config is written: `dciab validate --live`, `dciab media --key cosign.pub`, then `dciab up` (with `--age-identity` when DCiaB generates the hosts' root passwords), which runs each step below that the site needs, in order, and stops at the first problem; fix it and run `up` again ([QUICKSTART.md](docs/QUICKSTART.md)). Each step also runs alone, and has a page with its options and what it does. The bootstrap host is Rocky Linux 10: the DCiaB appliance on "server zero", or a host you provide ([PLAN.md](docs/PLAN.md#4-the-bootstrap-host)).
 
 | # | Command | What it does | Stage |
 | --- | --- | --- | --- |
 | 1 | [`dciab validate`](docs/VALIDATE.md) | Checks the config offline, and against the site's services with `--live` | Day 0 |
 | 2 | [`dciab media`](docs/MEDIA.md) | Copies and verifies the archive on the bootstrap host's work disk | Day 0 |
-| 3 | [`dciab services`](docs/SERVICES.md) | Bare servers only: HTTP for the installers, and the NTP, DNS, DHCP and IPAM the site lacks | Day 0 |
+| 3 | [`dciab services`](docs/SERVICES.md) | The NTP, DNS, DHCP and IPAM the site lacks, and HTTP for the installers on bare servers | Day 0 |
 | 4 | [`dciab hypervisors`](docs/HYPERVISORS.md) | Bare servers only: installs the hypervisors through their BMCs | Day 0 |
 | 5 | [`dciab templates`](docs/TEMPLATES.md) | Proxmox VE: publishes the node template from the archive, unless it is there | Day 0 |
 | 6 | [`dciab seed`](docs/SEED.md) | The platform CA, the seed registry and the bootstrap cluster | Day 0 |
