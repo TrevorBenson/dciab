@@ -38,7 +38,7 @@ $ sudo ./dciab seed dciab.yaml --remove --state <state>
 
 - deletes the kind cluster `dciab-bootstrap`;
 - stops and removes the registry (its unit `/etc/containers/systemd/dciab-registry.container`, then the container `dciab-registry`), and closes port 443 if seed opened it;
-- for a site without `spec.hypervisors`, undoes the DNS-only `dciab services` that seed ran: removes its units and pod, the DNS service IPs it added to `spec.bootstrap.interface`, and the firewalld ports it opened (runtime and permanent).
+- when DCiaB serves only DNS (no `spec.hypervisors`), undoes the DNS-only `dciab services` that seed ran: removes its units and pod, the DNS service IPs it added to `spec.bootstrap.interface`, and the firewalld ports it opened (runtime and permanent).
 
 It touches only what seed recorded creating, in `<state>/seed-created.json` and `<state>/services/created`. Seed writes each record before the change it describes, so a crash can't leave a change unrecorded, and a recorded change that never happened is simply skipped. The registry container carries a token from the record (label `dciab.io/seed-token`); a `dciab-registry` without it isn't seed's. An address that was on the NIC before, or a port that was already open, was never recorded. A site with `spec.hypervisors` runs `dciab services` on its own, so seed leaves its pod, addresses and ports in place; `dciab services --down` removes them ([SERVICES.md](SERVICES.md)). A record that can't be read is kept aside (`seed-created.json.<time>.corrupt`) and counts as no record.
 
@@ -58,7 +58,7 @@ Seed records nothing for these hosts, so `--remove` only lists what is left. Rem
 $ sudo kubectl --kubeconfig <state>/bootstrap.kubeconfig get clusters.cluster.x-k8s.io -A   # must list nothing; otherwise move MGMT off it with dciab mgmt first
 $ sudo KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name dciab-bootstrap
 $ sudo podman rm -f dciab-registry
-$ sudo podman kube down <state>/services/pod.yaml          # only a site without spec.hypervisors
+$ sudo podman kube down <state>/services/pod.yaml          # only when seed ran the DNS-only services
 $ sudo ip addr del <dns-service-ip>/<prefix> dev <nic>     # each network.dnsServiceIPs entry, unless the host had it before
 $ sudo firewall-cmd --zone=<zone> --remove-port=53/udp     # and 53/tcp (123/udp, 80/tcp with full services), unless open before
 ```

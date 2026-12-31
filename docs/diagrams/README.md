@@ -5,9 +5,9 @@ Each diagram is an [Excalidraw](https://excalidraw.com) file (`.excalidraw`, the
 | Diagram | Shows | Shown in |
 | --- | --- | --- |
 | [plan-a-site](plan-a-site.png) | The planning questions in order: hypervisors first, then the core services, then the rest | [PLAN.md](../PLAN.md) |
-| [site-networks](site-networks.png) | A bare Proxmox VE site's networks and the addresses the config gives them | [PLAN.md](../PLAN.md#6-the-network-and-addresses) |
+| [site-networks](site-networks.png) | A bare Proxmox VE site's networks and the addresses the config gives them | [PLAN.md](../PLAN.md#5-the-network-and-addresses) |
 | [day0-run](day0-run.png) | The three Day 0 commands, what `dciab up` runs, and where Cluster API lives | [README.md](../../README.md#the-run-at-a-glance) |
-| [trust-and-secrets](trust-and-secrets.png) | The release key, the recipients, the platform CA, and where each kind of secret lives | [PLAN.md](../PLAN.md#8-recipients-and-their-keys) |
+| [trust-and-secrets](trust-and-secrets.png) | The release key, the recipients, the platform CA, and where each kind of secret lives | [PLAN.md](../PLAN.md#7-recipients-and-their-keys) |
 
 To change one, open its `.excalidraw` file at excalidraw.com (or in the VS Code Excalidraw extension), edit, save it back here, then render the PNG:
 

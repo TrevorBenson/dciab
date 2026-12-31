@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-20
-- Amended by: [ADR 0010](0010-failure-domains.md) (decision 6: time settings move from `spec.bootstrap.ntp` and `network.ntpServers` to `spec.time`; production NTP runs on MGMT); amendment 3 below (Day 0 DHCP); amendment 4 below (the site's own DNS)
+- Amended by: [ADR 0010](0010-failure-domains.md) (decision 6: time settings move from `spec.bootstrap.ntp` and `network.ntpServers` to `spec.time`; production NTP runs on MGMT); amendment 3 below (Day 0 DHCP); amendment 4 below (the site's own DNS); amendment 5 below (Day 0 services on every site)
 
 ## Context
 
@@ -137,6 +137,18 @@ HTTP listens on `bootstrap.address`: only installers and BMCs use it, and it goe
 - **Moving between the two** stays a config change and a rerun, built with the rest of the pivot in `r1beta`: set `servedBy: site`, add the records, rerun; Cluster API replaces the nodes with the new resolvers. Hypervisors DCiaB installed keep the DNS service addresses until then, so the simplest move needs no change on any host: the site's DNS takes over those two addresses (with `time.servedBy: site`; while DCiaB serves NTP there, they stay its). Keeping DCiaB's DNS while the rest of the site resolves its names needs no change in DCiaB today: the site's DNS forwards `network.domain` to the DNS service addresses.
 
 **Consequences.** `spec.dns` is optional, so existing configs keep DCiaB's DNS. With `servedBy: site` there is no Day 1 DNS handoff; platform names (`auth`, `ironic`, the site registry's move) go into the site's DNS by hand until DCiaB can update it with RFC 2136 (TSIG-signed updates, BIND, Infoblox and PowerDNS; written up for `r1beta`, not built).
+
+## Amendment 5 (2026-12-30): Day 0 services on every site
+
+**Context.** The Day 0 services were tied to installing the hypervisors: only a bare site could have DCiaB's NTP, DHCP or NetBox, and a site whose hypervisors exist could choose only DNS. But hypervisors that exist make the site's NTP, DNS and DHCP likely, not certain, and its IPAM less likely still. A site may also have ESXi hosts with no vCenter yet, and building vCenter needs DNS and NTP first.
+
+**Decisions.**
+- Every Day 0 service (NTP, DNS, DHCP, IPAM) is a choice of its own on every site: the site's, or DCiaB's on the bootstrap host. Whether DCiaB installs the hypervisors decides only whether it installs them (and serves HTTP for the installers), not which services it may run. Each pivots on Day 1 as before.
+- The manager DCiaB needs is vCenter for ESXi, and any node's API for Proxmox VE, clustered or not, as DCiaB's own installs leave them. Joining Proxmox Datacenter Manager stays a Day 1 step ([ROADMAP.md](../ROADMAP.md)). ESXi hosts with no vCenter are out of scope for now: the site builds vCenter, with its own core services or DCiaB's, then plans as a site whose hypervisors exist.
+
+**Supersedes:** decision 1's "steps 1 and 2 run only when the config has `spec.hypervisors`" (step 2 still does; step 1, the services, runs whenever DCiaB serves NTP, DHCP or IPAM), amendment 3's "`spec.dhcp` needs `spec.hypervisors`", amendment 4's "a site whose hypervisors exist and which serves its own DNS runs no Day 0 service at all" (true only when NTP, DHCP and IPAM are the site's too), and [ADR 0012](0012-day0-ipam-netbox.md)'s NetBox for bare sites only. Amendment 4's check of the site's records then runs in `services`' ready step on any site that runs `services`.
+
+**Consequences.** `validate` stops refusing `time.servedBy: dciab`, `spec.dhcp` and `spec.ipam` without `spec.hypervisors`; the services pod runs whatever the config gives DCiaB, and `dciab up` runs `services` whenever DCiaB serves more than DNS (#474). The planning flow asks about hypervisors first, then the four services on every path ([PLAN.md](../PLAN.md)).
 
 ## Not decided here (roadmap)
 
