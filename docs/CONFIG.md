@@ -34,8 +34,8 @@ Each section, what it holds, and its keys. The examples fill them in a similar o
 | [`spec.identity`](#specidentity) | required | who administers the site and how people log in (ADR 0004; ADR 0008, decision 3; docs/IDENTITY.md) |
 | [`spec.baremetal`](#specbaremetal) | required | bare-metal servers that Metal3 provisions as nodes of metal3 workload clusters (planned) |
 | [`spec.hypervisors`](#spechypervisors) | optional | hypervisors that dciab hypervisors installs on bare servers before seed |
-| [`spec.dhcp`](#specdhcp) | optional | Day 0 DHCP on the bootstrap host, on bare sites (it needs spec.hypervisors), for a site that needs DHCP and has none |
-| [`spec.ipam`](#specipam) | optional | IP address management, on bare sites (it needs spec.hypervisors) |
+| [`spec.dhcp`](#specdhcp) | optional | Day 0 DHCP on the bootstrap host, for a site that needs DHCP and has none (refused without spec.hypervisors until #474) |
+| [`spec.ipam`](#specipam) | optional | IP address management (NetBox refused without spec.hypervisors until #474) |
 | [`spec.workloadClusters`](#specworkloadclusters) | optional | clusters created during the platform step |
 
 Also:
@@ -180,7 +180,7 @@ See also: [ADR 0010, decision 9](adr/0010-failure-domains.md).
 
 | Key | Type | Required | Default | Allowed | Description |
 | --- | --- | --- | --- | --- | --- |
-| `spec.time.servedBy` | string | required |  | `dciab`, `site` | dciab: DCiaB serves time on the node-facing addresses (the bootstrap host on Day 0, the platform after); for now it needs spec.hypervisors, whose dciab services runs the Day 0 NTP. site: the site's own NTP servers |
+| `spec.time.servedBy` | string | required |  | `dciab`, `site` | dciab: DCiaB serves time on the node-facing addresses (the bootstrap host on Day 0, the platform after); refused without spec.hypervisors until #474 (ADR 0001, amendment 5). site: the site's own NTP servers |
 | `spec.time.upstream` | array of string | required when `servedBy: dciab` |  | no duplicates | servedBy dciab: the NTP servers DCiaB syncs from; an explicit empty list means none (an isolated site) |
 | `spec.time.serveLocalClock` | boolean | required when `servedBy: dciab` |  |  | servedBy dciab: true only with no upstream; DCiaB's own clock is then the site's time |
 | `spec.time.servers` | array of string | required when `servedBy: site` |  | at least 1 item; no duplicates | what nodes, hypervisors and BMCs use. servedBy site: the site's NTP servers (required). servedBy dciab: optional, the DNS service addresses (network.dnsServiceIPs), where DCiaB serves NTP |
@@ -393,7 +393,7 @@ See also: [dciab hypervisors](HYPERVISORS.md), [ADR 0001: Day 0 hypervisors](adr
 
 ## spec.dhcp
 
-**Optional.** Day 0 DHCP on the bootstrap host, on bare sites (it needs spec.hypervisors), for a site that needs DHCP and has none. Leave it out when the site runs its own DHCP or needs none: Redfish virtual media installs need none. Needs spec.hypervisors.
+**Optional.** Day 0 DHCP on the bootstrap host, for a site that needs DHCP and has none (refused without spec.hypervisors until #474). Leave it out when the site runs its own DHCP or needs none: Redfish virtual media installs need none.
 
 See also: [dciab services](SERVICES.md), [ADR 0001, amendment 3](adr/0001-day0-hypervisors-and-services.md).
 
@@ -416,7 +416,7 @@ See also: [dciab services](SERVICES.md), [ADR 0001, amendment 3](adr/0001-day0-h
 
 ## spec.ipam
 
-**Optional.** IP address management, on bare sites (it needs spec.hypervisors). Leave it out for the default, in-cluster (no NetBox). provider: netbox with netbox.mode: dciab gives a site that has no IPAM of its own a NetBox on the bootstrap host at Day 0, which dciab services fills from this config. Needs spec.hypervisors.
+**Optional.** IP address management (NetBox refused without spec.hypervisors until #474). Leave it out for the default, in-cluster (no NetBox). provider: netbox with netbox.mode: dciab gives a site that has no IPAM of its own a NetBox on the bootstrap host at Day 0, which dciab services fills from this config.
 
 See also: [dciab services](SERVICES.md), [ADR 0012](adr/0012-day0-ipam-netbox.md).
 

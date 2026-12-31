@@ -146,6 +146,8 @@ HTTP listens on `bootstrap.address`: only installers and BMCs use it, and it goe
 - Every Day 0 service (NTP, DNS, DHCP, IPAM) is a choice of its own on every site: the site's, or DCiaB's on the bootstrap host. Whether DCiaB installs the hypervisors decides only whether it installs them (and serves HTTP for the installers), not which services it may run. Each pivots on Day 1 as before.
 - Hypervisors with no manager (standalone ESXi hosts with no vCenter, Proxmox VE nodes not clustered) are out of scope for now. The site builds its manager, with its own core services or DCiaB's, then plans as a site whose hypervisors exist.
 
+**Supersedes:** decision 1's "steps 1 and 2 run only when the config has `spec.hypervisors`" (step 2 still does; step 1, the services, runs whenever DCiaB serves NTP, DHCP or IPAM), amendment 3's "`spec.dhcp` needs `spec.hypervisors`", amendment 4's "a site whose hypervisors exist and which serves its own DNS runs no Day 0 service at all" (true only when NTP, DHCP and IPAM are the site's too), and [ADR 0012](0012-day0-ipam-netbox.md)'s NetBox for bare sites only. Amendment 4's check of the site's records then runs in `services`' ready step on any site that runs `services`.
+
 **Consequences.** `validate` stops refusing `time.servedBy: dciab`, `spec.dhcp` and `spec.ipam` without `spec.hypervisors`; the services pod runs whatever the config gives DCiaB, and `dciab up` runs `services` whenever DCiaB serves more than DNS (#474). The planning flow asks about hypervisors first, then the four services on every path ([PLAN.md](../PLAN.md)).
 
 ## Not decided here (roadmap)

@@ -1,6 +1,7 @@
 # ADR 0012: Day 0 IPAM — NetBox on the bootstrap host
 
 - Status: accepted
+- Amended by: [ADR 0001](0001-day0-hypervisors-and-services.md) amendment 5 (Day 0 services, NetBox among them, on every site)
 - Date: 2026-12-05
 
 ## Context

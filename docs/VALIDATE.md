@@ -52,8 +52,8 @@ Exit codes: `0` valid (warnings allowed), `1` not valid, `2` could not run. `--o
   - The ESXi ISO matches `bundle.lock`.
   - With `time.servedBy: dciab`, `time.servers` (when given) is exactly the DNS service IPs. A site that serves its own clock gets a warning: it has one time source.
   - With `servedBy: site`, `time.servers` are the site's, and none is a DNS service IP.
-  - `spec.dhcp` needs `spec.hypervisors`, and its proxy mode isn't built yet. Ranges and reservations fit their scopes and clash with no address the config uses or with each other; no range holds a BMC given by IP or a scope's `dnsServers`; scopes overlap nothing ([SERVICES.md](SERVICES.md#dhcp)).
-  - `spec.ipam` with `provider: netbox` needs `spec.hypervisors`. NetBox's port isn't 22, 53, 80 or 443, and no hypervisor host or DHCP reservation is named `ipam` ([SERVICES.md](SERVICES.md#ipam)).
+  - `spec.dhcp` (refused without `spec.hypervisors` until #474), and its proxy mode isn't built yet. Ranges and reservations fit their scopes and clash with no address the config uses or with each other; no range holds a BMC given by IP or a scope's `dnsServers`; scopes overlap nothing ([SERVICES.md](SERVICES.md#dhcp)).
+  - `spec.ipam` with `provider: netbox` (refused without `spec.hypervisors` until #474). NetBox's port isn't 22, 53, 80 or 443, and no hypervisor host or DHCP reservation is named `ipam` ([SERVICES.md](SERVICES.md#ipam)).
 - **Providers** (`spec.storage`, `spec.identity`): [below](#providers).
 
 ## Providers

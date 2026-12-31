@@ -10,8 +10,8 @@ The first question decides whether DCiaB installs the hypervisors, and which exa
 
 | The site has | Start from | DCiaB's steps |
 | --- | --- | --- |
-| Proxmox VE already installed | [examples/proxmox.yaml](../examples/proxmox.yaml) | `validate`, `media`, `services` (if DCiaB serves any core service), `templates` (unless the node template is there), `seed`, `mgmt` |
-| vSphere (vCenter) already installed | [examples/vsphere.yaml](../examples/vsphere.yaml) | `validate`, `media`, `services` (if DCiaB serves any), `seed`, `mgmt` |
+| Proxmox VE already installed | [examples/proxmox.yaml](../examples/proxmox.yaml) | `validate`, `media`, `services` (if DCiaB serves NTP, DHCP or IPAM; DNS alone runs in `seed`), `templates` (unless the node template is there), `seed`, `mgmt` |
+| vSphere (vCenter) already installed | [examples/vsphere.yaml](../examples/vsphere.yaml) | `validate`, `media`, `services` (if DCiaB serves NTP, DHCP or IPAM), `seed`, `mgmt` |
 | vSphere for the platform, plus bare-metal workload clusters | [examples/metal3-cluster.yaml](../examples/metal3-cluster.yaml) | as for vSphere; Metal3's status is in [ROADMAP.md](ROADMAP.md) |
 | Bare servers | [examples/proxmox-bare.yaml](../examples/proxmox-bare.yaml) | `validate`, `media`, `services`, `hypervisors`, `templates`, `seed`, `mgmt` |
 
@@ -21,7 +21,7 @@ Each example's header says what it shows and its limits. Read the one you start 
 
 ## 2. The core services
 
-Each core service is the site's when it has one DCiaB's nodes can use, and DCiaB's on the bootstrap host otherwise, on every site. Decide them before the hypervisors and their manager: the hosts' installs, and vCenter or a Proxmox VE cluster, need NTP and DNS first. Until `dciab hypervisors` runs, changing one is a config change and a rerun; after that, a change waits for the Day 1 move to production services ([ROADMAP.md](ROADMAP.md)).
+Each core service is the site's when it has one DCiaB's nodes can use, and DCiaB's on the bootstrap host otherwise, on every site. Decide them before the hypervisors: each host DCiaB installs is pointed at the NTP and every DNS server chosen here ([ADR 0010](adr/0010-failure-domains.md) decision 9, [ADR 0001](adr/0001-day0-hypervisors-and-services.md) decision 6). Until the first hosts or nodes use them (`dciab hypervisors`, or `dciab mgmt` when the hypervisors exist), changing one is a config change and a rerun; after that, a change waits for the Day 1 move to production services ([ROADMAP.md](ROADMAP.md)).
 
 | Service | Ask | With hypervisors already running | The site's | DCiaB's |
 | --- | --- | --- | --- | --- |

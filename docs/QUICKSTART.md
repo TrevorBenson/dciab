@@ -14,7 +14,7 @@ $ sudo dciab up --age-identity ~/alice.agekey
 
 `dciab up` runs every step the site needs, in order, each with its own checks, and stops at the first problem. Fix what it reports (usually a value in the config) and run it again: finished steps go by quickly, because every step is safe to rerun. The rest of this page is what each of those moments looks like.
 
-- **A site whose Proxmox VE already runs** has no `spec.hypervisors`, so `up` skips `services` and `hypervisors`. Its API token and fingerprint are in the config from the start. `up` runs `templates` only when `platform.proxmox.templateImport` gives it a token ([TEMPLATES.md](TEMPLATES.md#credentials)); without one, publish the node template yourself before `up`.
+- **A site whose Proxmox VE already runs** has no `spec.hypervisors`, so `up` skips `hypervisors`, and `services` unless DCiaB serves NTP, DHCP or IPAM there. Its API token and fingerprint are in the config from the start. `up` runs `templates` only when `platform.proxmox.templateImport` gives it a token ([TEMPLATES.md](TEMPLATES.md#credentials)); without one, publish the node template yourself before `up`.
 - **A Rocky Linux 10 host you provide:** unpack the archive there and give the config's path to each command (`./dciab validate dciab.yaml --live`, and so on). `media` prints the `up` command to run from its copy, with the paths spelled out.
 
 ## 1. Prepare the USB stick and the config
