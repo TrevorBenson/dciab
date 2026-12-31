@@ -140,11 +140,11 @@ HTTP listens on `bootstrap.address`: only installers and BMCs use it, and it goe
 
 ## Amendment 5 (2026-12-30): Day 0 services on every site
 
-**Context.** The Day 0 services were tied to installing the hypervisors: only a bare site could have DCiaB's NTP, DHCP or NetBox, and a site whose hypervisors exist could choose only DNS. But hypervisors that exist make the site's NTP, DNS and DHCP likely, not certain, and its IPAM less likely still. A site may also have hypervisors with no manager yet: building vCenter, or a Proxmox VE cluster, needs DNS and NTP first.
+**Context.** The Day 0 services were tied to installing the hypervisors: only a bare site could have DCiaB's NTP, DHCP or NetBox, and a site whose hypervisors exist could choose only DNS. But hypervisors that exist make the site's NTP, DNS and DHCP likely, not certain, and its IPAM less likely still. A site may also have ESXi hosts with no vCenter yet, and building vCenter needs DNS and NTP first.
 
 **Decisions.**
 - Every Day 0 service (NTP, DNS, DHCP, IPAM) is a choice of its own on every site: the site's, or DCiaB's on the bootstrap host. Whether DCiaB installs the hypervisors decides only whether it installs them (and serves HTTP for the installers), not which services it may run. Each pivots on Day 1 as before.
-- Hypervisors with no manager (standalone ESXi hosts with no vCenter, Proxmox VE nodes not clustered) are out of scope for now. The site builds its manager, with its own core services or DCiaB's, then plans as a site whose hypervisors exist.
+- The manager DCiaB needs is vCenter for ESXi, and any node's API for Proxmox VE, clustered or not, as DCiaB's own installs leave them. Joining Proxmox Datacenter Manager stays a Day 1 step ([ROADMAP.md](../ROADMAP.md)). ESXi hosts with no vCenter are out of scope for now: the site builds vCenter, with its own core services or DCiaB's, then plans as a site whose hypervisors exist.
 
 **Supersedes:** decision 1's "steps 1 and 2 run only when the config has `spec.hypervisors`" (step 2 still does; step 1, the services, runs whenever DCiaB serves NTP, DHCP or IPAM), amendment 3's "`spec.dhcp` needs `spec.hypervisors`", amendment 4's "a site whose hypervisors exist and which serves its own DNS runs no Day 0 service at all" (true only when NTP, DHCP and IPAM are the site's too), and [ADR 0012](0012-day0-ipam-netbox.md)'s NetBox for bare sites only. Amendment 4's check of the site's records then runs in `services`' ready step on any site that runs `services`.
 

@@ -2,7 +2,7 @@
 
 What to decide and gather before the first step runs. The config (`dciab.yaml`) is the only input, and nothing site-specific has a default, so most of planning is answering a few questions in order and collecting the values they lead to. Every key is in [CONFIG.md](CONFIG.md); what is built today is in [ROADMAP.md](ROADMAP.md).
 
-![Planning a site: do hypervisors exist? Yes: Proxmox VE or vSphere, which needs its manager running. No: DCiaB installs them. Either way, the core services next (NTP, DNS, DHCP, IPAM, each the site's or DCiaB's), then the hypervisors: the token or account and template, or the hypervisor to install. Then the bootstrap host, the network and addresses, the platform choices, recipients, secrets and ISOs, and validate --live, media and up](diagrams/plan-a-site.png)
+![Planning a site: do hypervisors exist? Yes: Proxmox VE or vSphere, which needs vCenter or any Proxmox VE node's API. No: DCiaB installs them. Either way, the core services next (NTP, DNS, DHCP, IPAM, each the site's or DCiaB's), then the hypervisors: the token or account and template, or the hypervisor to install. Then the bootstrap host, the network and addresses, the platform choices, recipients, secrets and ISOs, and validate --live, media and up](diagrams/plan-a-site.png)
 
 ## 1. Do hypervisors exist?
 
@@ -15,7 +15,7 @@ The first question decides whether DCiaB installs the hypervisors, and which exa
 | vSphere for the platform, plus bare-metal workload clusters | [examples/metal3-cluster.yaml](../examples/metal3-cluster.yaml) | as for vSphere; Metal3's status is in [ROADMAP.md](ROADMAP.md) |
 | Bare servers | [examples/proxmox-bare.yaml](../examples/proxmox-bare.yaml) | `validate`, `media`, `services`, `hypervisors`, `templates`, `seed`, `mgmt` |
 
-Existing hypervisors need their manager running: vCenter, or the Proxmox VE API. Hypervisors with no manager yet (standalone ESXi hosts, Proxmox VE nodes not clustered) are out of scope for now: the site builds the manager first, with its own core services or DCiaB's, then plans as a site whose hypervisors exist ([ADR 0001](adr/0001-day0-hypervisors-and-services.md), amendment 5).
+Existing hypervisors need their manager running: vCenter for ESXi, or for Proxmox VE any node's API, clustered or not. ESXi hosts with no vCenter yet are out of scope for now: the site builds vCenter first, with its own core services or DCiaB's, then plans as a site whose hypervisors exist ([ADR 0001](adr/0001-day0-hypervisors-and-services.md), amendment 5).
 
 Each example's header says what it shows and its limits. Read the one you start from in full: every value in it is an example to replace. With either path you run `validate --live` and `media` yourself, then `dciab up` runs the rest of the last column, in order ([QUICKSTART.md](QUICKSTART.md)).
 
