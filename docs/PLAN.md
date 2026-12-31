@@ -30,7 +30,7 @@ Then [the bootstrap host](#5-the-bootstrap-host).
 
 ## 3. Bare servers: the core services
 
-Each core service is the site's when it has one DCiaB's nodes can use, and DCiaB's on the bootstrap host otherwise. Decide them before the hypervisors: each host's install takes its DNS server from this choice. Until `dciab hypervisors` runs, changing one is a config change and a rerun; after that, a DNS change waits for the Day 1 move to production services ([ROADMAP.md](ROADMAP.md)).
+Each core service is the site's when it has one DCiaB's nodes can use, and DCiaB's on the bootstrap host otherwise. Decide them before the hypervisors: each host's install points it at the NTP and DNS chosen here. Until `dciab hypervisors` runs, changing one is a config change and a rerun; after that, a DNS change waits for the Day 1 move to production services ([ROADMAP.md](ROADMAP.md)).
 
 | Service | Ask | The site's | DCiaB's |
 | --- | --- | --- | --- |
